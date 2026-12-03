@@ -219,3 +219,8 @@ body.sim-insert .noins { display: none !important; }
 body.sim-thermal.th-stress .th-stress-show { display: inline-flex !important; }
 body:not(.th-stress) .th-stress-only { display: none !important; }
 .tag.rad { background: color-mix(in srgb, #b07cff 28%, transparent); color: #d4b8ff; }
+.tag.disp { background: color-mix(in srgb, #00c2a8 28%, transparent); color: #7fe8d8; }
+.disp-row { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; margin-top: 6px; font-size: 12px; }
+body:not(.sim-thermal) .thermal-top { display: none !important; }
+.tag.volt { background: color-mix(in srgb, #ffd43b 28%, transparent); color: #ffe58a; }
+.tag.curr { background: color-mix(in srgb, #ff6b6b 28%, transparent); color: #ffb3b3; }

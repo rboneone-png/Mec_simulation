@@ -296,3 +296,73 @@ export function interfaceConductance(mesh, interfaces, copies, hcOf) {
   }
   return { r: Int32Array.from(r), c: Int32Array.from(c), v: Float64Array.from(v), area };
 }
+
+// ====================================================================
+// 通電分析（焦耳熱）：∇·(σ∇φ) = 0，體積發熱 q = σ|∇φ|²
+// ====================================================================
+/** 電阻率 [Ω·m] 大於此值視為絕緣體（不參與導電） */
+export const INSULATOR_RE = 1e-2;
+
+/**
+ * 解電位場（只含導體元素）
+ * mesh：網格（含 mapFace）；re：各零件電阻率 [Ω·m]（undefined/大值 = 絕緣）
+ * bcs：[{ type: 'volt', V, faces } | { type: 'curr', I, faces }]
+ * 回傳 { phi: Float64Array(nNode), cond: Uint8Array(零件是否為導體), sigma（S/m）, I, dV, warnings }
+ */
+export function solveElectric(mesh, re, bcs, progress = () => {}) {
+  const nE = mesh.elemPart.length, nen = mesh.elems.length / nE;
+  const cond = re.map((r) => (r > 0 && r < INSULATOR_RE ? 1 : 0));
+  if (!cond.some(Boolean)) throw new Error('沒有導電零件：請為導體設定電阻率（金屬材料已內建）');
+  const keep = [];
+  for (let e = 0; e < nE; e++) if (cond[mesh.elemPart[e]]) keep.push(e);
+  const elems = new Int32Array(keep.length * nen), elemPart = new Int32Array(keep.length);
+  keep.forEach((e, i) => { elems.set(mesh.elems.subarray(e * nen, e * nen + nen), i * nen); elemPart[i] = mesh.elemPart[e]; });
+  const sub = { type: mesh.type, nodes: mesh.nodes, elems, elemPart, mapFace: mesh.mapFace };
+  const ld = buildThermalLoads(sub, bcs.map((b) => (b.type === 'volt' ? { ...b, type: 'temp', T: b.V } : { ...b, type: 'heat', mode: 'power', P: b.I })));
+  const used = new Uint8Array(mesh.nodes.length / 3);
+  for (const n of elems) used[n] = 1;
+  if (!ld.fixedT.some((v, n) => v && used[n])) throw new Error('通電分析至少需要一個「電位」邊界（例如接地 0 V），且須設在導電零件上');
+  // 電流只能流入導體節點
+  for (let n = 0; n < used.length; n++) if (!used[n]) ld.Q[n] = 0;
+  const sigma = re.map((r, i) => (cond[i] ? 1 / r : 1));
+  const r = solveThermal(sub, { materials: sigma.map((s, i) => ({ k: s, name: `導體 ${i}` })), ...ld, convDiag: new Float64Array(used.length), convRhs: new Float64Array(used.length), tol: 1e-10 }, progress);
+  const phi = Float64Array.from(r.steps[0].T);
+  for (let n = 0; n < used.length; n++) if (!used[n]) phi[n] = 0;
+  let vmin = Infinity, vmax = -Infinity;
+  for (let n = 0; n < used.length; n++) if (ld.fixedT[n] && used[n]) { vmin = Math.min(vmin, ld.Tfix[n]); vmax = Math.max(vmax, ld.Tfix[n]); }
+  const Iin = bcs.filter((b) => b.type === 'curr').reduce((s, b) => s + (b.I || 0), 0);
+  return { phi, cond, sigma, Iin, Vfix: [vmin, vmax], warnings: [...ld.warnings, ...r.warnings] };
+}
+
+/**
+ * 焦耳熱：逐元素 ∫ Nₐ σ|∇φ|² dV（W），回傳每元素節點熱量（ne×nen）、節點電流密度 |J| [A/mm²] 與總功率
+ */
+export function jouleHeat(mesh, phi, sigma, cond) {
+  const el = ELEMENTS[mesh.type];
+  const { nen } = el, ng = el.gauss.length, nE = mesh.elemPart.length;
+  const geo = precomputeGeometry(mesh.type, mesh.nodes, mesh.elems);
+  const Ng = el.gauss.map((g) => el.N(g, new Float64Array(nen)));
+  const load = new Float64Array(nE * nen);
+  const nNode = mesh.nodes.length / 3;
+  const J = new Float64Array(nNode), cnt = new Uint16Array(nNode);
+  const gj = new Float64Array(ng), nj = new Float64Array(nen);
+  let P = 0;
+  for (let e = 0; e < nE; e++) {
+    const p = mesh.elemPart[e];
+    if (!cond[p]) continue;
+    const s = sigma[p] / 1000; // S/mm
+    for (let g = 0; g < ng; g++) {
+      const gi = e * ng + g, dn = geo.dNdx.subarray(gi * nen * 3, gi * nen * 3 + nen * 3);
+      let a = 0, b = 0, c = 0;
+      for (let k = 0; k < nen; k++) { const v = phi[mesh.elems[e * nen + k]]; a += dn[3 * k] * v; b += dn[3 * k + 1] * v; c += dn[3 * k + 2] * v; }
+      const g2 = a * a + b * b + c * c, q = s * g2 * geo.wdet[gi]; // W
+      P += q;
+      gj[g] = s * Math.sqrt(g2); // A/mm²
+      for (let k = 0; k < nen; k++) load[e * nen + k] += Ng[g][k] * q;
+    }
+    el.extrapolate(gj, nj);
+    for (let k = 0; k < nen; k++) { const n = mesh.elems[e * nen + k]; J[n] += Math.max(0, nj[k]); cnt[n]++; }
+  }
+  for (let n = 0; n < nNode; n++) if (cnt[n]) J[n] /= cnt[n];
+  return { load, J, P };
+}

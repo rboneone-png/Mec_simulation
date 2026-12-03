@@ -17,6 +17,7 @@
       <button id="btnPdf" class="btn ghost" title="匯出 PDF 報告">📄 存 PDF</button>
       <span class="tb-sep fea-only"></span>
       <label class="btn fea-only">匯入 STEP<input id="fileStep" type="file" accept=".step,.stp" multiple hidden /></label>
+      <button id="btnDemoElec" class="btn ghost thermal-top">通電示範（銅排）</button>
       <button id="btnDemo" class="btn ghost fea-only">載入示範組合件</button>
       <button id="btnClear" class="btn ghost fea-only">清除</button>
     </div>
@@ -45,6 +46,7 @@
           <label class="thermal-only">k 熱傳導係數 [W/m·K]<input id="matK" type="number" step="any" /></label>
           <label class="thermal-only">cp 比熱 [J/kg·K]<input id="matCp" type="number" step="any" /></label>
           <label class="thermal-only">α 線膨脹係數 [10⁻⁶/K]<input id="matAlpha" type="number" step="any" /></label>
+          <label class="thermal-only">電阻率 [µΩ·cm]（空白＝絕緣）<input id="matRe" type="number" step="any" min="0" placeholder="絕緣體" /></label>
           <label>零件質量<span class="readout" id="matMass">—</span></label>
         </div>
         <div class="note" id="matNote" hidden></div>
@@ -89,8 +91,11 @@
           <button class="btn sm thermal-only" data-add="heat">＋ 熱流入</button>
           <button class="btn sm thermal-only" data-add="conv">＋ 對流</button>
           <button class="btn sm thermal-only" data-add="rad">＋ 熱輻射</button>
+          <button class="btn sm thermal-only" data-add="volt" title="通電：指定面的電位（例如接地 0 V）">＋ 電位</button>
+          <button class="btn sm thermal-only" data-add="curr" title="通電：從指定面流入的電流（焦耳熱）">＋ 電流</button>
           <button class="btn sm fea-sim-only" data-add="force">＋ 力</button>
           <button class="btn sm fea-sim-only" data-add="pressure">＋ 壓力</button>
+          <button class="btn sm fea-sim-only" data-add="disp" title="指定面的位移（例如壓下 0.5 mm），由此推算所需的力（反作用力）">＋ 強制位移</button>
           <button class="btn sm ins3d-only" data-add="push">＋ 推動面</button>
         </div>
         <div id="bcList" class="list"></div>
@@ -155,6 +160,8 @@
             <option value="cp">接觸壓力 [MPa]</option>
             <option value="temp">溫度 [°C]</option>
             <option value="hflux">熱通量 [W/m²]</option>
+            <option value="volt">電位 [V]</option>
+            <option value="jden">電流密度 [A/mm²]</option>
           </select></label>
           <label class="full step-row" id="stepRow">負載步 <span class="val" id="stepVal"></span><input id="stepSlider" type="range" min="0" max="0" step="1" value="0" /></label>
           <label class="check mech-only th-stress-show"><input id="showDeform" type="checkbox" checked /> 顯示變形</label>

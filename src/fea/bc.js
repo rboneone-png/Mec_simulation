@@ -6,6 +6,8 @@ export function buildLoads(mesh, bcs) {
   const nNode = mesh.nodes.length / 3;
   const fixed = new Uint8Array(nNode * 3);
   const F = new Float64Array(nNode * 3);
+  const uPre = new Float64Array(nNode * 3); // 強制位移值（fixed 旗標同時為 1）
+  const groups = []; // 反作用力統計：每個固定約束／強制位移的節點
   const warnings = [];
   let total = [0, 0, 0];
   for (const bc of bcs) {
@@ -17,9 +19,12 @@ export function buildLoads(mesh, bcs) {
       matched += m === undefined ? 1 : m;
     }
     if (!tris.length || !matched) { warnings.push(`邊界條件「${bc.name}」對應不到網格節點（面太小或網格太粗）`); continue; }
-    if (bc.type === 'fixed') {
+    if (bc.type === 'fixed' || bc.type === 'disp') {
       const dirs = bc.dirs || [true, true, true];
-      for (const t of tris) for (const [nd] of t.nw) for (let d = 0; d < 3; d++) if (dirs[d]) fixed[3 * nd + d] = 1;
+      const val = bc.type === 'disp' ? bc.dvec || [0, 0, 0] : [0, 0, 0];
+      const nodes = new Set();
+      for (const t of tris) for (const [nd] of t.nw) { nodes.add(nd); for (let d = 0; d < 3; d++) if (dirs[d]) { fixed[3 * nd + d] = 1; uPre[3 * nd + d] = val[d]; } }
+      groups.push({ name: bc.name, type: bc.type, nodes: Int32Array.from(nodes) });
       continue;
     }
     const A = tris.reduce((s, t) => s + t.area, 0);
@@ -29,5 +34,5 @@ export function buildLoads(mesh, bcs) {
       for (let d = 0; d < 3; d++) total[d] += f[d];
     }
   }
-  return { fixed, F, total, warnings };
+  return { fixed, F, total, warnings, uPre, groups };
 }

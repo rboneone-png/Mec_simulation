@@ -273,11 +273,15 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   const contactNL = !!springs && springs.type.some((t) => t >= 2);
   // 插入模擬：drive = { push: 推動節點, body: 移動件節點遮罩(Uint8Array), d0, d1: 起點／終點平移向量 }
   const drive = setup.drive || null;
+  // 強制位移：受拘束自由度的位移 = λ·指定值
+  const uPre = setup.uPre && setup.uPre.some((v) => v) ? setup.uPre : null;
+  const groups = setup.reactionGroups || null;
   const nts = setup.nts || null;
   const nonlinear = plastic || contactNL || !!drive || !!nts;
   const nSteps = plastic || drive ? Math.max(1, setup.steps | 0) : 1;
   const loadFactor = setup.loadFactor ?? 1;
-  const linTol = setup.tol ?? 1e-6;
+  // 強制位移：右端項集中在拘束邊界，需較嚴的線性求解容許誤差，反作用力才會平衡
+  const linTol = setup.uPre && setup.uPre.some((v) => v) ? Math.min(setup.tol ?? 1e-6, 1e-10) : setup.tol ?? 1e-6;
 
   // --- 連通性：只保留與固定約束相連的元素 ---
   progress({ stage: '連通性檢查', frac: 0.01 });
@@ -484,7 +488,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   const Fn = norm(Fe) || 1;
   // 插入模擬沒有外力：以內力大小作為殘差的參考尺度
   const normAll = (v) => { let s = 0; for (let i = 0; i < v.length; i++) if (used[i / 3 | 0]) s += v[i] * v[i]; return Math.sqrt(s); };
-  const ref0 = drive ? 1e-6 * Math.max(...materials.map((m) => m.E)) * (setup.h || 1) ** 2 : 0;
+  const ref0 = drive || uPre ? 1e-6 * Math.max(...materials.map((m) => m.E)) * (setup.h || 1) ** 2 : 0;
   const dirU = drive ? (() => { const d = [drive.d1[0] - drive.d0[0], drive.d1[1] - drive.d0[1], drive.d1[2] - drive.d0[2]]; const l = Math.hypot(...d) || 1; return d.map((v) => v / l); })() : null;
   const driveAt = (lam) => [0, 1, 2].map((d) => drive.d0[d] + lam * (drive.d1[d] - drive.d0[d]));
 
@@ -537,6 +541,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
     const lam = Math.min(lamDone + dLam, lamTarget(k));
     curLam = lam;
     uSave.set(u);
+    if (uPre) for (let d = 0; d < nDof; d++) if (!free[d] && uPre[d]) u[d] = lam * uPre[d];
     if (drive) {
       // 預測：移動件整體平移本步增量（推動面節點即為強制位移）
       const a = driveAt(lamDone), b = driveAt(lam);
@@ -558,7 +563,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       const fint = assemble(u, true, contactNL || !!nts);
       const r = new Float64Array(nDof);
       for (let d = 0; d < nDof; d++) r[d] = free[d] ? lam * Fe[d] - fint[d] : 0;
-      const rn = norm(r) / (drive ? Math.max(normAll(fint), ref0) : lam * Fn);
+      const rn = norm(r) / (drive || uPre ? Math.max(normAll(fint), ref0) : lam * Fn);
       lastRes = rn;
       if (it > 0 && rn < nlTol && sprChanges === 0 && ntsChanges === 0) { converged = true; break; }
       // 發散判斷：殘差非有限、暴增，或多次迭代後仍無明顯下降
@@ -566,9 +571,10 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       prevRn = rn;
       const du = new Float64Array(nDof);
       // 熱啟動：每步第一次迭代以前一步增量（依負載增量比例縮放）作為初始猜測
-      if (plastic && !drive && it === 0 && lastDLam > 0) { const sc = (lam - lamDone) / lastDLam; for (let d = 0; d < nDof; d++) du[d] = lastInc[d] * sc; }
+      if (plastic && !drive && !uPre && it === 0 && lastDLam > 0) { const sc = (lam - lamDone) / lastDLam; for (let d = 0; d < nDof; d++) du[d] = lastInc[d] * sc; }
       // 非精確 Newton：線性求解容許誤差隨殘差調整（收斂仍以真實殘差判斷）
-      const cgTol = nonlinear ? Math.min(1e-2, Math.max(linTol, (0.3 * nlTol) / Math.max(rn, 1e-12))) : linTol;
+      // 強制位移的第一次迭代需精確求解（殘差集中在拘束邊界，粗略解會被誤判為已收斂）
+      const cgTol = nonlinear && !(uPre && it === 0) ? Math.min(1e-2, Math.max(linTol, (0.3 * nlTol) / Math.max(rn, 1e-12))) : linTol;
       const cgMax = plastic ? Math.max(3000, Math.round(Math.sqrt(nDof) * 40)) : 50000;
       // 前置條件：每個負載步只分解一次，Newton 迭代間重複使用（切線矩陣變化不大）
       if (it === 0 || !prec) prec = makePreconditioner(A, free);
@@ -585,7 +591,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       const fint = assemble(u, false);
       let s = 0;
       for (let d = 0; d < nDof; d++) if (free[d]) s += (lam * Fe[d] - fint[d]) ** 2;
-      lastRes = Math.sqrt(s) / (drive ? Math.max(normAll(fint), ref0) : lam * Fn);
+      lastRes = Math.sqrt(s) / (drive || uPre ? Math.max(normAll(fint), ref0) : lam * Fn);
       converged = lastRes < nlTol * 10;
     }
     if (!converged) {
@@ -618,6 +624,16 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       const rigid = drive ? driveAt(lam) : null;
       if (drive) { uD = Float64Array.from(u); for (let n = 0; n < nNode; n++) if (drive.body[n]) for (let d = 0; d < 3; d++) uD[3 * n + d] -= rigid[d]; }
       const o = nodeOut(uD);
+      // 反作用力：拘束節點的內力合力（扣除該處外力）
+      let reactions = null;
+      if (groups) {
+        const fi = assemble(u, false);
+        reactions = groups.map((g) => {
+          const R = [0, 0, 0];
+          for (const n of g.nodes) for (let d = 0; d < 3; d++) R[d] += fi[3 * n + d] - lam * F[3 * n + d];
+          return { name: g.name, type: g.type, F: R };
+        });
+      }
       let maxU = 0;
       for (let n = 0; n < nNode; n++) if (used[n]) maxU = Math.max(maxU, Math.hypot(uD[3 * n], uD[3 * n + 1], uD[3 * n + 2]));
       steps.push({
@@ -625,6 +641,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
         partMaxVM: Array.from(o.partMaxVM), partMaxU: Array.from(o.partMaxU), partMaxPE: Array.from(o.partMaxPE),
         maxU, maxVM: Math.max(...o.partMaxVM), maxPE: Math.max(...o.partMaxPE), newton: it,
         ...(rigid ? { rigid } : {}),
+        ...(reactions ? { reactions } : {}),
         ...(ins ? { insert: { force: ins.force, stroke: ins.stroke, nAct: ins.nAct, nSlip: ins.nSlip, Fn: ins.Fn }, cp: ins.cp } : {}),
       });
       k++;
