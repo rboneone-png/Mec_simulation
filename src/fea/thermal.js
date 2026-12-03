@@ -3,6 +3,8 @@
 // 以 3×3 區塊稀疏矩陣的第一個分量存純量問題（沿用結構求解器的 IC(0) 前置條件 PCG）
 import { ELEMENTS, precomputeGeometry } from './elements.js';
 import { buildCSR, pcg, makePreconditioner } from './solver.js';
+import { elementFaces } from './contact.js';
+import { shape } from './nts.js';
 
 /**
  * mesh: { type, nodes, elems, elemPart }
@@ -34,7 +36,9 @@ export function solveThermal(mesh, setup, progress = () => {}) {
   if (geo.bad) warnings.push(`${geo.bad} 個元素的 Jacobian 為負或零（網格品質不佳），結果可能失真`);
   const act = Array.from({ length: ne }, (_, i) => i);
   progress({ stage: '建立稀疏矩陣', frac: 0.06 });
-  const A = buildCSR(nNode, elems, nen, act, null);
+  // 接觸熱阻：介面節點拆開後以一致性介面熱導矩陣 h_c∫NᵢNⱼdA 連接
+  const ik = setup.iface && setup.iface.r.length ? setup.iface : null;
+  const A = buildCSR(nNode, elems, nen, act, null, ik ? { a: ik.r, b: ik.c } : null);
   const K = new Float64Array(A.col.length); // 純量傳導矩陣
   const C = new Float64Array(nNode); // 集中熱容量
   for (let e = 0; e < ne; e++) {
@@ -52,6 +56,7 @@ export function solveThermal(mesh, setup, progress = () => {}) {
     }
     if (m.rc) for (let a = 0; a < nen; a++) C[elems[e * nen + a]] += (m.rc * V) / nen;
   }
+  if (ik) for (let q = 0; q < ik.r.length; q++) K[A.find(ik.r[q], ik.c[q])] += ik.v[q];
   const diagIdx = new Int32Array(nNode);
   for (let n = 0; n < nNode; n++) diagIdx[n] = A.find(n, n);
 
@@ -59,8 +64,13 @@ export function solveThermal(mesh, setup, progress = () => {}) {
   for (let i = 0; i < elems.length; i++) used[elems[i]] = 1;
   const fixedT = setup.fixedT, Tfix = setup.Tfix;
   const convDiag = setup.convDiag, convRhs = setup.convRhs, Q = setup.Q;
-  if (!fixedT.some((v, n) => v && used[n]) && !convDiag.some((v) => v > 0))
-    throw new Error('熱傳分析至少需要一個「固定溫度」或「對流」邊界條件（否則溫度無法決定）');
+  // 熱輻射：q = εσ(T⁴ − T∞⁴)，以 h_r = εσ(T² + T∞²)(T + T∞)（絕對溫度）線性化後 Picard 迭代
+  const radCoef = setup.radCoef || new Float64Array(nNode), radTa = setup.radTa || new Float64Array(nNode);
+  const hasRad = radCoef.some((v) => v > 0);
+  const hr = new Float64Array(nNode);
+  const updHr = (Tn) => { for (let n = 0; n < nNode; n++) if (radCoef[n] > 0) { const t = Tn[n] + 273.15, ta = radTa[n] + 273.15; hr[n] = radCoef[n] * (t * t + ta * ta) * (t + ta); } };
+  if (!fixedT.some((v, n) => v && used[n]) && !convDiag.some((v) => v > 0) && !hasRad)
+    throw new Error('熱傳分析至少需要一個「固定溫度」、「對流」或「熱輻射」邊界條件（否則溫度無法決定）');
 
   // 3×3 區塊嵌入：只有第一個分量為未知數
   const free = new Uint8Array(nNode * 3);
@@ -70,7 +80,7 @@ export function solveThermal(mesh, setup, progress = () => {}) {
     for (let q = 0; q < K.length; q++) A.val[9 * q] = K[q];
     for (let n = 0; n < nNode; n++) {
       const d = 9 * diagIdx[n];
-      A.val[d] += convDiag[n] + cOverDt * C[n];
+      A.val[d] += convDiag[n] + hr[n] + cOverDt * C[n];
       A.val[d + 4] = 1; A.val[d + 8] = 1;
     }
   };
@@ -97,7 +107,7 @@ export function solveThermal(mesh, setup, progress = () => {}) {
     const b = new Float64Array(nNode * 3), x = new Float64Array(nNode * 3);
     for (let n = 0; n < nNode; n++) {
       if (!free[3 * n]) continue;
-      b[3 * n] = Q[n] + convRhs[n] - KTb[n] + (cOverDt ? cOverDt * C[n] * Tprev[n] : 0);
+      b[3 * n] = Q[n] + convRhs[n] + hr[n] * radTa[n] - KTb[n] + (cOverDt ? cOverDt * C[n] * Tprev[n] : 0);
       x[3 * n] = Tprev[n];
     }
     // 固定節點的熱容量項不影響自由節點（集中矩陣），convDiag 於固定節點不參與
@@ -138,29 +148,49 @@ export function solveThermal(mesh, setup, progress = () => {}) {
       for (let a = 0; a < nen; a++) { const n = elems[e * nen + a]; pMax[p] = Math.max(pMax[p], Tn[n]); pMin[p] = Math.min(pMin[p], Tn[n]); pQ[p] = Math.max(pQ[p], q[n]); }
     }
     // 熱平衡：流入 = Q + 對流 + 固定溫度節點反力
-    let qin = 0, qconv = 0;
-    for (let n = 0; n < nNode; n++) { qin += Q[n]; qconv += convRhs[n] - convDiag[n] * Tn[n]; }
+    let qin = 0, qconv = 0, qrad = 0;
+    for (let n = 0; n < nNode; n++) {
+      qin += Q[n]; qconv += convRhs[n] - convDiag[n] * Tn[n];
+      if (radCoef[n] > 0) qrad -= radCoef[n] * ((Tn[n] + 273.15) ** 4 - (radTa[n] + 273.15) ** 4);
+    }
     let Tmax = -Infinity, Tmin = Infinity;
     for (let n = 0; n < nNode; n++) if (used[n]) { Tmax = Math.max(Tmax, Tn[n]); Tmin = Math.min(Tmin, Tn[n]); }
-    steps.push({ lambda: time, time, T: Float32Array.from(Tn), q, partTmax: pMax, partTmin: pMin, partQmax: pQ, Tmax, Tmin, qin, qconv });
+    steps.push({ lambda: time, time, T: Float32Array.from(Tn), q, partTmax: pMax, partTmin: pMin, partQmax: pQ, Tmax, Tmin, qin, qconv, qrad });
   };
 
-  let prec = null;
+  let prec = null, picard = 0;
+  // 一個時間步（或穩態）：有輻射時反覆更新 h_r 直到溫度收斂
+  const advance = (cOverDt, Tprev, label, frac) => {
+    if (!hasRad) {
+      if (!prec) { assemble(cOverDt); prec = makePreconditioner(A, free); }
+      return solveStep(cOverDt, Tprev, label, frac);
+    }
+    let Tk = Tprev;
+    for (let it = 0; it < 40; it++) {
+      updHr(Tk);
+      assemble(cOverDt);
+      prec = makePreconditioner(A, free);
+      const Tn = solveStep(cOverDt, Tprev, `${label}・輻射迭代 ${it + 1}`, frac);
+      let d = 0, rng = 1;
+      for (let n = 0; n < nNode; n++) { d = Math.max(d, Math.abs(Tn[n] - Tk[n])); rng = Math.max(rng, Math.abs(Tn[n])); }
+      // 鬆弛避免高溫時振盪
+      Tk = it < 2 ? Tn : Tn.map((v, n) => 0.5 * v + 0.5 * Tk[n]);
+      picard++;
+      if (d < 1e-5 * rng) return Tn;
+      if (it === 39) warnings.push(`${label}：熱輻射迭代未完全收斂（最大變化 ${d.toExponential(1)} °C）`);
+    }
+    return Tk;
+  };
   if (!transient) {
-    assemble(0);
     progress({ stage: '前置條件', frac: 0.1 });
-    prec = makePreconditioner(A, free);
-    const Ts = solveStep(0, T, '穩態熱傳求解', 0.5);
-    record(Ts, 0);
+    record(advance(0, T, '穩態熱傳求解', 0.5), 0);
   } else {
     const nS = Math.max(1, setup.steps | 0), dt = setup.time / nS;
     if (!(dt > 0)) throw new Error('暫態分析的總時間需大於 0');
-    assemble(1 / dt);
-    prec = makePreconditioner(A, free);
     record(T, 0);
     let Tc = T;
     for (let s = 1; s <= nS; s++) {
-      Tc = solveStep(1 / dt, Tc, `時間步 ${s}/${nS}`, 0.1 + (0.85 * s) / nS);
+      Tc = advance(1 / dt, Tc, `時間步 ${s}/${nS}`, 0.1 + (0.8 * s) / nS);
       record(Tc, s * dt);
     }
   }
@@ -170,18 +200,19 @@ export function solveThermal(mesh, setup, progress = () => {}) {
   return {
     thermal: { transient, time: transient ? setup.time : 0 },
     steps, used, partElems, warnings,
-    stats: { type: mesh.type, elements: ne, nodes: used.reduce((s, v) => s + v, 0), dofs: free.reduce((s, v) => s + v, 0), cg: totalCG, seconds: (Date.now() - t0) / 1000, plastic: false },
+    stats: { picard, type: mesh.type, elements: ne, nodes: used.reduce((s, v) => s + v, 0), dofs: free.reduce((s, v) => s + v, 0), cg: totalCG, seconds: (Date.now() - t0) / 1000, plastic: false },
   };
 }
 
 /**
  * 熱邊界條件 → 節點量
- * bcs: [{ type: 'temp'|'heat'|'conv', T?, mode?: 'power'|'flux', P? [W], qf? [W/m²], h? [W/m²K], Tinf? [°C], faces }]
+ * bcs: [{ type: 'temp'|'heat'|'conv'|'rad', eps?, T?, mode?: 'power'|'flux', P? [W], qf? [W/m²], h? [W/m²K], Tinf? [°C], faces }]
  */
 export function buildThermalLoads(mesh, bcs) {
   const nNode = mesh.nodes.length / 3;
   const fixedT = new Uint8Array(nNode), Tfix = new Float64Array(nNode);
   const Q = new Float64Array(nNode), convDiag = new Float64Array(nNode), convRhs = new Float64Array(nNode);
+  const radCoef = new Float64Array(nNode), radTa = new Float64Array(nNode);
   const warnings = [];
   let totalPower = 0;
   for (const bc of bcs) {
@@ -197,12 +228,61 @@ export function buildThermalLoads(mesh, bcs) {
       const P = bc.mode === 'flux' ? (bc.qf || 0) * 1e-6 * Atot : bc.P || 0; // W
       totalPower += P;
       for (const t of tris) for (const [n, w] of t.nw) Q[n] += (P * t.area * w) / Atot;
+    } else if (bc.type === 'rad') {
+      const c = Math.min(1, Math.max(0, bc.eps ?? 0.9)) * 5.670374e-14; // σ [W/(mm²·K⁴)]
+      for (const t of tris) for (const [n, w] of pos(t.nw)) { radCoef[n] += c * t.area * w; radTa[n] = bc.Tinf ?? 25; }
     } else if (bc.type === 'conv') {
       const h = (bc.h || 0) * 1e-6; // W/m²K → W/mm²K
       for (const t of tris) for (const [n, w] of pos(t.nw)) { convDiag[n] += h * t.area * w; convRhs[n] += h * t.area * w * (bc.Tinf ?? 20); }
     }
   }
   // 固定溫度節點不參與對流（已知）
-  for (let n = 0; n < nNode; n++) if (fixedT[n]) { convDiag[n] = 0; convRhs[n] = 0; Q[n] = 0; }
-  return { fixedT, Tfix, Q, convDiag, convRhs, totalPower, warnings };
+  for (let n = 0; n < nNode; n++) if (fixedT[n]) { convDiag[n] = 0; convRhs[n] = 0; Q[n] = 0; radCoef[n] = 0; }
+  return { fixedT, Tfix, Q, convDiag, convRhs, radCoef, radTa, totalPower, warnings };
+}
+
+// 面積分點：四邊形 3×3 Gauss；三角形 6 點（4 次精度，權重和 = 1/2）
+const G3 = [[-Math.sqrt(0.6), 5 / 9], [0, 8 / 9], [Math.sqrt(0.6), 5 / 9]];
+const QP = G3.flatMap(([x, wx]) => G3.map(([y, wy]) => [x, y, wx * wy]));
+const TP = [[0.445948490915965, 0.445948490915965, 0.223381589678011], [0.108103018168070, 0.445948490915965, 0.223381589678011], [0.445948490915965, 0.108103018168070, 0.223381589678011],
+  [0.091576213509771, 0.091576213509771, 0.109951743655322], [0.816847572980459, 0.091576213509771, 0.109951743655322], [0.091576213509771, 0.816847572980459, 0.109951743655322]].map(([x, y, w]) => [x, y, w / 2]);
+
+/**
+ * 接觸熱阻的一致性介面熱導矩陣（三元組）
+ * mesh：原始（未拆開）網格；interfaces：detectInterfaces 結果；copies：applyInterfaces 的節點複本；hcOf(a, b)：熱導 [W/m²K]
+ */
+export function interfaceConductance(mesh, interfaces, copies, hcOf) {
+  const nen = mesh.elems.length / mesh.elemPart.length;
+  const faces = elementFaces(mesh.type);
+  const kind = mesh.type === 'tet10' ? 't6' : mesh.type === 'hex20' ? 'q8' : mesh.type === 'tet4' ? 't3' : 'q4';
+  const pts = kind[0] === 'q' ? QP : TP;
+  const maps = copies.map(([from, to]) => new Map(Array.from(from, (n, i) => [n, to[i]])));
+  const r = [], c = [], v = [];
+  let area = 0;
+  for (const I of interfaces) {
+    const hc = hcOf(I.a, I.b);
+    if (!(hc > 0)) continue;
+    const h = hc * 1e-6; // W/mm²K
+    for (let q = 0; q < I.faces.length; q += 2) {
+      const e = I.faces[q], f = faces[I.faces[q + 1]];
+      const nodes = f.all.map((k) => mesh.elems[e * nen + k]);
+      const m = nodes.length;
+      const N = new Float64Array(m), Nx = new Float64Array(m), Ny = new Float64Array(m);
+      const M = new Float64Array(m * m);
+      for (const [x, y, w] of pts) {
+        shape(kind, x, y, N, Nx, Ny);
+        const a = [0, 0, 0], b = [0, 0, 0];
+        for (let k = 0; k < m; k++) for (let d = 0; d < 3; d++) { a[d] += Nx[k] * mesh.nodes[3 * nodes[k] + d]; b[d] += Ny[k] * mesh.nodes[3 * nodes[k] + d]; }
+        const J = Math.hypot(a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]) * w;
+        area += J;
+        for (let i = 0; i < m; i++) for (let j = 0; j < m; j++) M[i * m + j] += h * N[i] * N[j] * J;
+      }
+      const sa = nodes.map((n) => maps[I.a]?.get(n) ?? n), sb = nodes.map((n) => maps[I.b]?.get(n) ?? n);
+      for (let i = 0; i < m; i++) for (let j = 0; j < m; j++) {
+        const val = M[i * m + j];
+        r.push(sa[i], sb[i], sa[i], sb[i]); c.push(sa[j], sb[j], sb[j], sa[j]); v.push(val, val, -val, -val);
+      }
+    }
+  }
+  return { r: Int32Array.from(r), c: Int32Array.from(c), v: Float64Array.from(v), area };
 }

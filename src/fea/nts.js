@@ -19,7 +19,7 @@ function faceDefs(type) {
 
 const Q4 = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
 /** 面形狀函數與導數：回傳 N、dN/dξ、dN/dη */
-function shape(kind, x, y, N, Nx, Ny) {
+export function shape(kind, x, y, N, Nx, Ny) {
   if (kind === 'q4') {
     for (let i = 0; i < 4; i++) {
       const [a, b] = Q4[i];

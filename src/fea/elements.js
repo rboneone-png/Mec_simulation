@@ -34,6 +34,10 @@ export const ELEMENTS = {
     nen: 8,
     gauss: HEX_SIGN.map(([a, b, c]) => [a * G, b * G, c * G]),
     weights: new Array(8).fill(1),
+    N(xi, out) {
+      for (let n = 0; n < 8; n++) { const [a, b, c] = HEX_SIGN[n]; out[n] = ((1 + a * xi[0]) * (1 + b * xi[1]) * (1 + c * xi[2])) / 8; }
+      return out;
+    },
     // dN/dξ（nen×3）
     dN(xi, out) {
       const [x, y, z] = xi;
@@ -65,6 +69,17 @@ export const ELEMENTS = {
     nen: 20,
     gauss: HEX_SIGN.map(([a, b, c]) => [a * G, b * G, c * G]),
     weights: new Array(8).fill(1),
+    N(xi, out) {
+      const [x, y, z] = xi;
+      for (let n = 0; n < 20; n++) {
+        const [a, b, c] = HEX20_NAT[n];
+        if (n < 8) out[n] = ((1 + a * x) * (1 + b * y) * (1 + c * z) * (a * x + b * y + c * z - 2)) / 8;
+        else if (a === 0) out[n] = ((1 - x * x) * (1 + b * y) * (1 + c * z)) / 4;
+        else if (b === 0) out[n] = ((1 - y * y) * (1 + a * x) * (1 + c * z)) / 4;
+        else out[n] = ((1 - z * z) * (1 + a * x) * (1 + b * y)) / 4;
+      }
+      return out;
+    },
     dN(xi, out) {
       const [x, y, z] = xi;
       for (let n = 0; n < 20; n++) {
@@ -99,6 +114,12 @@ export const ELEMENTS = {
     nen: 10,
     gauss: [[TB, TB, TB], [TA, TB, TB], [TB, TA, TB], [TB, TB, TA]],
     weights: [1 / 24, 1 / 24, 1 / 24, 1 / 24],
+    N(xi, out) {
+      const L = [1 - xi[0] - xi[1] - xi[2], xi[0], xi[1], xi[2]];
+      for (let i = 0; i < 4; i++) out[i] = L[i] * (2 * L[i] - 1);
+      TET10_EDGES.forEach(([a, b], k) => (out[4 + k] = 4 * L[a] * L[b]));
+      return out;
+    },
     dN(xi, out) {
       const L = [1 - xi[0] - xi[1] - xi[2], xi[0], xi[1], xi[2]];
       // dL/dξ

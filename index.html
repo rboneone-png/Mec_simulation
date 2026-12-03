@@ -44,6 +44,7 @@
           <label>ρ 密度 [kg/m³]<input id="matRho" type="number" step="any" /></label>
           <label class="thermal-only">k 熱傳導係數 [W/m·K]<input id="matK" type="number" step="any" /></label>
           <label class="thermal-only">cp 比熱 [J/kg·K]<input id="matCp" type="number" step="any" /></label>
+          <label class="thermal-only">α 線膨脹係數 [10⁻⁶/K]<input id="matAlpha" type="number" step="any" /></label>
           <label>零件質量<span class="readout" id="matMass">—</span></label>
         </div>
         <div class="note" id="matNote" hidden></div>
@@ -70,6 +71,11 @@
         <div class="note" style="color:var(--text-dim)">插入件沿方向強制推進（推動面：可於邊界條件加「推動面」，未設定則取插入件尾端）；被插入件需設「固定約束」（未設定則自動固定前端）。零件之間以點對面接觸計算，含摩擦與材料應力-應變（選「彈塑性」）。拔出力：CAD 需為組裝完成位置，插入件沿插入方向的反向拔出。插入模擬固定使用 TET10 網格（曲面誤差 &lt; 0.001 mm，干涉量才算得準）。</div>
       </section>
 
+      <section class="thermal-only">
+        <h3>零件間接觸熱阻</h3>
+        <div id="thContactBox" class="empty">產生網格後會自動偵測互相接觸的零件。</div>
+      </section>
+
       <section class="fea-sim-only">
         <h3>零件結合</h3>
         <div id="contactBox" class="empty">產生網格後會自動偵測互相接觸的零件。</div>
@@ -78,10 +84,11 @@
       <section>
         <h3>邊界條件</h3>
         <div class="btn-row">
-          <button class="btn sm mech-only" data-add="fixed">＋ 固定約束</button>
+          <button class="btn sm mech-only th-stress-show" data-add="fixed">＋ 固定約束</button>
           <button class="btn sm thermal-only" data-add="temp">＋ 固定溫度</button>
           <button class="btn sm thermal-only" data-add="heat">＋ 熱流入</button>
           <button class="btn sm thermal-only" data-add="conv">＋ 對流</button>
+          <button class="btn sm thermal-only" data-add="rad">＋ 熱輻射</button>
           <button class="btn sm fea-sim-only" data-add="force">＋ 力</button>
           <button class="btn sm fea-sim-only" data-add="pressure">＋ 壓力</button>
           <button class="btn sm ins3d-only" data-add="push">＋ 推動面</button>
@@ -115,6 +122,10 @@
           <label class="thermal-only th-tr">初始溫度 [°C]<input id="thT0" type="number" step="any" value="25" /></label>
           <label class="thermal-only th-tr">總時間 [s]<input id="thTime" type="number" step="any" min="0" value="600" /></label>
           <label class="thermal-only th-tr">時間步數<input id="thSteps" type="number" step="1" min="1" max="500" value="30" /></label>
+          <label class="check full thermal-only"><input id="thStress" type="checkbox" /> 同時計算熱應力（溫度變化造成的熱膨脹應力）</label>
+          <label class="thermal-only th-stress-only">無應力參考溫度 [°C]<input id="thTref" type="number" step="any" value="25" /></label>
+          <label class="check thermal-only th-stress-only th-tr" style="align-self:end"><input id="thStressAll" type="checkbox" /> 每個時間步都算</label>
+          <div class="full note thermal-only th-stress-only" style="color:var(--text-dim)">熱應力為線彈性分析；拘束請用「＋ 固定約束」（未設定則以 3-2-1 最小拘束自由膨脹），零件結合沿用「結構模擬」的設定。</div>
           <label class="full mech-only">分析類型<select id="anaType">
             <option value="linear">線性靜力（線彈性）</option>
             <option value="plastic">非線性靜力（彈塑性 J2，等向硬化）</option>
@@ -146,8 +157,8 @@
             <option value="hflux">熱通量 [W/m²]</option>
           </select></label>
           <label class="full step-row" id="stepRow">負載步 <span class="val" id="stepVal"></span><input id="stepSlider" type="range" min="0" max="0" step="1" value="0" /></label>
-          <label class="check mech-only"><input id="showDeform" type="checkbox" checked /> 顯示變形</label>
-          <label class="mech-only">變形放大倍率<input id="deformScale" type="number" step="any" /></label>
+          <label class="check mech-only th-stress-show"><input id="showDeform" type="checkbox" checked /> 顯示變形</label>
+          <label class="mech-only th-stress-show">變形放大倍率<input id="deformScale" type="number" step="any" /></label>
           <label>等值線<select id="bands">
             <option value="0">連續漸層</option><option value="8">8 段</option><option value="12" selected>12 段</option><option value="16">16 段</option><option value="24">24 段</option>
           </select></label>

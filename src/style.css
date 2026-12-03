@@ -216,3 +216,6 @@ body.sim-thermal:not(.th-transient) .th-tr { display: none !important; }
 .tag.heat { background: color-mix(in srgb, #ff9f1c 28%, transparent); color: #ffc97a; }
 .tag.conv { background: color-mix(in srgb, #22b8cf 28%, transparent); color: #8de3f0; }
 body.sim-insert .noins { display: none !important; }
+body.sim-thermal.th-stress .th-stress-show { display: inline-flex !important; }
+body:not(.th-stress) .th-stress-only { display: none !important; }
+.tag.rad { background: color-mix(in srgb, #b07cff 28%, transparent); color: #d4b8ff; }
