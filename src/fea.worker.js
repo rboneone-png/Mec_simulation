@@ -7,7 +7,7 @@ import { solveStatic } from './fea/solver.js';
 import { detectInterfaces, applyInterfaces } from './fea/contact.js';
 import { meshSeparately } from './fea/mesh-separate.js';
 import { createNTS } from './fea/nts.js';
-import { solveThermal, buildThermalLoads, interfaceConductance } from './fea/thermal.js';
+import { solveThermal, buildThermalLoads, interfaceConductance, solveElectric, jouleHeat } from './fea/thermal.js';
 
 let mesh = null;
 
@@ -53,7 +53,7 @@ self.onmessage = async (e) => {
       if (!mesh) throw new Error('請先產生網格');
       if (mesh.separate) throw new Error('熱流模擬需要一般（共用介面）網格，請重新產生網格');
       const r = solveThermalJob(data, progress);
-      post({ id, type: 'done', result: r }, r.steps.flatMap((s) => [s.T.buffer, s.q.buffer, ...(s.u ? [s.u.buffer, s.vm.buffer, s.pe.buffer] : [])]));
+      post({ id, type: 'done', result: r }, [...r.steps.flatMap((s) => [s.T.buffer, s.q.buffer, ...(s.u ? [s.u.buffer, s.vm.buffer, s.pe.buffer] : [])]), ...(r.electric ? [r.electric.phi.buffer, r.electric.J.buffer] : [])]);
     } else if (cmd === 'insert') {
       if (!mesh) throw new Error('請先產生網格');
       if (!mesh.separate) throw new Error('插入模擬需要「各零件獨立網格」，請重新產生網格');
@@ -70,9 +70,9 @@ self.onmessage = async (e) => {
         type: mesh.type, nodes: split.nodes, elems: split.elems, elemPart: mesh.elemPart,
         mapFace: (face, cb) => mesh.mapFace(face, (nw, area, n) => cb(nw.map(([nd, w]) => [copyMap[face.part]?.get(nd) ?? nd, w]), area, n)),
       };
-      const { fixed, F, total, warnings: w1 } = buildLoads(work, data.bcs);
-      if (!F.some((v) => v)) w1.push('沒有任何負載，結果將為零');
-      const r = solveStatic(work, { ...data.setup, fixed, F, springs: split.springs }, progress);
+      const { fixed, F, total, warnings: w1, uPre, groups } = buildLoads(work, data.bcs);
+      if (!F.some((v) => v) && !uPre.some((v) => v)) w1.push('沒有任何負載或強制位移，結果將為零');
+      const r = solveStatic(work, { ...data.setup, fixed, F, springs: split.springs, uPre, reactionGroups: groups.length ? groups : null, h: mesh.info?.size || 1 }, progress);
       if (split.nodes !== mesh.nodes) {
         r.split = { nodes: Float32Array.from(split.nodes), elems: split.elems, copies: split.copies };
       }
@@ -167,10 +167,30 @@ function solveThermalJob(data, progress) {
     ? interfaceConductance(mesh, mesh.interfaces, split.copies, (a, b) => settings[`${Math.min(a, b)}-${Math.max(a, b)}`]?.hc || 0)
     : null;
   progress({ stage: '套用熱邊界條件', frac: 0.01 });
-  const ld = buildThermalLoads(work, data.bcs.filter((b) => b.type !== 'fixed'));
+  const ld = buildThermalLoads(work, data.bcs.filter((b) => !['fixed', 'volt', 'curr'].includes(b.type)));
+  // 通電：先解電位場（原網格、導體元素），焦耳熱依元素對應加到熱網格節點
+  const ebcs = data.bcs.filter((b) => b.type === 'volt' || b.type === 'curr');
+  let electric = null;
+  if (ebcs.length) {
+    const el = solveElectric(mesh, mats.map((m) => m.re), ebcs, (p) => progress({ ...p, stage: `電位場：${p.stage}`, frac: 0.02 }));
+    const jh = jouleHeat(mesh, el.phi, el.sigma, el.cond);
+    for (let i = 0; i < jh.load.length; i++) ld.Q[split.elems[i]] += jh.load[i];
+    ld.totalPower += jh.P;
+    const nTh = split.nodes.length / 3;
+    const phi = new Float32Array(nTh), J = new Float32Array(nTh);
+    for (let i = 0; i < split.elems.length; i++) { phi[split.elems[i]] = el.phi[mesh.elems[i]]; J[split.elems[i]] = jh.J[mesh.elems[i]]; }
+    const dV = el.Vfix[1] - el.Vfix[0];
+    let vmax = -Infinity, vmin = Infinity;
+    for (let n = 0; n < el.phi.length; n++) { vmax = Math.max(vmax, el.phi[n]); vmin = Math.min(vmin, el.phi[n]); }
+    const span = dV > 0 ? dV : vmax - vmin;
+    const I = el.Iin > 0 ? el.Iin : span > 0 ? jh.P / span : 0;
+    electric = { phi, J, P: jh.P, I, dV: span, R: I > 0 ? span / I : 0, conductors: el.cond.reduce((a, b) => a + b, 0) };
+    ld.warnings.push(...el.warnings);
+  }
   const r = solveThermal(work, { ...data.setup, ...ld, iface }, (p) => progress({ ...p, frac: (p.frac || 0) * (data.stress ? 0.6 : 1) }));
   r.warnings = [...ld.warnings, ...r.warnings];
   r.totalPower = ld.totalPower;
+  if (electric) r.electric = electric;
   if (split.nodes !== mesh.nodes) r.split = { nodes: Float32Array.from(split.nodes), elems: split.elems, copies: split.copies };
   r.thermal.contacts = iface ? Object.keys(settings).length : 0;
 

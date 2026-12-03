@@ -9,7 +9,7 @@ import { buildLoads } from '../src/fea/bc.js';
 import { solveStatic } from '../src/fea/solver.js';
 import { hardeningTable } from '../src/fea/plasticity.js';
 import { pressFit, snapFit } from '../src/insertion.js';
-import { solveThermal, buildThermalLoads, interfaceConductance, elecPower } from '../src/fea/thermal.js';
+import { solveThermal, buildThermalLoads, interfaceConductance, elecPower, solveElectric, jouleHeat } from '../src/fea/thermal.js';
 import { meshSeparately } from '../src/fea/mesh-separate.js';
 import { createNTS } from '../src/fea/nts.js';
 import { MATERIALS } from '../src/materials.js';
@@ -88,6 +88,25 @@ for (const [label, mesh] of [
     if (Math.abs(x - L / 4) < 3.5 && z > t - 0.01) sv = Math.max(sv, s.vm[n]);
   }
   check('  x=L/4 上表面彎曲應力', sv, (F * (L - L / 4) * (t / 2)) / I, 0.08);
+}
+
+// ---------- 1a. 強制位移 → 反作用力 ----------
+{
+  console.log('\n[強制位移] 懸臂樑端面下壓 δ（= F=100 N 時的撓度），推算反作用力');
+  const mesh = hexMesh(beam, { size: 5, order: 2 });
+  const { fixed, F: Fv, uPre, groups } = buildLoads(mesh, [
+    { name: '根部固定', type: 'fixed', faces: [faceAt(beam[0], 0, -1)] },
+    { name: '端面下壓', type: 'disp', dirs: [false, false, true], dvec: [0, 0, -dRef], faces: [faceAt(beam[0], 0, 1)] },
+  ]);
+  const r = solveStatic(mesh, { materials: [steel], fixed, F: Fv, uPre, reactionGroups: groups, tol: 1e-9 });
+  const [Rfix, Rdisp] = r.steps[0].reactions;
+  check('  強制位移面反作用力 Fz（= −3EIδ/L³ = −100 N）', -Rdisp.F[2], F, 0.01);
+  const okEq = Math.abs(Rfix.F[2] + Rdisp.F[2]) < 1e-6 * F && Math.abs(Rfix.F[0] + Rdisp.F[0]) < 1e-6 * F;
+  if (!okEq) failed++;
+  console.log(`${okEq ? '✔' : '✘'}   力平衡：根部反力 (${Rfix.F.map((v) => v.toFixed(3)).join(', ')}) N ＋ 端面反力 (${Rdisp.F.map((v) => v.toFixed(3)).join(', ')}) N ≈ 0`);
+  // 彈塑性（多步）：強制位移逐步施加，反力與彈性一致（應力 < 降伏）
+  const rp = solveStatic(mesh, { materials: [steel], fixed, F: Fv, uPre, reactionGroups: groups, plastic: true, steps: 3, tol: 1e-9 });
+  check('  彈塑性多步：最終反作用力一致', -rp.steps[rp.steps.length - 1].reactions[1].F[2], -Rdisp.F[2], 1e-3);
 }
 
 // ---------- 1b. 圓棒懸臂（曲面）----------
@@ -279,6 +298,25 @@ console.log(`${ok3 ? '✔' : '✘'} 超過極限負載時提前終止（完成 $
     const okSame = Math.abs(rE.steps[0].Tmax - rW.steps[0].Tmax) < 1e-9;
     if (!okSame) failed++;
     console.log(`${okSame ? '✔' : '✘'}   電氣輸入與直接輸入 5 W 結果一致`);
+  }
+  // 通電（焦耳熱）：鋼棒 200×20×20，ρe = 1.7e-7 Ω·m，一端接地、另一端流入 1000 A
+  {
+    const me = hexMesh(beam, { size: 5, order: 2 });
+    const re = 1.7e-7, I = 1000, Rref = (re * 0.2) / 4e-4, Pref = I * I * Rref;
+    const el = solveElectric(me, [re], [{ name: 'gnd', type: 'volt', V: 0, faces: [faceAt(beam[0], 0, -1)] }, { name: 'in', type: 'curr', I, faces: [faceAt(beam[0], 0, 1)] }]);
+    const jh = jouleHeat(me, el.phi, el.sigma, el.cond);
+    let vmax = 0;
+    for (const v of el.phi) vmax = Math.max(vmax, v);
+    check(`  通電：端電壓 I·R（R = ρL/A = ${(Rref * 1e6).toFixed(1)} µΩ）`, vmax, I * Rref, 1e-3);
+    check('  通電：焦耳熱總功率 I²R', jh.P, Pref, 1e-3);
+    check('  通電：電流密度 I/A [A/mm²]', jh.J[Math.floor(jh.J.length / 2)] || jh.J.find((v) => v > 0), I / 400, 1e-3);
+    // 兩端 20 °C，均勻發熱 → 中點最高溫 20 + q·L²/(8k)
+    const ld = buildThermalLoads(me, [{ name: 'a', type: 'temp', T: 20, faces: [faceAt(beam[0], 0, -1)] }, { name: 'b', type: 'temp', T: 20, faces: [faceAt(beam[0], 0, 1)] }]);
+    const nen = me.elems.length / me.elemPart.length;
+    for (let i = 0; i < jh.load.length; i++) ld.Q[me.elems[i]] += jh.load[i];
+    const rt = solveThermal(me, { materials: [mat], ...ld });
+    const q = Pref / 8e-5;
+    check('  通電發熱：中點最高溫 20 + q·L²/(8k)', rt.steps[0].Tmax, 20 + (q * 0.04) / (8 * 50), 2e-3);
   }
   // 4. 熱輻射：一端 200 °C、另一端只有輻射（ε = 0.8、T∞ = 20 °C）→ 1D：k(T1 − Te)/L = εσ(Te⁴ − T∞⁴)
   {
