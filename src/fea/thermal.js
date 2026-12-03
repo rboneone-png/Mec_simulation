@@ -205,6 +205,16 @@ export function solveThermal(mesh, setup, progress = () => {}) {
 }
 
 /**
+ * 電氣參數換算發熱量 [W]
+ * eform：'VI'（電壓×電流）| 'I2R'（電流²×電阻）| 'V2R'（電壓²÷電阻）；eta：發熱比例 [%]（預設 100）
+ */
+export function elecPower(bc) {
+  const V = Number(bc.V) || 0, I = Number(bc.I) || 0, R = Number(bc.R) || 0;
+  const P = bc.eform === 'I2R' ? I * I * R : bc.eform === 'V2R' ? (R > 0 ? (V * V) / R : 0) : V * I;
+  return (P * (bc.eta ?? 100)) / 100;
+}
+
+/**
  * 熱邊界條件 → 節點量
  * bcs: [{ type: 'temp'|'heat'|'conv'|'rad', eps?, T?, mode?: 'power'|'flux', P? [W], qf? [W/m²], h? [W/m²K], Tinf? [°C], faces }]
  */
@@ -225,7 +235,7 @@ export function buildThermalLoads(mesh, bcs) {
     if (bc.type === 'temp') {
       for (const t of tris) for (const [n] of t.nw) { fixedT[n] = 1; Tfix[n] = bc.T; }
     } else if (bc.type === 'heat') {
-      const P = bc.mode === 'flux' ? (bc.qf || 0) * 1e-6 * Atot : bc.P || 0; // W
+      const P = bc.mode === 'flux' ? (bc.qf || 0) * 1e-6 * Atot : bc.mode === 'elec' ? elecPower(bc) : bc.P || 0; // W
       totalPower += P;
       for (const t of tris) for (const [n, w] of t.nw) Q[n] += (P * t.area * w) / Atot;
     } else if (bc.type === 'rad') {
