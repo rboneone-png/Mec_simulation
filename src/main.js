@@ -8,10 +8,11 @@ import { colormap, colormapCss, drawStressStrain, drawCurve, fmt } from './plots
 import { initInsertion, draw as drawInsertion, getInsertionState, setInsertionState, insertionReportData } from './insertion-ui.js';
 
 const $ = (id) => document.getElementById(id);
-const BC_LABEL = { fixed: '固定約束', force: '力', pressure: '壓力', push: '推動面' };
-const BC_COLOR = { fixed: new THREE.Color('#2f7bff'), force: new THREE.Color('#ff5a4f'), pressure: new THREE.Color('#ff8a3d'), push: new THREE.Color('#2fbf71') };
+const BC_LABEL = { fixed: '固定約束', force: '力', pressure: '壓力', push: '推動面', temp: '固定溫度', heat: '熱流入', conv: '對流' };
+const THERMAL_BC = new Set(['temp', 'heat', 'conv']);
+const BC_COLOR = { fixed: new THREE.Color('#2f7bff'), force: new THREE.Color('#ff5a4f'), pressure: new THREE.Color('#ff8a3d'), push: new THREE.Color('#2fbf71'), temp: new THREE.Color('#e0457b'), heat: new THREE.Color('#ff9f1c'), conv: new THREE.Color('#22b8cf') };
 const MESH_NAME = { hex20: 'HEX20 貼體六面體（二次）', hex8: 'HEX8 貼體六面體', tet: 'TET10 四面體', voxel: 'HEX8 體素', tet10: 'TET10 四面體' };
-const RES_LABEL = { vm: 'von Mises 應力 [MPa]', umag: '總位移 [mm]', ux: '位移 Ux [mm]', uy: '位移 Uy [mm]', uz: '位移 Uz [mm]', pe: '等效塑性應變 PEEQ', cp: '接觸壓力 [MPa]' };
+const RES_LABEL = { vm: 'von Mises 應力 [MPa]', umag: '總位移 [mm]', ux: '位移 Ux [mm]', uy: '位移 Uy [mm]', uz: '位移 Uz [mm]', pe: '等效塑性應變 PEEQ', cp: '接觸壓力 [MPa]', temp: '溫度 [°C]', hflux: '熱通量 [W/m²]' };
 
 const state = {
   files: [], // { name, bytes }
@@ -36,6 +37,7 @@ const state = {
   ins3: { mode: 'insert', partId: null, dir: [0, 0, -1], stroke: null, steps: 30, start: 'final', mu: 0.2 },
 };
 const isInsert = () => state.page === 'ins3d';
+const isThermal = () => state.page === 'thermal';
 let bcSeq = 0;
 const viewer = new Viewer($('canvasHost'));
 viewer.setColormap(colormap, 12);
@@ -106,7 +108,7 @@ function faceInfo(soup) {
 const partById = (id) => state.parts.find((p) => p.id === id);
 const partIndex = (id) => state.parts.findIndex((p) => p.id === id);
 const modelSize = () => { const b = viewer.bounds(); return b.isEmpty() ? 100 : b.getSize(new THREE.Vector3()).length(); };
-const hasResults = () => !!state.results && !state.results.stale && !!state.results.insertion === isInsert();
+const hasResults = () => !!state.results && !state.results.stale && (state.results.page || 'fea') === state.page;
 /** 結果使用的節點／元素（接觸設定可能拆開介面節點） */
 const RV = () => state.results.view;
 const vnOf = (rm) => (hasResults() ? RV().vn.get(rm.partId) : rm.vertexNode);
@@ -179,6 +181,8 @@ function valueAt(n) {
     case 'vm': return s.vm[n];
     case 'pe': return s.pe[n];
     case 'cp': return s.cp ? s.cp[n] : 0;
+    case 'temp': return s.T ? s.T[n] : 0;
+    case 'hflux': return s.q ? s.q[n] : 0;
     case 'umag': return Math.hypot(defU(n, 0), defU(n, 1), defU(n, 2));
     case 'ux': return defU(n, 0);
     case 'uy': return defU(n, 1);
@@ -266,8 +270,14 @@ function updateResultColors(range) {
 }
 
 /** 依變形倍率更新所有結果幾何（動畫每格呼叫） */
+/** 熱流結果沒有位移：以零位移顯示 */
+let _zeros = null;
+function zerosU() { const n = RV().nodes.length; if (!_zeros || _zeros.length !== n) _zeros = new Float32Array(n); return _zeros; }
+
 function updateDeformation(scale) {
-  const s = curStep(), u = s.u, used = state.results.used;
+  const s = curStep(), used = state.results.used;
+  if (!s.u) scale = 0;
+  const u = s.u || zerosU();
   for (const rm of state.mesh.resultMeshes) {
     if (!rm.mesh.visible) continue;
     const g = rm.mesh.geometry, pos = g.attributes.position, vn = vnOf(rm), P = rm.positions;
@@ -305,7 +315,7 @@ function updateWire(scale) {
   if (!$('showMesh').checked || !m || !m.wireNodes) { viewer.setWire(null); return; }
   const inRes = state.mode === 'result' && hasResults();
   const W = inRes ? RV().wire : m.wireNodes, N = inRes ? RV().nodes : m.nodes;
-  const u = inRes ? curStep().u : null;
+  const u = inRes ? curStep().u || null : null;
   const out = new Float32Array(W.length * 3);
   for (let i = 0; i < W.length; i++) {
     const n = W[i], rg = u ? rigidOf(n) : null;
@@ -401,7 +411,7 @@ function updateLabels() {
     }
   }
   if (nMax < 0) { viewer.setLabels(null); return; }
-  const unit = { vm: ' MPa', pe: '', cp: ' MPa', umag: ' mm', ux: ' mm', uy: ' mm', uz: ' mm' }[state.resultType];
+  const unit = { vm: ' MPa', pe: '', cp: ' MPa', temp: ' °C', hflux: ' W/m²', umag: ' mm', ux: ' mm', uy: ' mm', uz: ' mm' }[state.resultType];
   const N = RV().nodes, P = (n) => { const rg = rigidOf(n); return [0, 1, 2].map((d) => N[3 * n + d] + (rg ? rg[d] : 0)); };
   viewer.setLabels([
     { pos: P(nMax), text: `MAX ${fmt(vMax, 4)}${unit}`, color: '#ff4d4d' },
@@ -418,6 +428,7 @@ function drawBcGlyphs() {
       const part = partById(pid);
       if (!part || !part.visible) continue;
       const { centroid, normal } = faceInfo(faceSoup(part, fid));
+      if (THERMAL_BC.has(bc.type)) continue;
       if (bc.type === 'push') { if (isInsert()) viewer.addArrow(centroid.clone().sub(new THREE.Vector3(...state.ins3.dir).multiplyScalar(L)), new THREE.Vector3(...state.ins3.dir), L, 0x2fbf71); continue; }
       if (bc.type === 'fixed') viewer.addFixMarker(centroid.clone().add(normal.clone().multiplyScalar(L * 0.25)), L * 0.35);
       else if (bc.type === 'pressure') viewer.addArrow(centroid, normal.clone().negate().multiplyScalar(Math.sign(bc.p) || 1), L, 0xff8a3d);
@@ -441,7 +452,7 @@ function drawInsertGlyph() {
 function updateLegend(range) {
   $('legend').hidden = !range;
   if (!range) return;
-  $('legendTitle').textContent = RES_LABEL[state.resultType] + (state.results.steps.length > 1 ? `｜λ=${fmt(curStep().lambda)}` : '');
+  $('legendTitle').textContent = RES_LABEL[state.resultType] + (state.results.steps.length > 1 ? (state.results.thermal ? `｜t = ${fmt(curStep().time)} s` : `｜λ=${fmt(curStep().lambda)}`) : '');
   $('legendBar').style.background = colormapCss(12, +$('bands').value);
   const ticks = [];
   for (let i = 0; i <= 10; i++) ticks.push(`<div>${fmt(range[1] - ((range[1] - range[0]) * i) / 10)}</div>`);
@@ -488,6 +499,9 @@ function renderMaterial() {
   if (m.cat === 'plastic') notes.push('塑膠：數值為室溫、短時間負載的典型值，未考慮潛變、溫度與吸濕（尼龍）影響。');
   $('matNote').hidden = !notes.length;
   $('matNote').textContent = notes.join(' ');
+  const lib = MATERIALS[m.key] || {};
+  $('matK').value = m.k ?? lib.k ?? '';
+  $('matCp').value = m.cp ?? lib.cp ?? '';
   $('matE').value = +(m.E / 1000).toPrecision(5);
   $('matNu').value = m.nu;
   $('matSy').value = m.sy;
@@ -495,13 +509,16 @@ function renderMaterial() {
   let mark = null;
   if (hasResults()) {
     const i = partIndex(p.id), s = curStep();
-    mark = { stress: s.partMaxVM[i], peeq: s.partMaxPE[i] };
+    if (s.partMaxVM) mark = { stress: s.partMaxVM[i], peeq: s.partMaxPE[i] };
   }
   drawStressStrain($('ssChart'), m, mark);
 }
 
 function bcDesc(bc) {
   if (bc.type === 'push') return '沿插入方向推動';
+  if (bc.type === 'temp') return `${fmt(bc.T)} °C`;
+  if (bc.type === 'heat') return bc.mode === 'flux' ? `${fmt(bc.qf)} W/m²` : `${fmt(bc.P)} W`;
+  if (bc.type === 'conv') return `h ${fmt(bc.h)} W/m²K・T∞ ${fmt(bc.Tinf)} °C${bc.allExt ? '・全部外表面' : ''}`;
   if (bc.type === 'force') return `${fmt(Math.hypot(...bc.vector))} N`;
   if (bc.type === 'pressure') return `${fmt(bc.p)} MPa`;
   const d = bc.dirs || [true, true, true];
@@ -514,10 +531,10 @@ function renderBcs() {
   for (const bc of state.bcs) {
     const el = document.createElement('div');
     el.className = 'item' + (bc.id === state.activeBcId ? ' sel' : '');
-    const unused = isInsert() ? bc.type === 'force' || bc.type === 'pressure' : bc.type === 'push';
+    const unused = isThermal() ? !THERMAL_BC.has(bc.type) : THERMAL_BC.has(bc.type) || (isInsert() ? bc.type === 'force' || bc.type === 'pressure' : bc.type === 'push');
     if (unused) el.style.opacity = 0.5;
     el.innerHTML = `<span class="tag ${bc.type}">${BC_LABEL[bc.type]}</span>
-      <span class="name"></span><span class="meta">${bc.faces.size} 面・${bcDesc(bc)}${unused ? `（${isInsert() ? '插入模擬' : '結構模擬'}不使用）` : ''}</span>
+      <span class="name"></span><span class="meta">${bc.faces.size} 面・${bcDesc(bc)}${unused ? `（${isThermal() ? '熱流模擬' : isInsert() ? '插入模擬' : '結構模擬'}不使用）` : ''}</span>
       <button class="x" title="刪除">✕</button>`;
     el.querySelector('.name').textContent = bc.name;
     el.onclick = () => { state.activeBcId = state.activeBcId === bc.id ? null : bc.id; setMode('model'); renderAll(); };
@@ -547,6 +564,15 @@ function renderBcEditor() {
       <label class="check" style="font-size:11px">大小 <input type="number" step="any" id="fmag" value="${fmt(Math.hypot(...bc.vector)) || 1000}" style="width:80px"> N</label></div>`;
   } else if (bc.type === 'pressure') {
     html += `<div class="grid2" style="margin-top:8px"><label class="full">壓力 [MPa]（正值 = 壓入表面）<input type="number" step="any" id="pval" value="${bc.p}"></label></div>`;
+  } else if (bc.type === 'temp') {
+    html += `<div class="grid2" style="margin-top:8px"><label class="full">溫度 [°C]<input type="number" step="any" data-th="T" value="${bc.T}"></label></div>`;
+  } else if (bc.type === 'heat') {
+    html += `<div class="grid2" style="margin-top:8px"><label class="full">輸入方式<select data-th="mode"><option value="power" ${bc.mode !== 'flux' ? 'selected' : ''}>總發熱量 [W]（依面積分配到所選面）</option><option value="flux" ${bc.mode === 'flux' ? 'selected' : ''}>熱通量 [W/m²]</option></select></label>
+      ${bc.mode === 'flux' ? `<label class="full">熱通量 [W/m²]<input type="number" step="any" data-th="qf" value="${bc.qf}"></label>` : `<label class="full">發熱量 [W]（正值 = 流入）<input type="number" step="any" data-th="P" value="${bc.P}"></label>`}</div>`;
+  } else if (bc.type === 'conv') {
+    html += `<div class="grid2" style="margin-top:8px"><label>對流係數 h [W/m²·K]<input type="number" step="any" min="0" data-th="h" value="${bc.h}"></label><label>環境溫度 T∞ [°C]<input type="number" step="any" data-th="Tinf" value="${bc.Tinf}"></label>
+      <label class="check full"><input type="checkbox" data-th="allExt" ${bc.allExt ? 'checked' : ''}> 套用到所有外表面（不需選面，已設固定溫度／熱流入的面除外）</label>
+      <select class="full" data-hp><option value="">h 參考值…</option><option value="5">自然對流（空氣，靜止）：5</option><option value="10">自然對流（空氣）：10</option><option value="25">強制對流（空氣，風扇）：25</option><option value="100">強制對流（空氣，高風速）：100</option><option value="500">自然對流（水）：500</option><option value="3000">強制對流（水）：3000</option></select></div>`;
   } else {
     const d = bc.dirs || [true, true, true];
     html += `<div style="margin-top:8px;font-size:11px;color:var(--text-dim)">拘束方向（只勾部分方向可做對稱面／滑動支承）</div>
@@ -568,6 +594,16 @@ function renderBcEditor() {
     };
   }
   if (bc.type === 'pressure') $('pval').oninput = (e) => { bc.p = +e.target.value || 0; changedBc(); };
+  for (const inp of ed.querySelectorAll('[data-th]')) {
+    const k = inp.dataset.th;
+    inp.onchange = () => {
+      bc[k] = inp.type === 'checkbox' ? inp.checked : k === 'mode' ? inp.value : +inp.value || 0;
+      changedBc();
+      if (k === 'mode' || k === 'allExt') renderBcs();
+    };
+  }
+  const hp = ed.querySelector('[data-hp]');
+  if (hp) hp.onchange = () => { if (hp.value) { bc.h = +hp.value; changedBc(); renderBcs(); } };
   for (const cb of ed.querySelectorAll('[data-dir]'))
     cb.onchange = () => { bc.dirs = [0, 1, 2].map((i) => ed.querySelector(`[data-dir="${i}"]`).checked); changedBc(); };
 }
@@ -598,6 +634,7 @@ function renderResults() {
   const s = curStep();
   const multi = r.steps.length > 1;
   $('stepRow').hidden = !multi;
+  if (r.thermal) { renderThermalResults(r, s, multi); return; }
   $('stepSlider').max = r.steps.length - 1;
   $('stepSlider').value = state.step;
   $('stepVal').textContent = `${state.step + 1} / ${r.steps.length}（λ = ${fmt(s.lambda)}）`;
@@ -633,6 +670,29 @@ function renderResults() {
   if (multi) drawCurve($('ldChart'), pts, state.step + 1, '最大位移 [mm]', '負載 [N]', '負載-位移曲線');
 }
 
+function renderThermalResults(r, s, multi) {
+  $('stepSlider').max = r.steps.length - 1;
+  $('stepSlider').value = state.step;
+  $('stepVal').textContent = `${state.step + 1} / ${r.steps.length}（t = ${fmt(s.time)} s）`;
+  let html = `<tr><td colspan="4"><div class="ins-kpi">
+    <div>最高溫度<b>${fmt(s.Tmax, 4)} °C</b>${r.thermal.transient ? `t = ${fmt(s.time)} s` : '穩態'}</div>
+    <div>最低溫度<b>${fmt(s.Tmin, 4)} °C</b>溫差 ${fmt(s.Tmax - s.Tmin, 4)} °C</div>
+    <div>總發熱量<b>${fmt(r.totalPower)} W</b>熱流入邊界合計</div>
+    <div>對流散熱<b>${fmt(-s.qconv)} W</b>${r.thermal.transient ? '目前時間' : '穩態時應等於發熱量（扣除定溫面）'}</div>
+  </div></td></tr>`;
+  html += `<tr><th>零件</th><th class="num">最高 T [°C]</th><th class="num">最低 T [°C]</th><th class="num">最大熱通量 [W/m²]</th></tr>`;
+  r.partElems.forEach((ne, i) => {
+    const p = state.parts[i];
+    if (!ne) return;
+    html += `<tr><td>${p.name}</td><td class="num">${fmt(s.partTmax[i], 4)}</td><td class="num">${fmt(s.partTmin[i], 4)}</td><td class="num">${fmt(s.partQmax[i])}</td></tr>`;
+  });
+  const st = r.stats;
+  html += `<tr><td colspan="4" style="color:var(--text-dim);font-size:11px;padding-top:8px">${st.type.toUpperCase()}・元素 ${st.elements.toLocaleString()}・溫度自由度 ${st.dofs.toLocaleString()}・PCG ${st.cg.toLocaleString()} 次・${st.seconds.toFixed(1)} s</td></tr>`;
+  $('statsTable').innerHTML = html;
+  $('ldChart').hidden = !multi;
+  if (multi) drawCurve($('ldChart'), r.steps.map((x) => [x.time, x.Tmax]), state.step, '時間 [s]', '最高溫度 [°C]', '最高溫度-時間曲線');
+}
+
 function renderInsertResults(r, s) {
   const I = r.insertion;
   const K = I.mode === 'pull' ? '拔出' : '插入';
@@ -655,14 +715,21 @@ function renderAll() {
   const plasticUI = $('anaType').value === 'plastic';
   document.body.classList.toggle('plastic', plasticUI);
   document.body.classList.toggle('sim-insert', isInsert());
+  document.body.classList.toggle('sim-thermal', isThermal());
+  document.body.classList.toggle('th-transient', $('thType').value === 'transient');
   renderInsSetup();
+  // 顯示量：熱流模擬只有溫度／熱通量
+  const thRes = hasResults() && !!state.results.thermal;
+  for (const o of $('resType').options) if (!['cp', 'pe'].includes(o.value)) o.disabled = ['temp', 'hflux'].includes(o.value) ? !thRes : thRes;
+  if (thRes && !['temp', 'hflux'].includes(state.resultType)) { state.resultType = 'temp'; $('resType').value = 'temp'; }
+  if (!thRes && ['temp', 'hflux'].includes(state.resultType)) { state.resultType = 'vm'; $('resType').value = 'vm'; }
   const cpOpt = $('resType').querySelector('[value=cp]');
   cpOpt.disabled = !(hasResults() && state.results.insertion);
   if (cpOpt.disabled && state.resultType === 'cp') { state.resultType = 'vm'; $('resType').value = 'vm'; }
   $('animType').querySelector('[value=steps]').disabled = !(hasResults() && state.results.steps.length > 1);
   if ($('animType').querySelector('[value=steps]').disabled && $('animType').value === 'steps') $('animType').value = 'deform';
   const peOpt = $('resType').querySelector('[value=pe]');
-  peOpt.disabled = !(hasResults() && state.results.stats.plastic);
+  peOpt.disabled = !(hasResults() && state.results.stats.plastic && !state.results.thermal);
   if (peOpt.disabled && state.resultType === 'pe') { state.resultType = 'vm'; $('resType').value = 'vm'; }
   renderParts();
   renderMaterial();
@@ -787,13 +854,14 @@ async function meshOnly() {
 // ---------- 求解 ----------
 async function runSimulation() {
   if (isInsert()) return runInsertion();
+  if (isThermal()) return runThermal();
   if (!state.parts.length) return alert('請先載入模型');
   if (!state.bcs.some((b) => b.type === 'fixed' && b.faces.size)) return alert('請至少設定一個「固定約束」並選取面');
-  if (!state.bcs.some((b) => b.type !== 'fixed' && b.faces.size)) return alert('請至少設定一個「力」或「壓力」負載並選取面');
+  if (!state.bcs.some((b) => (b.type === 'force' || b.type === 'pressure') && b.faces.size)) return alert('請至少設定一個「力」或「壓力」負載並選取面');
   showProgress(true);
   try {
     if (!state.mesh || state.mesh.separate) await generateMesh();
-    const bcs = state.bcs.filter((b) => b.faces.size && b.type !== 'push').map((b) => ({
+    const bcs = state.bcs.filter((b) => b.faces.size && ['fixed', 'force', 'pressure'].includes(b.type)).map((b) => ({
       name: b.name, type: b.type, dirs: b.dirs, vector: b.vector, p: b.p,
       faces: [...b.faces].map((k) => { const [pid, fid] = k.split(':').map(Number); return { part: partIndex(pid), faceId: fid, soup: faceSoup(partById(pid), fid) }; }),
     }));
@@ -807,7 +875,7 @@ async function runSimulation() {
     const nl = Object.values(contacts).filter((c) => c.type !== 'bonded').length;
     log(`開始求解（${plastic ? '彈塑性' : '線彈性'}${nl ? `，${nl} 組非黏合介面` : ''}）…`);
     const r = await fea.call('solve', { bcs, setup, contacts }, onProgress);
-    state.results = { ...r, stale: false, view: buildResultView(r) };
+    state.results = { ...r, page: 'fea', stale: false, view: buildResultView(r) };
     state.step = r.steps.length - 1;
     const last = curStep();
     state.deformScale = last.maxU > 0 ? +((modelSize() * 0.05) / last.maxU).toPrecision(2) : 1;
@@ -815,6 +883,43 @@ async function runSimulation() {
     $('deformScale').value = state.deformScale;
     for (const w of r.warnings) log(w, 'w');
     log(`完成：${r.stats.seconds.toFixed(1)} s，最大 σvm ${fmt(last.maxVM)} MPa，最大位移 ${fmt(last.maxU)} mm${plastic ? `，最大 PEEQ ${last.maxPE.toExponential(2)}` : ''}`);
+    setMode('result');
+  } catch (e) {
+    if (e.message !== '已取消') { log(`錯誤：${e.message}`, 'e'); console.error(e); }
+  } finally {
+    showProgress(false);
+    renderAll();
+  }
+}
+
+// ---------- 熱流模擬 ----------
+async function runThermal() {
+  if (!state.parts.length) return alert('請先載入模型');
+  const th = state.bcs.filter((b) => THERMAL_BC.has(b.type) && (b.faces.size || (b.type === 'conv' && b.allExt)));
+  if (!th.some((b) => b.type === 'temp' || b.type === 'conv')) return alert('請至少設定一個「固定溫度」或「對流」邊界條件');
+  showProgress(true);
+  try {
+    if (!state.mesh || state.mesh.separate) await generateMesh();
+    // 「套用到所有外表面」：展開為各零件全部 CAD 面（扣除已設定溫度／熱流入的面）
+    const taken = new Set(th.filter((b) => b.type !== 'conv').flatMap((b) => [...b.faces]));
+    const bcs = th.map((b) => {
+      const faces = b.type === 'conv' && b.allExt ? state.parts.flatMap((p) => Array.from({ length: p.faceCount }, (_, f) => `${p.id}:${f}`)).filter((k) => !taken.has(k)) : [...b.faces];
+      return { ...bcPayload({ ...b, faces: new Set(faces) }), T: b.T, mode: b.mode, P: b.P, qf: b.qf, h: b.h, Tinf: b.Tinf };
+    });
+    const transient = $('thType').value === 'transient';
+    const setup = {
+      materials: state.parts.map((p) => { const lib = MATERIALS[p.material.key] || {}; return { name: p.name, k: p.material.k ?? lib.k, cp: p.material.cp ?? lib.cp, rho: p.material.rho ?? lib.rho }; }),
+      transient, T0: +$('thT0').value || 0, time: +$('thTime').value || 0, steps: +$('thSteps').value || 1, tol: 1e-8,
+    };
+    log(`開始熱流模擬（${transient ? `暫態，${setup.time} s／${setup.steps} 步` : '穩態'}）…`);
+    const r = await fea.call('thermal', { bcs, setup }, onProgress);
+    state.results = { ...r, page: 'thermal', stale: false, view: buildResultView(r) };
+    state.step = r.steps.length - 1;
+    state.resultType = 'temp'; $('resType').value = 'temp';
+    if (transient) $('animType').value = 'steps';
+    for (const w of r.warnings) log(w, 'w');
+    const last = curStep();
+    log(`完成：${r.stats.seconds.toFixed(1)} s，溫度 ${fmt(last.Tmin, 4)} ～ ${fmt(last.Tmax, 4)} °C`);
     setMode('result');
   } catch (e) {
     if (e.message !== '已取消') { log(`錯誤：${e.message}`, 'e'); console.error(e); }
@@ -848,7 +953,7 @@ async function runInsertion() {
     const nNode = state.mesh.nodes.length / 3, moving = new Uint8Array(nNode);
     const nen = state.mesh.elems.length / state.mesh.elemPart.length;
     for (let e = 0; e < state.mesh.elemPart.length; e++) if (state.mesh.elemPart[e] === insertion.moving) for (let k = 0; k < nen; k++) moving[state.mesh.elems[e * nen + k]] = 1;
-    state.results = { ...r, stale: false, moving, view: buildResultView(r) };
+    state.results = { ...r, page: 'ins3d', stale: false, moving, view: buildResultView(r) };
     const iMax = r.steps.reduce((b, x, i) => (x.insert.force > r.steps[b].insert.force ? i : b), 0);
     state.step = r.steps.length - 1;
     state.deformScale = 1;
@@ -1051,6 +1156,7 @@ function findFace(part, dir) {
 
 $('btnDemo').onclick = () => withBusy('載入示範組合件…', async () => {
   if (isInsert()) return loadInsertDemo();
+  if (isThermal()) return loadThermalDemo();
   clearAll();
   const res = await fetch('samples/demo_assembly.step');
   if (!res.ok) throw new Error('無法載入示範檔');
@@ -1062,6 +1168,22 @@ $('btnDemo').onclick = () => withBusy('載入示範組合件…', async () => {
   renderAll();
   log('已載入示範組合件（3 件，含預設邊界條件）');
 });
+/** 熱流示範：立柱頂面 20 W 發熱、底板底面 25 °C（安裝於散熱座）、全部外表面自然對流 h = 10 */
+async function loadThermalDemo() {
+  clearAll();
+  const res = await fetch('samples/demo_assembly.step');
+  if (!res.ok) throw new Error('無法載入示範檔');
+  const parts = await importFile(new File([await res.arrayBuffer()], 'demo_assembly.step'));
+  ['底板', '立柱', '肋板'].forEach((n, i) => parts[i] && (parts[i].name = n));
+  for (const p of parts) p.material = cloneMaterial('al6061');
+  const add = (o) => state.bcs.push({ id: ++bcSeq, vector: [0, 0, 0], p: 0, dirs: [true, true, true], T: 25, mode: 'power', P: 10, qf: 10000, h: 10, Tinf: 25, allExt: false, ...o });
+  add({ type: 'heat', name: '立柱頂面發熱 20 W', P: 20, faces: new Set([`${parts[1].id}:${findFace(parts[1], new THREE.Vector3(0, 0, 1))}`]) });
+  add({ type: 'temp', name: '底板底面 25 °C', T: 25, faces: new Set([`${parts[0].id}:${findFace(parts[0], new THREE.Vector3(0, 0, -1))}`]) });
+  add({ type: 'conv', name: '自然對流（全部外表面）', h: 10, Tinf: 25, allExt: true, faces: new Set() });
+  renderAll();
+  log('已載入熱流示範（鋁合金 3 件：立柱頂面 20 W、底板底面 25 °C、外表面自然對流 h = 10 W/m²K）');
+}
+
 /** 插入示範：鋼銷（S45C，Ø10.2、導角）壓入 POM 軸套（內徑 10、外徑 20、長 10），直徑干涉 0.2 mm */
 async function loadInsertDemo() {
   clearAll();
@@ -1084,7 +1206,7 @@ for (const btn of document.querySelectorAll('[data-add]'))
   btn.onclick = () => {
     const type = btn.dataset.add;
     const n = state.bcs.filter((b) => b.type === type).length + 1;
-    const bc = { id: ++bcSeq, type, name: `${BC_LABEL[type]} ${n}`, faces: new Set(), vector: [0, 0, -1000], p: 1, dirs: [true, true, true] };
+    const bc = { id: ++bcSeq, type, name: `${BC_LABEL[type]} ${n}`, faces: new Set(), vector: [0, 0, -1000], p: 1, dirs: [true, true, true], T: 25, mode: 'power', P: 10, qf: 10000, h: 10, Tinf: 25, allExt: false };
     state.bcs.push(bc);
     state.activeBcId = bc.id;
     setMode('model');
@@ -1137,13 +1259,14 @@ const matField = (id, key, scale = 1) => {
     invalidateResults(); renderAll();
   };
 };
-matField('matE', 'E', 1000); matField('matNu', 'nu'); matField('matSy', 'sy'); matField('matSu', 'su'); matField('matRho', 'rho');
+matField('matE', 'E', 1000); matField('matNu', 'nu'); matField('matSy', 'sy'); matField('matSu', 'su'); matField('matRho', 'rho'); matField('matK', 'k'); matField('matCp', 'cp');
 
 $('btnMesh').onclick = meshOnly;
 $('btnRun').onclick = runSimulation;
 $('btnCancel').onclick = () => { fea.reset(new Error('已取消')); log('已取消（網格需重新產生）', 'w'); showProgress(false); renderAll(); };
 $('meshMethod').onchange = () => { renderMeshInfo(); };
 $('anaType').onchange = () => { invalidateResults(); renderAll(); };
+for (const id of ['thType', 'thT0', 'thTime', 'thSteps']) $(id).onchange = () => { invalidateResults(); renderAll(); };
 $('resType').onchange = () => { state.resultType = $('resType').value; repaint(); };
 $('stepSlider').oninput = () => { state.step = +$('stepSlider').value; renderResults(); renderMaterial(); repaint(); };
 $('showDeform').onchange = () => { state.showDeform = $('showDeform').checked; repaint(); };
@@ -1203,6 +1326,7 @@ function currentSettings() {
     loadFactor: $('loadFactor').value, nSteps: $('nSteps').value, tol: $('tol').value, bands: $('bands').value,
     page: state.page, insertion: getInsertionState(),
     ins3: { ...state.ins3, part: partIndex(state.ins3.partId) },
+    thermal: { type: $('thType').value, T0: $('thT0').value, time: $('thTime').value, steps: $('thSteps').value },
   };
 }
 
@@ -1243,6 +1367,7 @@ async function openProject(file) {
   const id = (i) => ordered[i]?.id;
   state.bcs = P.bcs.map((b) => ({
     id: ++bcSeq, type: b.type, name: b.name, dirs: b.dirs || [true, true, true], vector: b.vector || [0, 0, 0], p: b.p ?? 0,
+    T: b.T ?? 25, mode: b.mode || 'power', P: b.P ?? 10, qf: b.qf ?? 10000, h: b.h ?? 10, Tinf: b.Tinf ?? 25, allExt: !!b.allExt,
     faces: new Set(b.faces.filter(([pi]) => id(pi) !== undefined).map(([pi, fid]) => `${id(pi)}:${fid}`)),
   }));
   state.contacts = {};
@@ -1257,6 +1382,7 @@ async function openProject(file) {
     if (S[k] !== undefined) $(el).value = S[k];
   viewer.setColormap(colormap, +$('bands').value);
   if (S.insertion) setInsertionState(S.insertion);
+  if (S.thermal) { $('thType').value = S.thermal.type || 'steady'; $('thT0').value = S.thermal.T0 ?? 25; $('thTime').value = S.thermal.time ?? 600; $('thSteps').value = S.thermal.steps ?? 30; }
   if (S.ins3) { const { part, ...rest } = S.ins3; Object.assign(state.ins3, rest, { partId: ordered[part]?.id ?? null }); }
   if (S.page) setPage(S.page);
   $('projName').value = P.name || file.name.replace(/\.[^.]+$/, '');
@@ -1330,7 +1456,14 @@ function reportData(name) {
       value: b.type === 'force' ? `(${b.vector.map((v) => fmt(v)).join(', ')}) N` : b.type === 'pressure' ? `${fmt(b.p)} MPa` : bcDesc(b),
     })),
     contacts: (state.mesh?.interfaces || []).map((I) => ({ pair: `${state.parts[I.a]?.name} ↔ ${state.parts[I.b]?.name}`, area: I.area, type: contactLabel(I) })),
-    analysis: {
+    analysis: isThermal() ? {
+      typeLabel: $('thType').value === 'transient' ? '暫態熱傳' : '穩態熱傳',
+      kv: [
+        ['分析類型', $('thType').value === 'transient' ? `暫態熱傳（總時間 ${$('thTime').value} s、${$('thSteps').value} 步、初溫 ${$('thT0').value} °C）` : '穩態熱傳導'],
+        ['熱邊界', state.bcs.filter((b) => THERMAL_BC.has(b.type)).map((b) => `${BC_LABEL[b.type]} ${bcDesc(b)}`).join('；') || '—'],
+        ['單位制', 'mm、W、°C、s'],
+      ],
+    } : {
       typeLabel: plastic ? '非線性靜力（彈塑性）' : '線性靜力',
       kv: [
         ['分析類型', plastic ? '非線性靜力（J2 彈塑性）' : '線性靜力（線彈性）'],
@@ -1342,7 +1475,16 @@ function reportData(name) {
     },
     results: null, images: [], charts: [],
   };
-  if (R) {
+  if (R && R.thermal) {
+    const cols = [{ label: '零件', w: 2.4 }, { label: '最高 T [°C]', w: 1.4, align: 'right' }, { label: '最低 T [°C]', w: 1.4, align: 'right' }, { label: '最大熱通量 [W/m²]', w: 1.8, align: 'right' }];
+    const rows = R.partElems.map((ne, i) => (ne ? [state.parts[i].name, fmt(s.partTmax[i], 4), fmt(s.partTmin[i], 4), fmt(s.partQmax[i], 4)] : [state.parts[i].name, '未計算', '', '']));
+    const notes = [
+      `${R.thermal.transient ? `暫態熱傳，顯示 t = ${fmt(s.time)} s（第 ${state.step + 1}/${R.steps.length} 步）` : '穩態熱傳'}：溫度 ${fmt(s.Tmin, 4)} ～ ${fmt(s.Tmax, 4)} °C`,
+      `總發熱量 ${fmt(R.totalPower)} W，對流散熱 ${fmt(-s.qconv)} W`,
+      `${R.stats.type.toUpperCase()}・元素 ${R.stats.elements.toLocaleString()}・求解 ${R.stats.seconds.toFixed(1)} s`,
+    ];
+    data.results = { cols, rows, notes, warnings: R.warnings || [] };
+  } else if (R) {
     const cols = [{ label: '零件', w: 2.4 }, { label: '最大 σvm [MPa]', w: 1.5, align: 'right' }, { label: '最大位移 [mm]', w: 1.5, align: 'right' }, { label: plastic ? '最大 PEEQ' : '安全係數', w: 1.3, align: 'right' }];
     const rows = R.partElems.map((ne, i) => {
       const p = state.parts[i];
@@ -1402,16 +1544,20 @@ async function exportPdf() {
     const iso = new THREE.Vector3(1, -1.2, 0.9), front = new THREE.Vector3(0, -1, 0);
     if (hasResults()) {
       const lam = state.results.steps.length > 1 ? `（λ = ${fmt(curStep().lambda)}）` : '';
-      const shots = [
+      const shots = state.results.thermal ? [
+        ['temp', iso, `圖 1　溫度分布（等角視圖）${state.results.thermal.transient ? `，t = ${fmt(curStep().time)} s` : ''}`],
+        ['temp', front, '圖 2　溫度分布（前視圖）'],
+        ['hflux', iso, '圖 3　熱通量分布'],
+      ] : [
         ['vm', iso, `圖 1　von Mises 應力分布（等角視圖）${lam}`],
         ['umag', iso, `圖 2　總位移分布（等角視圖，變形放大 ${fmt(state.deformScale)} 倍）`],
         ['vm', front, '圖 3　von Mises 應力分布（前視圖）'],
       ];
-      if (state.results.stats.plastic) shots.push(['pe', iso, '圖 4　等效塑性應變 PEEQ']);
+      if (state.results.stats.plastic && !state.results.thermal) shots.push(['pe', iso, '圖 4　等效塑性應變 PEEQ']);
       if (state.results.insertion) shots.push(['cp', iso, `圖 ${shots.length + 1}　接觸壓力分布`]);
       for (const [rt, dir, cap] of shots) { const c = captureView({ dir, resultType: rt, mode: 'result' }); data.images.push({ img: c.img, caption: cap, legend: c.legend }); }
       const ld = chartImage($('ldChart'));
-      if (ld) data.charts.push({ img: ld, caption: '負載-位移曲線' });
+      if (ld) data.charts.push({ img: ld, caption: state.results.thermal ? '最高溫度-時間曲線' : state.results.insertion ? '插入（拔出）力-行程曲線' : '負載-位移曲線' });
     } else {
       const c = captureView({ dir: iso, mode: 'model' });
       data.images.push({ img: c.img, caption: '模型與邊界條件（藍：固定，紅／橘：負載）' });
@@ -1534,7 +1680,7 @@ renderAll();
 // ---------- 分頁 ----------
 function setPage(page) {
   const prev = state.page;
-  state.page = ['ins', 'ins3d'].includes(page) ? page : 'fea';
+  state.page = ['ins', 'ins3d', 'thermal'].includes(page) ? page : 'fea';
   const ins = state.page === 'ins';
   document.body.classList.toggle('page-ins', ins);
   $('feaPage').hidden = ins;
@@ -1551,6 +1697,6 @@ function setPage(page) {
 for (const b of $('pageTabs').querySelectorAll('button')) b.onclick = () => setPage(b.dataset.page);
 initInsertion();
 state.page = 'fea';
-try { const pg = localStorage.getItem('mecsim.page'); if (pg === 'ins' || pg === 'ins3d') setPage(pg); } catch {}
+try { const pg = localStorage.getItem('mecsim.page'); if (['ins', 'ins3d', 'thermal'].includes(pg)) setPage(pg); } catch {}
 
 window.mecsim = { state, setPage, renderAll, runSimulation, generateMesh, viewer, faceSoup, faceInfo, findFace };

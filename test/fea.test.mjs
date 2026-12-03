@@ -9,6 +9,7 @@ import { buildLoads } from '../src/fea/bc.js';
 import { solveStatic } from '../src/fea/solver.js';
 import { hardeningTable } from '../src/fea/plasticity.js';
 import { pressFit, snapFit } from '../src/insertion.js';
+import { solveThermal, buildThermalLoads } from '../src/fea/thermal.js';
 import { meshSeparately } from '../src/fea/mesh-separate.js';
 import { createNTS } from '../src/fea/nts.js';
 import { MATERIALS } from '../src/materials.js';
@@ -225,6 +226,44 @@ console.log(`${ok3 ? '✔' : '✘'} 超過極限負載時提前終止（完成 $
   const okSp = sp.P < sp.Pel * 0.9 && sp.warnings.length > 0;
   if (!okSp) failed++;
   console.log(`${okSp ? '✔' : '✘'}   卡扣超過降伏：P ${sp.P.toFixed(2)} < 線彈性 ${sp.Pel.toFixed(2)} N，應變 ${(sp.eps * 100).toFixed(1)}%`);
+}
+
+// ---------- 熱傳分析 ----------
+{
+  console.log('\n[熱傳] 鋼棒 200×20×20 mm（k = 50 W/m·K、ρ = 7850、cp = 486）');
+  const mat = { name: 'steel', k: 50, cp: 486, rho: 7850 };
+  for (const [label, mesh] of [['HEX20', hexMesh(beam, { size: 5, order: 2 })], ['TET10', await tetwildMesh(beam, { size: 6 })]]) {
+    // 1. 兩端固定溫度：線性分布、熱通量 k·ΔT/L
+    let ld = buildThermalLoads(mesh, [{ name: 'hot', type: 'temp', T: 100, faces: [faceAt(beam[0], 0, -1)] }, { name: 'cold', type: 'temp', T: 0, faces: [faceAt(beam[0], 0, 1)] }]);
+    let r = solveThermal(mesh, { materials: [mat], ...ld });
+    const X = mesh.nodes; let c = 0, errMax = 0;
+    for (let n = 0; n < X.length / 3; n++) errMax = Math.max(errMax, Math.abs(r.steps[0].T[n] - (100 - X[3 * n] / 2)));
+    check(`  ${label} 兩端定溫：線性溫度分布（最大偏差 ${errMax.toExponential(1)} °C）`, 100 + errMax, 100, 1e-3);
+    check(`  ${label} 熱通量 k·ΔT/L [W/m²]`, r.steps[0].q[Math.floor(X.length / 6)] || r.steps[0].partQmax[0], 25000, 0.02);
+    // 2. 一端定溫、另一端對流（串聯熱阻）：q = (T1 − T∞)/(L/k + 1/h)
+    const h = 500;
+    ld = buildThermalLoads(mesh, [{ name: 'hot', type: 'temp', T: 100, faces: [faceAt(beam[0], 0, -1)] }, { name: 'conv', type: 'conv', h, Tinf: 20, faces: [faceAt(beam[0], 0, 1)] }]);
+    r = solveThermal(mesh, { materials: [mat], ...ld });
+    const qRef = (100 - 20) / (0.2 / 50 + 1 / h);
+    let Tend = 0; c = 0;
+    for (let n = 0; n < X.length / 3; n++) if (Math.abs(X[3 * n] - 200) < 1e-6) { Tend += r.steps[0].T[n]; c++; }
+    check(`  ${label} 對流端溫度 T∞ + q/h`, Tend / c, 20 + qRef / h, 2e-3);
+  }
+  // 3. 暫態：初溫 0、一端突加 100 °C、其餘絕熱（有限長桿的級數解，取 x = 100 mm、t = 600 s）
+  const mesh = hexMesh(beam, { size: 5, order: 2 });
+  const ld = buildThermalLoads(mesh, [{ name: 'hot', type: 'temp', T: 100, faces: [faceAt(beam[0], 0, -1)] }]);
+  const r = solveThermal(mesh, { materials: [mat], ...ld, transient: true, T0: 0, time: 600, steps: 60 });
+  const a = 50 / (7850 * 486), Lm = 0.2, x = 0.1, tt = 600;
+  let th = 0;
+  for (let m = 0; m < 200; m++) { const lam = ((2 * m + 1) * Math.PI) / (2 * Lm); th += (4 / ((2 * m + 1) * Math.PI)) * Math.sin(lam * (Lm - x)) * Math.exp(-a * lam * lam * tt); }
+  // 參考解（x 自熱端量起，絕熱端在 x = L）：T = 100·(1 − Σ…)，Σ 以距絕熱端的座標表示
+  let ser = 0;
+  for (let m = 0; m < 200; m++) { const lam = ((2 * m + 1) * Math.PI) / (2 * Lm); ser += (4 / ((2 * m + 1) * Math.PI)) * Math.sin(lam * x) * Math.exp(-a * lam * lam * tt); }
+  const Tref = 100 * (1 - ser);
+  const X = mesh.nodes; let Tm = 0, c = 0;
+  const last = r.steps[r.steps.length - 1];
+  for (let n = 0; n < X.length / 3; n++) if (Math.abs(X[3 * n] - 100) < 1e-6) { Tm += last.T[n]; c++; }
+  check('  暫態 HEX20：t = 600 s、x = 100 mm 溫度（級數解）', Tm / c, Tref, 0.03);
 }
 
 // ---------- 3D 插入／拔出模擬（TET10、點對面摩擦接觸） ----------

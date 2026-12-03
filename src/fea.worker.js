@@ -7,6 +7,7 @@ import { solveStatic } from './fea/solver.js';
 import { detectInterfaces, applyInterfaces } from './fea/contact.js';
 import { meshSeparately } from './fea/mesh-separate.js';
 import { createNTS } from './fea/nts.js';
+import { solveThermal, buildThermalLoads } from './fea/thermal.js';
 
 let mesh = null;
 
@@ -48,6 +49,15 @@ self.onmessage = async (e) => {
         seconds: (Date.now() - t0) / 1000,
       };
       post({ id, type: 'done', result });
+    } else if (cmd === 'thermal') {
+      if (!mesh) throw new Error('請先產生網格');
+      if (mesh.separate) throw new Error('熱流模擬需要一般（共用介面）網格，請重新產生網格');
+      progress({ stage: '套用熱邊界條件', frac: 0.01 });
+      const ld = buildThermalLoads(mesh, data.bcs);
+      const r = solveThermal(mesh, { ...data.setup, ...ld }, progress);
+      r.warnings = [...ld.warnings, ...r.warnings];
+      r.totalPower = ld.totalPower;
+      post({ id, type: 'done', result: r }, r.steps.flatMap((s) => [s.T.buffer, s.q.buffer]));
     } else if (cmd === 'insert') {
       if (!mesh) throw new Error('請先產生網格');
       if (!mesh.separate) throw new Error('插入模擬需要「各零件獨立網格」，請重新產生網格');

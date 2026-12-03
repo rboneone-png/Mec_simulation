@@ -35,7 +35,7 @@ export function serializeProject(state, name, settings) {
       file: fileMap.get(p.fileIdx), mesh: p.meshIdx, name: p.name, color: p.color, visible: p.visible, material: p.material,
     })),
     bcs: state.bcs.map((b) => ({
-      type: b.type, name: b.name, dirs: b.dirs, vector: b.vector, p: b.p,
+      type: b.type, name: b.name, dirs: b.dirs, vector: b.vector, p: b.p, T: b.T, mode: b.mode, P: b.P, qf: b.qf, h: b.h, Tinf: b.Tinf, allExt: b.allExt,
       faces: [...b.faces].map((k) => { const [pid, fid] = k.split(':').map(Number); return [partIdx.get(pid), fid]; }).filter(([pi]) => pi !== undefined),
     })),
     contacts: remapPairs(state.contacts, partIdx),

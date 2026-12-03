@@ -4,7 +4,7 @@ import { ELEMENTS, precomputeGeometry } from './elements.js';
 import { updateJ2, elasticD, hardeningTable, vonMises } from './plasticity.js';
 
 /** 依節點相鄰關係建立 3×3 區塊 CSR */
-function buildCSR(nNode, elems, nen, act, springs, extra) {
+export function buildCSR(nNode, elems, nen, act, springs, extra) {
   const nbr = Array.from({ length: nNode }, () => null);
   if (extra)
     for (let q = 0; q < extra.a.length; q++) {
@@ -186,7 +186,7 @@ export function makePreconditioner(A, free) {
   return incompleteCholesky(A, free) || blockJacobi(A, free);
 }
 
-function pcg(A, b, x, free, tol, maxIter, onIter, precIn) {
+export function pcg(A, b, x, free, tol, maxIter, onIter, precIn) {
   const n = b.length;
   const prec = precIn || makePreconditioner(A, free);
   const r = new Float64Array(n), z = new Float64Array(n), p = new Float64Array(n), Ap = new Float64Array(n);
