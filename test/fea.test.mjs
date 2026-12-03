@@ -9,6 +9,7 @@ import { buildLoads } from '../src/fea/bc.js';
 import { solveStatic } from '../src/fea/solver.js';
 import { hardeningTable } from '../src/fea/plasticity.js';
 import { pressFit, snapFit } from '../src/insertion.js';
+import { solveThermal, buildThermalLoads, interfaceConductance } from '../src/fea/thermal.js';
 import { meshSeparately } from '../src/fea/mesh-separate.js';
 import { createNTS } from '../src/fea/nts.js';
 import { MATERIALS } from '../src/materials.js';
@@ -225,6 +226,114 @@ console.log(`${ok3 ? '✔' : '✘'} 超過極限負載時提前終止（完成 $
   const okSp = sp.P < sp.Pel * 0.9 && sp.warnings.length > 0;
   if (!okSp) failed++;
   console.log(`${okSp ? '✔' : '✘'}   卡扣超過降伏：P ${sp.P.toFixed(2)} < 線彈性 ${sp.Pel.toFixed(2)} N，應變 ${(sp.eps * 100).toFixed(1)}%`);
+}
+
+// ---------- 熱傳分析 ----------
+{
+  console.log('\n[熱傳] 鋼棒 200×20×20 mm（k = 50 W/m·K、ρ = 7850、cp = 486）');
+  const mat = { name: 'steel', k: 50, cp: 486, rho: 7850 };
+  for (const [label, mesh] of [['HEX20', hexMesh(beam, { size: 5, order: 2 })], ['TET10', await tetwildMesh(beam, { size: 6 })]]) {
+    // 1. 兩端固定溫度：線性分布、熱通量 k·ΔT/L
+    let ld = buildThermalLoads(mesh, [{ name: 'hot', type: 'temp', T: 100, faces: [faceAt(beam[0], 0, -1)] }, { name: 'cold', type: 'temp', T: 0, faces: [faceAt(beam[0], 0, 1)] }]);
+    let r = solveThermal(mesh, { materials: [mat], ...ld });
+    const X = mesh.nodes; let c = 0, errMax = 0;
+    for (let n = 0; n < X.length / 3; n++) errMax = Math.max(errMax, Math.abs(r.steps[0].T[n] - (100 - X[3 * n] / 2)));
+    check(`  ${label} 兩端定溫：線性溫度分布（最大偏差 ${errMax.toExponential(1)} °C）`, 100 + errMax, 100, 1e-3);
+    check(`  ${label} 熱通量 k·ΔT/L [W/m²]`, r.steps[0].q[Math.floor(X.length / 6)] || r.steps[0].partQmax[0], 25000, 0.02);
+    // 2. 一端定溫、另一端對流（串聯熱阻）：q = (T1 − T∞)/(L/k + 1/h)
+    const h = 500;
+    ld = buildThermalLoads(mesh, [{ name: 'hot', type: 'temp', T: 100, faces: [faceAt(beam[0], 0, -1)] }, { name: 'conv', type: 'conv', h, Tinf: 20, faces: [faceAt(beam[0], 0, 1)] }]);
+    r = solveThermal(mesh, { materials: [mat], ...ld });
+    const qRef = (100 - 20) / (0.2 / 50 + 1 / h);
+    let Tend = 0; c = 0;
+    for (let n = 0; n < X.length / 3; n++) if (Math.abs(X[3 * n] - 200) < 1e-6) { Tend += r.steps[0].T[n]; c++; }
+    check(`  ${label} 對流端溫度 T∞ + q/h`, Tend / c, 20 + qRef / h, 2e-3);
+  }
+  // 3. 暫態：初溫 0、一端突加 100 °C、其餘絕熱（有限長桿的級數解，取 x = 100 mm、t = 600 s）
+  const mesh = hexMesh(beam, { size: 5, order: 2 });
+  const ld = buildThermalLoads(mesh, [{ name: 'hot', type: 'temp', T: 100, faces: [faceAt(beam[0], 0, -1)] }]);
+  const r = solveThermal(mesh, { materials: [mat], ...ld, transient: true, T0: 0, time: 600, steps: 60 });
+  const a = 50 / (7850 * 486), Lm = 0.2, x = 0.1, tt = 600;
+  let th = 0;
+  for (let m = 0; m < 200; m++) { const lam = ((2 * m + 1) * Math.PI) / (2 * Lm); th += (4 / ((2 * m + 1) * Math.PI)) * Math.sin(lam * (Lm - x)) * Math.exp(-a * lam * lam * tt); }
+  // 參考解（x 自熱端量起，絕熱端在 x = L）：T = 100·(1 − Σ…)，Σ 以距絕熱端的座標表示
+  let ser = 0;
+  for (let m = 0; m < 200; m++) { const lam = ((2 * m + 1) * Math.PI) / (2 * Lm); ser += (4 / ((2 * m + 1) * Math.PI)) * Math.sin(lam * x) * Math.exp(-a * lam * lam * tt); }
+  const Tref = 100 * (1 - ser);
+  const X = mesh.nodes; let Tm = 0, c = 0;
+  const last = r.steps[r.steps.length - 1];
+  for (let n = 0; n < X.length / 3; n++) if (Math.abs(X[3 * n] - 100) < 1e-6) { Tm += last.T[n]; c++; }
+  check('  暫態 HEX20：t = 600 s、x = 100 mm 溫度（級數解）', Tm / c, Tref, 0.03);
+
+  // 4. 熱輻射：一端 200 °C、另一端只有輻射（ε = 0.8、T∞ = 20 °C）→ 1D：k(T1 − Te)/L = εσ(Te⁴ − T∞⁴)
+  {
+    const m4 = hexMesh(beam, { size: 5, order: 2 });
+    const ld4 = buildThermalLoads(m4, [{ name: 'hot', type: 'temp', T: 200, faces: [faceAt(beam[0], 0, -1)] }, { name: 'rad', type: 'rad', eps: 0.8, Tinf: 20, faces: [faceAt(beam[0], 0, 1)] }]);
+    const r4 = solveThermal(m4, { materials: [mat], ...ld4 });
+    let lo = 20, hi = 200;
+    for (let i = 0; i < 100; i++) { const Te = (lo + hi) / 2; const f = (50 * (200 - Te)) / 0.2 - 0.8 * 5.670374e-8 * ((Te + 273.15) ** 4 - 293.15 ** 4); if (f > 0) lo = Te; else hi = Te; }
+    const X4 = m4.nodes; let Te = 0, c4 = 0;
+    for (let n = 0; n < X4.length / 3; n++) if (Math.abs(X4[3 * n] - 200) < 1e-6) { Te += r4.steps[0].T[n]; c4++; }
+    check(`  熱輻射端溫度（ε = 0.8，Picard ${r4.stats.picard} 次）`, Te / c4, lo, 2e-3);
+  }
+  // 5. 接觸熱阻：上下兩塊鋼（各 20×20×H）界面 h_c = 2000 W/m²K，串聯熱阻 ΔT_界面 = q/h_c
+  {
+    const stack = loadStep('test/data/stack.step');
+    const [lo5, up5] = stack[0].com[2] < stack[1].com[2] ? [0, 1] : [1, 0];
+    const parts = [stack[lo5], stack[up5]];
+    const zr = (p) => [p.bbox[2], p.bbox[5]];
+    const [z0, zm] = zr(parts[0]), [, z1] = zr(parts[1]);
+    const mesh5 = hexMesh(parts, { size: 4, order: 2 });
+    const I5 = detectInterfaces(mesh5);
+    const split = applyInterfaces(mesh5, I5, { '0-1': 'noSeparation' }, [{ E: 1 }, { E: 1 }], 1, 1);
+    const cpm = split.copies.map(([f, t]) => new Map(Array.from(f, (n, i) => [n, t[i]])));
+    const work = { type: mesh5.type, nodes: split.nodes, elems: split.elems, elemPart: mesh5.elemPart,
+      mapFace: (face, cb) => mesh5.mapFace(face, (nw, a, n) => cb(nw.map(([nd, w]) => [cpm[face.part].get(nd) ?? nd, w]), a, n)) };
+    const hc = 2000;
+    const ld5 = buildThermalLoads(work, [{ name: 'b', type: 'temp', T: 0, faces: [faceAt(parts[0], 2, -1, 0)] }, { name: 't', type: 'temp', T: 100, faces: [faceAt(parts[1], 2, 1, 1)] }]);
+    const iface = interfaceConductance(mesh5, I5, split.copies, () => hc);
+    const r5 = solveThermal(work, { materials: [mat, mat], ...ld5, iface });
+    const L1 = (zm - z0) / 1000, L2 = (z1 - zm) / 1000, q = 100 / (L1 / 50 + 1 / hc + L2 / 50);
+    // 通過界面的總熱流：Σ (K_iface · T) 於下塊側節點；界面兩側溫度跳躍
+    const T5 = r5.steps[0].T;
+    let Qi = 0;
+    const aSide = new Set();
+    for (let i = 0; i < iface.r.length; i += 4) aSide.add(iface.r[i]);
+    for (let i = 0; i < iface.r.length; i++) if (aSide.has(iface.r[i])) Qi += iface.v[i] * T5[iface.c[i]];
+    check(`  接觸熱阻：通過界面熱流 [W]（h_c = ${hc} W/m²K，界面面積 ${iface.area.toFixed(1)} mm²）`, Math.abs(Qi), q * 4e-4, 2e-3);
+    let jmax = 0;
+    for (let i = 0; i < split.springs.a.length; i++) jmax = Math.max(jmax, Math.abs(Math.abs(T5[split.springs.b[i]] - T5[split.springs.a[i]]) - q / hc));
+    check(`  接觸熱阻：界面溫度跳躍 q/h_c（各節點最大偏差 ${jmax.toExponential(1)} °C）`, q / hc + jmax, q / hc, 2e-3);
+  }
+  // 6. 熱應力：鋼棒兩端軸向拘束、側向自由，均勻升溫 100 °C → σx = −E·α·ΔT
+  {
+    const m6 = hexMesh(beam, { size: 5, order: 2 });
+    const nN = m6.nodes.length / 3, X6 = m6.nodes;
+    const fixed = new Uint8Array(nN * 3);
+    let iy = -1, iz = -1;
+    for (let n = 0; n < nN; n++) {
+      if (Math.abs(X6[3 * n]) < 1e-6 || Math.abs(X6[3 * n] - 200) < 1e-6) fixed[3 * n] = 1;
+      if (Math.abs(X6[3 * n]) < 1e-6 && Math.abs(X6[3 * n + 1]) < 1e-6 && Math.abs(X6[3 * n + 2]) < 1e-6) iy = n;
+      if (Math.abs(X6[3 * n]) < 1e-6 && Math.abs(X6[3 * n + 1] - 20) < 1e-6 && Math.abs(X6[3 * n + 2]) < 1e-6) iz = n;
+    }
+    // 消除側向剛體運動（不限制熱膨脹）：原點固定 y、z；同端另一點固定 z
+    fixed[3 * iy + 1] = fixed[3 * iy + 2] = 1; fixed[3 * iz + 2] = 1;
+    const alpha = 11.7e-6, dT = new Float64Array(nN).fill(100);
+    const r6 = solveStatic(m6, { materials: [steel], fixed, F: new Float64Array(nN * 3), thermalLoad: { dT, alpha: [alpha] } });
+    let vm = 0, cnt = 0;
+    for (let n = 0; n < nN; n++) if (Math.abs(X6[3 * n] - 100) < 1e-6) { vm += r6.steps[0].vm[n]; cnt++; }
+    check('  熱應力：兩端拘束均勻升溫 σ = E·α·ΔT', vm / cnt, steel.E * alpha * 100, 1e-3);
+    // 自由膨脹（3-2-1 拘束）：伸長量 α·ΔT·L、應力 ≈ 0
+    const f2 = new Uint8Array(nN * 3);
+    let iL = -1;
+    for (let n = 0; n < nN; n++) if (Math.abs(X6[3 * n] - 200) < 1e-6 && Math.abs(X6[3 * n + 1]) < 1e-6 && Math.abs(X6[3 * n + 2]) < 1e-6) iL = n;
+    f2[3 * iy] = f2[3 * iy + 1] = f2[3 * iy + 2] = 1; f2[3 * iL + 1] = f2[3 * iL + 2] = 1; f2[3 * iz + 2] = 1;
+    const r7 = solveStatic(m6, { materials: [steel], fixed: f2, F: new Float64Array(nN * 3), thermalLoad: { dT, alpha: [alpha] } });
+    check('  熱應力：自由膨脹伸長量 α·ΔT·L', r7.steps[0].u[3 * iL], alpha * 100 * 200, 1e-3);
+    const okFree = r7.steps[0].maxVM < 1e-3 * steel.E * alpha * 100;
+    if (!okFree) failed++;
+    console.log(`${okFree ? '✔' : '✘'}   熱應力：自由膨脹時應力 ≈ 0（最大 ${r7.steps[0].maxVM.toExponential(2)} MPa）`);
+  }
 }
 
 // ---------- 3D 插入／拔出模擬（TET10、點對面摩擦接觸） ----------

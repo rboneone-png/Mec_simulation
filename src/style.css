@@ -208,3 +208,14 @@ body:not(.sim-insert) .ins3d-only, body.sim-insert .fea-sim-only { display: none
 .ins-kpi b { display: block; font-size: 16px; color: var(--text); font-variant-numeric: tabular-nums; }
 .mesh-ins-note { font-size: 11px; color: var(--text-dim); }
 .mesh-ins-note b { color: var(--text); }
+
+/* 熱流模擬 */
+body:not(.sim-thermal) .thermal-only, body.sim-thermal .fea-sim-only, body.sim-thermal .mech-only { display: none !important; }
+body.sim-thermal:not(.th-transient) .th-tr { display: none !important; }
+.tag.temp { background: color-mix(in srgb, #e0457b 28%, transparent); color: #ff9cbc; }
+.tag.heat { background: color-mix(in srgb, #ff9f1c 28%, transparent); color: #ffc97a; }
+.tag.conv { background: color-mix(in srgb, #22b8cf 28%, transparent); color: #8de3f0; }
+body.sim-insert .noins { display: none !important; }
+body.sim-thermal.th-stress .th-stress-show { display: inline-flex !important; }
+body:not(.th-stress) .th-stress-only { display: none !important; }
+.tag.rad { background: color-mix(in srgb, #b07cff 28%, transparent); color: #d4b8ff; }

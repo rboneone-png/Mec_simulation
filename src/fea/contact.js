@@ -34,7 +34,7 @@ const HEXF = [[0, 4, 7, 3], [1, 2, 6, 5], [0, 1, 5, 4], [3, 7, 6, 2], [0, 3, 2, 
 const edgeOf = (edges, a, b) => edges.findIndex(([p, q]) => (p === a && q === b) || (p === b && q === a));
 
 /** 各元素型別的面：c 角點、all 全部節點（含邊中點）、opp 對面角點（判斷外法向） */
-function elementFaces(type) {
+export function elementFaces(type) {
   if (type === 'tet10')
     return [0, 1, 2, 3].map((k) => {
       const c = [0, 1, 2, 3].filter((i) => i !== k);

@@ -7,6 +7,7 @@ import { solveStatic } from './fea/solver.js';
 import { detectInterfaces, applyInterfaces } from './fea/contact.js';
 import { meshSeparately } from './fea/mesh-separate.js';
 import { createNTS } from './fea/nts.js';
+import { solveThermal, buildThermalLoads, interfaceConductance } from './fea/thermal.js';
 
 let mesh = null;
 
@@ -48,6 +49,11 @@ self.onmessage = async (e) => {
         seconds: (Date.now() - t0) / 1000,
       };
       post({ id, type: 'done', result });
+    } else if (cmd === 'thermal') {
+      if (!mesh) throw new Error('請先產生網格');
+      if (mesh.separate) throw new Error('熱流模擬需要一般（共用介面）網格，請重新產生網格');
+      const r = solveThermalJob(data, progress);
+      post({ id, type: 'done', result: r }, r.steps.flatMap((s) => [s.T.buffer, s.q.buffer, ...(s.u ? [s.u.buffer, s.vm.buffer, s.pe.buffer] : [])]));
     } else if (cmd === 'insert') {
       if (!mesh) throw new Error('請先產生網格');
       if (!mesh.separate) throw new Error('插入模擬需要「各零件獨立網格」，請重新產生網格');
@@ -135,4 +141,82 @@ function solveInsertion(data, progress) {
   if (!r.steps.some((s) => s.insert?.nAct)) r.warnings.push(pull ? '拔出過程中零件都沒有接觸：請確認 CAD 為組裝完成位置、插入件與方向' : '整個行程中零件都沒有接觸：請確認插入件、插入方向與行程（以及 CAD 位置是「插入完成」或「插入起點」）');
   r.insertion = { mode: pull ? 'pull' : 'insert', dir, stroke: S, moving: mv, Fmax, mu: I.mu, start: I.start, pushNodes: push.size, slaves: nts.slaves };
   return r;
+}
+
+/** 依介面設定拆開節點的工作網格（mapFace 轉換到拆開後的節點） */
+function splitWork(settings, materials, kFactor) {
+  const h = mesh.info?.size || 1;
+  const split = applyInterfaces(mesh, mesh.interfaces || [], settings, materials, kFactor ? 1 : h, kFactor ? 1 : 10);
+  const copyMap = split.copies.map(([from, to]) => new Map(Array.from(from, (n, i) => [n, to[i]])));
+  const work = {
+    type: mesh.type, nodes: split.nodes, elems: split.elems, elemPart: mesh.elemPart, info: mesh.info,
+    mapFace: (face, cb) => mesh.mapFace(face, (nw, area, n) => cb(nw.map(([nd, w]) => [copyMap[face.part]?.get(nd) ?? nd, w]), area, n)),
+  };
+  return { split, work };
+}
+
+/** 熱流模擬（含接觸熱阻、熱輻射），可選熱應力 */
+function solveThermalJob(data, progress) {
+  const mats = data.setup.materials;
+  // 接觸熱阻：有設定熱導 h_c 的介面拆開節點，以熱導彈簧連接（彈簧 k 取為節點分擔面積）
+  const settings = {};
+  for (const I of mesh.interfaces || []) { const hc = data.thContacts?.[`${I.a}-${I.b}`]; if (hc > 0) settings[`${I.a}-${I.b}`] = { type: 'noSeparation', hc }; }
+  const unitMats = mats.map(() => ({ E: 1 }));
+  const { split, work } = splitWork(settings, unitMats, true);
+  const iface = Object.keys(settings).length
+    ? interfaceConductance(mesh, mesh.interfaces, split.copies, (a, b) => settings[`${Math.min(a, b)}-${Math.max(a, b)}`]?.hc || 0)
+    : null;
+  progress({ stage: '套用熱邊界條件', frac: 0.01 });
+  const ld = buildThermalLoads(work, data.bcs.filter((b) => b.type !== 'fixed'));
+  const r = solveThermal(work, { ...data.setup, ...ld, iface }, (p) => progress({ ...p, frac: (p.frac || 0) * (data.stress ? 0.6 : 1) }));
+  r.warnings = [...ld.warnings, ...r.warnings];
+  r.totalPower = ld.totalPower;
+  if (split.nodes !== mesh.nodes) r.split = { nodes: Float32Array.from(split.nodes), elems: split.elems, copies: split.copies };
+  r.thermal.contacts = iface ? Object.keys(settings).length : 0;
+
+  // ---------- 熱應力：以溫度場（相對參考溫度）產生熱應變，線彈性靜力分析 ----------
+  if (data.stress) {
+    const S = data.stress;
+    // 結構網格：依零件結合設定（與結構模擬相同）
+    const st = splitWork(data.contacts || {}, mats, false);
+    const nTh = split.nodes.length / 3, nSt = st.split.nodes.length / 3;
+    const nen = split.elems.length / mesh.elemPart.length;
+    // 兩組網格元素順序相同：逐元素建立 熱節點 ↔ 結構節點 對照
+    const th2st = new Int32Array(nTh).fill(-1), st2th = new Int32Array(nSt).fill(-1);
+    for (let i = 0; i < split.elems.length; i++) { th2st[split.elems[i]] = st.split.elems[i]; st2th[st.split.elems[i]] = split.elems[i]; }
+    const steps = S.allSteps ? r.steps.map((_, i) => i) : [r.steps.length - 1];
+    const { fixed, warnings: w2 } = buildLoads(st.work, data.bcs.filter((b) => b.type === 'fixed'));
+    r.warnings.push(...w2);
+    if (!fixed.some((v) => v)) r.warnings.push('熱應力：未設定固定約束，以 3-2-1 最小拘束（只消除剛體位移）自由膨脹');
+    if (!fixed.some((v) => v)) minimalSupport(st.split.nodes, fixed);
+    const alpha = mats.map((m) => (m.alpha ?? 0) * 1e-6);
+    steps.forEach((si, j) => {
+      const Tn = r.steps[si].T;
+      const dT = new Float64Array(nSt);
+      for (let n = 0; n < nSt; n++) dT[n] = st2th[n] >= 0 ? Tn[st2th[n]] - S.Tref : 0;
+      const sr = solveStatic(st.work, {
+        materials: mats, plastic: false, steps: 1, loadFactor: 1, tol: 1e-8, fixed, F: new Float64Array(nSt * 3),
+        springs: st.split.springs, thermalLoad: { dT, alpha },
+      }, (p) => progress({ ...p, stage: `熱應力 ${j + 1}/${steps.length}：${p.stage}`, frac: 0.6 + (0.4 * (j + (p.frac || 0))) / steps.length }));
+      if (j === 0) r.warnings.push(...sr.warnings.map((w) => `熱應力：${w}`));
+      const o = sr.steps[sr.steps.length - 1];
+      const u = new Float32Array(nTh * 3), vm = new Float32Array(nTh), pe = new Float32Array(nTh);
+      for (let n = 0; n < nTh; n++) { const m = th2st[n]; if (m < 0) continue; u[3 * n] = o.u[3 * m]; u[3 * n + 1] = o.u[3 * m + 1]; u[3 * n + 2] = o.u[3 * m + 2]; vm[n] = o.vm[m]; pe[n] = o.pe[m]; }
+      Object.assign(r.steps[si], { u, vm, pe, partMaxVM: o.partMaxVM, partMaxU: o.partMaxU, partMaxPE: o.partMaxPE, maxVM: o.maxVM, maxU: o.maxU, maxPE: o.maxPE });
+    });
+    r.thermal.stress = { Tref: S.Tref, steps: steps.length, contact: st.split.springs ? st.split.springs.a.length : 0 };
+  }
+  return r;
+}
+
+/** 3-2-1 拘束：只消除 6 個剛體自由度，不限制熱膨脹 */
+function minimalSupport(X, fixed) {
+  const n = X.length / 3;
+  let i0 = 0;
+  for (let i = 1; i < n; i++) if (X[3 * i] + X[3 * i + 1] + X[3 * i + 2] < X[3 * i0] + X[3 * i0 + 1] + X[3 * i0 + 2]) i0 = i;
+  const far = (d) => { let b = i0, bv = -Infinity; for (let i = 0; i < n; i++) { const v = X[3 * i + d] - X[3 * i0 + d] - 0.01 * Math.abs(X[3 * i + (d + 1) % 3] - X[3 * i0 + (d + 1) % 3]); if (v > bv) { bv = v; b = i; } } return b; };
+  const i1 = far(0), i2 = far(1);
+  fixed[3 * i0] = fixed[3 * i0 + 1] = fixed[3 * i0 + 2] = 1;
+  fixed[3 * i1 + 1] = fixed[3 * i1 + 2] = 1;
+  fixed[3 * i2 + 2] = 1;
 }

@@ -4,7 +4,7 @@ import { ELEMENTS, precomputeGeometry } from './elements.js';
 import { updateJ2, elasticD, hardeningTable, vonMises } from './plasticity.js';
 
 /** 依節點相鄰關係建立 3×3 區塊 CSR */
-function buildCSR(nNode, elems, nen, act, springs, extra) {
+export function buildCSR(nNode, elems, nen, act, springs, extra) {
   const nbr = Array.from({ length: nNode }, () => null);
   if (extra)
     for (let q = 0; q < extra.a.length; q++) {
@@ -186,7 +186,7 @@ export function makePreconditioner(A, free) {
   return incompleteCholesky(A, free) || blockJacobi(A, free);
 }
 
-function pcg(A, b, x, free, tol, maxIter, onIter, precIn) {
+export function pcg(A, b, x, free, tol, maxIter, onIter, precIn) {
   const n = b.length;
   const prec = precIn || makePreconditioner(A, free);
   const r = new Float64Array(n), z = new Float64Array(n), p = new Float64Array(n), Ap = new Float64Array(n);
@@ -316,6 +316,10 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   const mats = materials.map((m) => ({
     E: m.E, nu: m.nu, D: elasticD(m.E, m.nu), tab: plastic ? hardeningTable(m) : null, sy: m.sy,
   }));
+  // 熱應變：ε_th = α·ΔT（積分點以形狀函數內插節點溫差），隨負載因子 λ 線性施加
+  const thermal = setup.thermalLoad || null;
+  const Ng = thermal ? el.gauss.map((g) => el.N(g, new Float64Array(nen))) : null;
+  let curLam = 1;
 
   progress({ stage: '建立稀疏矩陣', frac: 0.05 });
   let A = buildCSR(nNode, elems, nen, act, springs);
@@ -358,6 +362,16 @@ export function solveStatic(mesh, setup, progress = () => {}) {
           const dx = dn[3 * a], dy = dn[3 * a + 1], dz = dn[3 * a + 2];
           eps[0] += dx * ux; eps[1] += dy * uy; eps[2] += dz * uz;
           eps[3] += dy * ux + dx * uy; eps[4] += dz * uy + dy * uz; eps[5] += dz * ux + dx * uz;
+        }
+        if (thermal) {
+          const al = thermal.alpha[elemPart[act[ai]]] || 0;
+          if (al) {
+            let dT = 0;
+            const Nn = Ng[g];
+            for (let a = 0; a < nen; a++) dT += Nn[a] * thermal.dT[actElems[on + a]];
+            const et = curLam * al * dT;
+            eps[0] -= et; eps[1] -= et; eps[2] -= et;
+          }
         }
         alphaN[gi] = updateJ2(mat, eps, epsP.subarray(gi * 6, gi * 6 + 6), alpha[gi], sig, ep6, wantK ? Dt : null);
         epsPN.set(ep6, gi * 6);
@@ -521,6 +535,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   let lastDLam = 0;
   while (k <= nSteps) {
     const lam = Math.min(lamDone + dLam, lamTarget(k));
+    curLam = lam;
     uSave.set(u);
     if (drive) {
       // 預測：移動件整體平移本步增量（推動面節點即為強制位移）
