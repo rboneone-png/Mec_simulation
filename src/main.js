@@ -3,6 +3,7 @@ import { Viewer } from './viewer.js';
 import { loadStep, tessellateFine } from './importers.js';
 import { MATERIALS, CATEGORIES, cloneMaterial } from './materials.js';
 import { CONTACT_TYPES, DEFAULT_MU, MU_PRESETS } from './fea/contact.js';
+import { elecPower } from './fea/thermal.js';
 import { serializeProject, parseProject, safeFileName, saveBlob, PROJECT_EXT, hasSavePicker, saveWithPicker } from './project.js';
 import { colormap, colormapCss, drawStressStrain, drawCurve, fmt } from './plots.js';
 import { initInsertion, draw as drawInsertion, getInsertionState, setInsertionState, insertionReportData } from './insertion-ui.js';
@@ -520,7 +521,14 @@ function renderMaterial() {
 function bcDesc(bc) {
   if (bc.type === 'push') return '沿插入方向推動';
   if (bc.type === 'temp') return `${fmt(bc.T)} °C`;
-  if (bc.type === 'heat') return bc.mode === 'flux' ? `${fmt(bc.qf)} W/m²` : `${fmt(bc.P)} W`;
+  if (bc.type === 'heat') {
+    if (bc.mode === 'flux') return `${fmt(bc.qf)} W/m²`;
+    if (bc.mode === 'elec') {
+      const e = bc.eform === 'I2R' ? `${fmt(bc.I)} A² × ${fmt(bc.R)} Ω` : bc.eform === 'V2R' ? `${fmt(bc.V)} V² ÷ ${fmt(bc.R)} Ω` : `${fmt(bc.V)} V × ${fmt(bc.I)} A`;
+      return `${e}${(bc.eta ?? 100) !== 100 ? ` × ${fmt(bc.eta)}%` : ''} = ${fmt(elecPower(bc))} W`;
+    }
+    return `${fmt(bc.P)} W`;
+  }
   if (bc.type === 'rad') return `ε ${fmt(bc.eps)}・T∞ ${fmt(bc.Tinf)} °C${bc.allExt ? '・全部外表面' : ''}`;
   if (bc.type === 'conv') return `h ${fmt(bc.h)} W/m²K・T∞ ${fmt(bc.Tinf)} °C${bc.allExt ? '・全部外表面' : ''}`;
   if (bc.type === 'force') return `${fmt(Math.hypot(...bc.vector))} N`;
@@ -571,8 +579,15 @@ function renderBcEditor() {
   } else if (bc.type === 'temp') {
     html += `<div class="grid2" style="margin-top:8px"><label class="full">溫度 [°C]<input type="number" step="any" data-th="T" value="${bc.T}"></label></div>`;
   } else if (bc.type === 'heat') {
-    html += `<div class="grid2" style="margin-top:8px"><label class="full">輸入方式<select data-th="mode"><option value="power" ${bc.mode !== 'flux' ? 'selected' : ''}>總發熱量 [W]（依面積分配到所選面）</option><option value="flux" ${bc.mode === 'flux' ? 'selected' : ''}>熱通量 [W/m²]</option></select></label>
-      ${bc.mode === 'flux' ? `<label class="full">熱通量 [W/m²]<input type="number" step="any" data-th="qf" value="${bc.qf}"></label>` : `<label class="full">發熱量 [W]（正值 = 流入）<input type="number" step="any" data-th="P" value="${bc.P}"></label>`}</div>`;
+    const ef = bc.eform || 'VI';
+    const elec = `<label class="full">電氣參數<select data-th="eform"><option value="VI" ${ef === 'VI' ? 'selected' : ''}>電壓 × 電流（P = V·I）</option><option value="I2R" ${ef === 'I2R' ? 'selected' : ''}>電流² × 電阻（P = I²·R，例如導線、端子、分流電阻）</option><option value="V2R" ${ef === 'V2R' ? 'selected' : ''}>電壓² ÷ 電阻（P = V²/R，例如加熱片）</option></select></label>
+      ${ef !== 'I2R' ? `<label>電壓 V [V]<input type="number" step="any" data-th="V" value="${bc.V ?? 12}"></label>` : ''}
+      ${ef !== 'V2R' ? `<label>電流 I [A]<input type="number" step="any" data-th="I" value="${bc.I ?? 1}"></label>` : ''}
+      ${ef !== 'VI' ? `<label>電阻 R [Ω]<input type="number" step="any" min="0" data-th="R" value="${bc.R ?? 1}"></label>` : ''}
+      <label>發熱比例 [%]<input type="number" step="any" min="0" max="100" data-th="eta" value="${bc.eta ?? 100}"></label>
+      <div class="full" style="font-size:11px;color:var(--text)">→ 發熱量 <b>${fmt(elecPower(bc))} W</b><span style="color:var(--text-dim)">（發熱比例：電阻／加熱片為 100%；馬達、LED、電源等填「1 − 效率」，例如效率 85% 填 15）</span></div>`;
+    html += `<div class="grid2" style="margin-top:8px"><label class="full">輸入方式<select data-th="mode"><option value="power" ${bc.mode === 'power' || !bc.mode ? 'selected' : ''}>總發熱量 [W]（依面積分配到所選面）</option><option value="elec" ${bc.mode === 'elec' ? 'selected' : ''}>電壓／電流／電阻（電功率換算）</option><option value="flux" ${bc.mode === 'flux' ? 'selected' : ''}>熱通量 [W/m²]</option></select></label>
+      ${bc.mode === 'flux' ? `<label class="full">熱通量 [W/m²]<input type="number" step="any" data-th="qf" value="${bc.qf}"></label>` : bc.mode === 'elec' ? elec : `<label class="full">發熱量 [W]（正值 = 流入）<input type="number" step="any" data-th="P" value="${bc.P}"></label>`}</div>`;
   } else if (bc.type === 'rad') {
     html += `<div class="grid2" style="margin-top:8px"><label>放射率 ε（0–1）<input type="number" step="0.01" min="0" max="1" data-th="eps" value="${bc.eps}"></label><label>環境溫度 T∞ [°C]<input type="number" step="any" data-th="Tinf" value="${bc.Tinf}"></label>
       <label class="check full"><input type="checkbox" data-th="allExt" ${bc.allExt ? 'checked' : ''}> 套用到所有外表面（不需選面，已設固定溫度／熱流入的面除外）</label>
@@ -606,9 +621,9 @@ function renderBcEditor() {
   for (const inp of ed.querySelectorAll('[data-th]')) {
     const k = inp.dataset.th;
     inp.onchange = () => {
-      bc[k] = inp.type === 'checkbox' ? inp.checked : k === 'mode' ? inp.value : +inp.value || 0;
+      bc[k] = inp.type === 'checkbox' ? inp.checked : k === 'mode' || k === 'eform' ? inp.value : +inp.value || 0;
       changedBc();
-      if (k === 'mode' || k === 'allExt') renderBcs();
+      if (['mode', 'allExt', 'eform', 'V', 'I', 'R', 'eta'].includes(k)) renderBcs();
     };
   }
   const hp = ed.querySelector('[data-hp]');
@@ -927,7 +942,7 @@ async function runThermal() {
     const taken = new Set(th.filter((b) => b.type === 'temp' || b.type === 'heat').flatMap((b) => [...b.faces]));
     const bcs = th.map((b) => {
       const faces = (b.type === 'conv' || b.type === 'rad') && b.allExt ? state.parts.flatMap((p) => Array.from({ length: p.faceCount }, (_, f) => `${p.id}:${f}`)).filter((k) => !taken.has(k)) : [...b.faces];
-      return { ...bcPayload({ ...b, faces: new Set(faces) }), T: b.T, mode: b.mode, P: b.P, qf: b.qf, h: b.h, Tinf: b.Tinf, eps: b.eps };
+      return { ...bcPayload({ ...b, faces: new Set(faces) }), T: b.T, mode: b.mode, P: b.P, qf: b.qf, h: b.h, Tinf: b.Tinf, eps: b.eps, V: b.V, I: b.I, R: b.R, eform: b.eform, eta: b.eta };
     });
     const stressOn = $('thStress').checked;
     if (stressOn) for (const b of state.bcs) if (b.type === 'fixed' && b.faces.size) bcs.push(bcPayload(b));
@@ -1231,7 +1246,7 @@ async function loadThermalDemo() {
   ['底板', '立柱', '肋板'].forEach((n, i) => parts[i] && (parts[i].name = n));
   for (const p of parts) p.material = cloneMaterial('al6061');
   const add = (o) => state.bcs.push({ id: ++bcSeq, vector: [0, 0, 0], p: 0, dirs: [true, true, true], T: 25, mode: 'power', P: 10, qf: 10000, h: 10, Tinf: 25, eps: 0.9, allExt: false, ...o });
-  add({ type: 'heat', name: '立柱頂面發熱 20 W', P: 20, faces: new Set([`${parts[1].id}:${findFace(parts[1], new THREE.Vector3(0, 0, 1))}`]) });
+  add({ type: 'heat', name: '立柱頂面發熱（10 V × 2 A）', mode: 'elec', eform: 'VI', V: 10, I: 2, R: 1, eta: 100, P: 20, faces: new Set([`${parts[1].id}:${findFace(parts[1], new THREE.Vector3(0, 0, 1))}`]) });
   add({ type: 'temp', name: '底板底面 25 °C', T: 25, faces: new Set([`${parts[0].id}:${findFace(parts[0], new THREE.Vector3(0, 0, -1))}`]) });
   add({ type: 'conv', name: '自然對流（全部外表面）', h: 10, Tinf: 25, allExt: true, faces: new Set() });
   add({ type: 'rad', name: '熱輻射（陽極處理，全部外表面）', eps: 0.8, Tinf: 25, allExt: true, faces: new Set() });
@@ -1265,7 +1280,7 @@ for (const btn of document.querySelectorAll('[data-add]'))
   btn.onclick = () => {
     const type = btn.dataset.add;
     const n = state.bcs.filter((b) => b.type === type).length + 1;
-    const bc = { id: ++bcSeq, type, name: `${BC_LABEL[type]} ${n}`, faces: new Set(), vector: [0, 0, -1000], p: 1, dirs: [true, true, true], T: 25, mode: 'power', P: 10, qf: 10000, h: 10, Tinf: 25, eps: 0.9, allExt: false };
+    const bc = { id: ++bcSeq, type, name: `${BC_LABEL[type]} ${n}`, faces: new Set(), vector: [0, 0, -1000], p: 1, dirs: [true, true, true], T: 25, mode: 'power', P: 10, qf: 10000, h: 10, Tinf: 25, eps: 0.9, allExt: false, V: 12, I: 1, R: 1, eform: 'VI', eta: 100 };
     state.bcs.push(bc);
     state.activeBcId = bc.id;
     setMode('model');
@@ -1426,7 +1441,7 @@ async function openProject(file) {
   const id = (i) => ordered[i]?.id;
   state.bcs = P.bcs.map((b) => ({
     id: ++bcSeq, type: b.type, name: b.name, dirs: b.dirs || [true, true, true], vector: b.vector || [0, 0, 0], p: b.p ?? 0,
-    T: b.T ?? 25, mode: b.mode || 'power', P: b.P ?? 10, qf: b.qf ?? 10000, h: b.h ?? 10, Tinf: b.Tinf ?? 25, eps: b.eps ?? 0.9, allExt: !!b.allExt,
+    T: b.T ?? 25, mode: b.mode || 'power', P: b.P ?? 10, qf: b.qf ?? 10000, h: b.h ?? 10, Tinf: b.Tinf ?? 25, eps: b.eps ?? 0.9, allExt: !!b.allExt, V: b.V ?? 12, I: b.I ?? 1, R: b.R ?? 1, eform: b.eform || 'VI', eta: b.eta ?? 100,
     faces: new Set(b.faces.filter(([pi]) => id(pi) !== undefined).map(([pi, fid]) => `${id(pi)}:${fid}`)),
   }));
   state.contacts = {};

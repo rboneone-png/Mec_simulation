@@ -9,7 +9,7 @@ import { buildLoads } from '../src/fea/bc.js';
 import { solveStatic } from '../src/fea/solver.js';
 import { hardeningTable } from '../src/fea/plasticity.js';
 import { pressFit, snapFit } from '../src/insertion.js';
-import { solveThermal, buildThermalLoads, interfaceConductance } from '../src/fea/thermal.js';
+import { solveThermal, buildThermalLoads, interfaceConductance, elecPower } from '../src/fea/thermal.js';
 import { meshSeparately } from '../src/fea/mesh-separate.js';
 import { createNTS } from '../src/fea/nts.js';
 import { MATERIALS } from '../src/materials.js';
@@ -265,6 +265,21 @@ console.log(`${ok3 ? '✔' : '✘'} 超過極限負載時提前終止（完成 $
   for (let n = 0; n < X.length / 3; n++) if (Math.abs(X[3 * n] - 100) < 1e-6) { Tm += last.T[n]; c++; }
   check('  暫態 HEX20：t = 600 s、x = 100 mm 溫度（級數解）', Tm / c, Tref, 0.03);
 
+  // 電功率換算：V·I、I²R、V²/R 與發熱比例；並以電氣輸入取代 W 數求解，結果需相同
+  {
+    const okE = elecPower({ eform: 'VI', V: 12, I: 2 }) === 24 && elecPower({ eform: 'I2R', I: 3, R: 0.5 }) === 4.5 && elecPower({ eform: 'V2R', V: 24, R: 48 }) === 12 && Math.abs(elecPower({ eform: 'VI', V: 12, I: 2, eta: 15 }) - 3.6) < 1e-12;
+    if (!okE) failed++;
+    console.log(`${okE ? '✔' : '✘'}   電功率換算：12 V×2 A = 24 W、3 A²×0.5 Ω = 4.5 W、24 V²÷48 Ω = 12 W、效率 85%（發熱 15%）= 3.6 W`);
+    const me = hexMesh(beam, { size: 5, order: 2 });
+    const base = [{ name: 'cold', type: 'temp', T: 20, faces: [faceAt(beam[0], 0, -1)] }];
+    const rW = solveThermal(me, { materials: [mat], ...buildThermalLoads(me, [...base, { name: 'q', type: 'heat', mode: 'power', P: 5, faces: [faceAt(beam[0], 0, 1)] }]) });
+    const rE = solveThermal(me, { materials: [mat], ...buildThermalLoads(me, [...base, { name: 'q', type: 'heat', mode: 'elec', eform: 'VI', V: 5, I: 1, faces: [faceAt(beam[0], 0, 1)] }]) });
+    // 熱端溫度：T = 20 + P·L/(k·A) = 20 + 5×0.2/(50×4e-4) = 70 °C
+    check('  電壓×電流輸入（5 V×1 A）熱端溫度 20 + P·L/(k·A)', rE.steps[0].Tmax, 70, 2e-3);
+    const okSame = Math.abs(rE.steps[0].Tmax - rW.steps[0].Tmax) < 1e-9;
+    if (!okSame) failed++;
+    console.log(`${okSame ? '✔' : '✘'}   電氣輸入與直接輸入 5 W 結果一致`);
+  }
   // 4. 熱輻射：一端 200 °C、另一端只有輻射（ε = 0.8、T∞ = 20 °C）→ 1D：k(T1 − Te)/L = εσ(Te⁴ − T∞⁴)
   {
     const m4 = hexMesh(beam, { size: 5, order: 2 });
