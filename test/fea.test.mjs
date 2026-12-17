@@ -13,6 +13,7 @@ import { solveThermal, buildThermalLoads, interfaceConductance, elecPower, solve
 import { meshSeparately } from '../src/fea/mesh-separate.js';
 import { createNTS } from '../src/fea/nts.js';
 import { MATERIALS } from '../src/materials.js';
+import { packData, unpackData } from '../src/project.js';
 
 const require = createRequire(import.meta.url);
 const occt = await require('occt-import-js')();
@@ -425,6 +426,17 @@ console.log(`${ok3 ? '✔' : '✘'} 超過極限負載時提前終止（完成 $
   const okPull = pull.steps.length === 8 && fp[0].force > 0 && fp.every((x, i) => !i || x.force <= fp[i - 1].force * 1.02 + 1e-3 * fp[0].force) && Math.abs(fp[fp.length - 1].force) < 0.01 * fp[0].force;
   if (!okPull) failed++;
   console.log(`${okPull ? '✔' : '✘'}   拔出：起點最大、隨嚙合長度遞減，完全拔出後為 0`);
+}
+
+// ---------- 專案檔：網格＋結果打包還原 ----------
+{
+  const src = { nodes: new Float32Array([0, 1.5, -2]), elems: new Int32Array([3, 1, 2]), u: new Float64Array([1e-3, -2.5]), mask: new Uint8Array([1, 0, 1]), part: new Map([[2, new Int32Array([5])]]), q: Infinity, nest: [{ v: new Uint16Array([9]) }] };
+  const out = await unpackData(JSON.parse(JSON.stringify(await packData(src))));
+  const same = (a, b) => a.length === b.length && Array.from(a).every((x, i) => Math.abs(x - b[i]) <= 1e-7 * Math.max(1, Math.abs(b[i])));
+  const ok = out.nodes instanceof Float32Array && same(out.nodes, src.nodes) && out.elems instanceof Int32Array && same(out.elems, src.elems)
+    && same(out.u, src.u) && same(out.mask, src.mask) && same(out.part.get(2), [5]) && out.q === Infinity && same(out.nest[0].v, [9]);
+  if (!ok) failed++;
+  console.log(`${ok ? '✔' : '✘'}   專案檔：網格／結果陣列打包（壓縮）後完整還原`);
 }
 
 console.log(failed ? `\n${failed} 項失敗` : '\n全部通過');

@@ -4,7 +4,7 @@ import { loadStep, tessellateFine } from './importers.js';
 import { MATERIALS, CATEGORIES, cloneMaterial } from './materials.js';
 import { CONTACT_TYPES, DEFAULT_MU, MU_PRESETS } from './fea/contact.js';
 import { elecPower } from './fea/thermal.js';
-import { serializeProject, parseProject, safeFileName, saveBlob, PROJECT_EXT, hasSavePicker, saveWithPicker } from './project.js';
+import { serializeProject, parseProject, packData, unpackData, safeFileName, saveBlob, PROJECT_EXT, hasSavePicker, saveWithPicker } from './project.js';
 import { colormap, colormapCss, drawStressStrain, drawCurve, fmt } from './plots.js';
 import { initInsertion, draw as drawInsertion, getInsertionState, setInsertionState, insertionReportData } from './insertion-ui.js';
 
@@ -915,16 +915,21 @@ async function generateMesh() {
   const data = { method, size, separate, parts };
   log(`產生網格（${MESH_NAME[method]}，尺寸 ${fmt(size)} mm${separate ? '，各零件獨立網格' : ''}）…`);
   const res = await fea.call('mesh', data, onProgress);
-  const wire = [];
-  res.display.forEach((d) => { if (d.wire) for (const n of d.wire) wire.push(n); });
-  const resultMeshes = res.display.map((d, i) => ({ ...d, partId: state.parts[i].id }));
-  viewer.setResultMeshes(resultMeshes);
-  state.mesh = { ...res, size, resultMeshes, wireNodes: wire.length ? Int32Array.from(wire) : null, wireParts: res.display.map((d) => d.wire) };
+  installMesh({ ...res, size });
   state.results = null;
   for (const w of res.warnings) log(w, 'w');
   log(`網格完成：${res.elemCount.toLocaleString()} 元素、${res.nodeCount.toLocaleString()} 節點（${res.seconds.toFixed(1)} s）`);
   if (!$('showMesh').checked) $('showMesh').checked = true;
   if (res.quality !== undefined) log(`網格品質：最小縮放 Jacobian ${res.quality.toFixed(2)}（1 = 理想立方體）`);
+}
+
+/** 設定網格（產生或由專案檔還原）並建立結果顯示用的網格 */
+function installMesh(res) {
+  const wire = [];
+  res.display.forEach((d) => { if (d.wire) for (const n of d.wire) wire.push(n); });
+  const resultMeshes = res.display.map((d, i) => ({ ...d, partId: state.parts[i].id }));
+  viewer.setResultMeshes(resultMeshes);
+  state.mesh = { ...res, resultMeshes, wireNodes: wire.length ? Int32Array.from(wire) : null, wireParts: res.display.map((d) => d.wire) };
 }
 
 async function meshOnly() {
@@ -943,7 +948,7 @@ async function runSimulation() {
   if (!state.bcs.some((b) => (b.type === 'force' || b.type === 'pressure' || b.type === 'disp') && b.faces.size)) return alert('請至少設定一個「力」、「壓力」或「強制位移」並選取面');
   showProgress(true);
   try {
-    if (!state.mesh || state.mesh.separate) await generateMesh();
+    if (!state.mesh || state.mesh.separate || state.mesh.restored) await generateMesh();
     const bcs = state.bcs.filter((b) => b.faces.size && ['fixed', 'force', 'pressure', 'disp'].includes(b.type)).map((b) => ({
       name: b.name, type: b.type, dirs: b.dirs, vector: b.vector, p: b.p, dvec: b.dvec,
       faces: [...b.faces].map((k) => { const [pid, fid] = k.split(':').map(Number); return { part: partIndex(pid), faceId: fid, soup: faceSoup(partById(pid), fid) }; }),
@@ -983,7 +988,7 @@ async function runThermal() {
   if (th.some((b) => b.type === 'curr') && !th.some((b) => b.type === 'volt')) return alert('通電分析需要至少一個「電位」邊界（例如接地 0 V）作為電流出口');
   showProgress(true);
   try {
-    if (!state.mesh || state.mesh.separate) await generateMesh();
+    if (!state.mesh || state.mesh.separate || state.mesh.restored) await generateMesh();
     // 「套用到所有外表面」：展開為各零件全部 CAD 面（扣除已設定溫度／熱流入的面）
     const taken = new Set(th.filter((b) => b.type === 'temp' || b.type === 'heat').flatMap((b) => [...b.faces]));
     const bcs = th.map((b) => {
@@ -1043,7 +1048,7 @@ async function runInsertion() {
   if (!(I.stroke > 0)) return alert('請輸入插入行程（或按「自動」）');
   showProgress(true);
   try {
-    if (!state.mesh || !state.mesh.separate) await generateMesh();
+    if (!state.mesh || !state.mesh.separate || state.mesh.restored) await generateMesh();
     const bcs = state.bcs.filter((b) => b.faces.size && (b.type === 'fixed' || b.type === 'push')).map(bcPayload);
     const plastic = $('anaType').value === 'plastic';
     const setup = { materials: state.parts.map((p) => ({ ...p.material, name: p.name })), plastic, tol: +$('tol').value };
@@ -1486,22 +1491,68 @@ function currentSettings() {
   };
 }
 
+/** 目前有效的分析結果（網格＋結果＋顯示設定），沒有則回傳 null */
+async function analysisPayload() {
+  const R = state.results;
+  if (!R || R.stale || !state.mesh) return null;
+  const { resultMeshes, wireNodes, wireParts, restored, ...mesh } = state.mesh;
+  const { view, stale, ...results } = R;
+  return packData({
+    mesh, results,
+    ui: {
+      step: state.step, resultType: state.resultType, deformScale: state.deformScale, animType: $('animType').value,
+      secOn: $('secOn').checked, secAxis: state.secAxis, secPos: $('secPos').value, secFlip: $('secFlip').checked,
+    },
+  });
+}
+
 async function saveProject() {
   if (!state.parts.length && state.page !== 'ins') return alert('目前沒有模型可儲存');
-  let size = 0;
+  let size = 0, withRes = false;
   const name = await saveNamed({
     title: '儲存專案', def: projName(), ext: PROJECT_EXT, mime: 'application/json', desc: 'MecSim 專案檔',
-    hint: '包含 STEP 幾何、材料、邊界條件、零件結合、分析設定與插入力計算參數（不含計算結果）。',
-    makeBlob: (n) => { const json = JSON.stringify(serializeProject(state, n, currentSettings())); size = json.length; return new Blob([json], { type: 'application/json' }); },
+    hint: state.results && !state.results.stale
+      ? '包含 STEP 幾何、材料、邊界條件、零件結合、分析設定，以及網格與模擬結果（開啟後可直接查看）。'
+      : '包含 STEP 幾何、材料、邊界條件、零件結合與分析設定（目前沒有模擬結果）。',
+    makeBlob: async (n) => {
+      const P = serializeProject(state, n, currentSettings());
+      const A = await analysisPayload();
+      if (A) { P.analysis = A; withRes = true; }
+      const json = JSON.stringify(P);
+      size = json.length;
+      return new Blob([json], { type: 'application/json' });
+    },
   });
   if (!name) return;
   $('projName').value = name;
-  log(`已儲存專案：${safeFileName(name)}${PROJECT_EXT}（${(size / 1024).toFixed(0)} KB）`);
+  log(`已儲存專案：${safeFileName(name)}${PROJECT_EXT}（${size > 1048576 ? `${(size / 1048576).toFixed(1)} MB` : `${(size / 1024).toFixed(0)} KB`}${withRes ? '，含模擬結果' : ''}）`);
+}
+
+/** 由專案檔還原網格與結果，回傳是否成功 */
+async function restoreAnalysis(pk) {
+  const A = await unpackData(pk);
+  const pg = A.results.page || 'fea';
+  if (A.mesh.display.length !== state.parts.length) throw new Error('零件數與結果不符');
+  installMesh({ ...A.mesh, restored: true });
+  state.results = { ...A.results, page: pg, stale: false, view: buildResultView(A.results) };
+  const U = A.ui || {};
+  state.step = Math.min(Math.max(0, U.step ?? A.results.steps.length - 1), A.results.steps.length - 1);
+  if (U.resultType) { state.resultType = U.resultType; $('resType').value = U.resultType; }
+  if (U.deformScale) { state.deformScale = U.deformScale; $('deformScale').value = U.deformScale; }
+  if (U.animType) $('animType').value = U.animType;
+  if (U.secAxis !== undefined) { state.secAxis = U.secAxis; for (const b of $('secAxis').querySelectorAll('button')) b.classList.toggle('on', +b.dataset.axis === state.secAxis); }
+  if (U.secPos !== undefined) $('secPos').value = U.secPos;
+  $('secOn').checked = !!U.secOn;
+  $('secFlip').checked = !!U.secFlip;
+  return pg;
 }
 
 async function openProject(file) {
   const P = parseProject(await file.text());
   clearAll();
+  state.mesh = null;
+  viewer.clearResultMeshes();
+  viewer.setWire(null);
   // 依檔案載入 STEP，再依專案中的零件清單（順序、名稱、材料…）重建
   const loaded = [];
   for (const f of P.files) {
@@ -1545,9 +1596,18 @@ async function openProject(file) {
   $('projName').value = P.name || file.name.replace(/\.[^.]+$/, '');
   state.selectedPartId = ordered[0]?.id ?? null;
   viewer.setParts(state.parts);
+  let resPage = null;
+  if (P.analysis) {
+    try { resPage = await restoreAnalysis(P.analysis); }
+    catch (e) { state.mesh = null; state.results = null; viewer.clearResultMeshes(); log(`無法還原模擬結果（${e.message}），請重新執行模擬`, 'w'); console.error(e); }
+  }
+  if (resPage && resPage !== state.page) setPage(resPage);
+  if (resPage) setMode('result');
   renderAll();
   if (ordered.length) viewer.fit(new THREE.Vector3(1, -1.2, 0.9));
-  log(`已開啟專案：${file.name}（${ordered.length} 個零件、${state.bcs.length} 個邊界條件）`);
+  renderMeshInfo();
+  log(`已開啟專案：${file.name}（${ordered.length} 個零件、${state.bcs.length} 個邊界條件${resPage ? '，含模擬結果' : ''}）`);
+  if (resPage) log('已還原網格與模擬結果，可直接查看；修改設定後重新執行時會重新產生網格');
 }
 
 // ---------- PDF 報告 ----------
