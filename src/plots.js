@@ -113,13 +113,16 @@ export function drawCurve(canvas, pts, cur, xLabel, yLabel, title) {
   const css = getComputedStyle(document.documentElement);
   const fg = css.getPropertyValue('--text-dim').trim(), line = css.getPropertyValue('--line').trim(), accent = css.getPropertyValue('--accent').trim();
   const Lm = 52, R = 12, T = 22, B = 30;
-  const xMax = Math.max(...pts.map((p) => p[0])) * 1.08 || 1, yMax = Math.max(...pts.map((p) => p[1])) * 1.1 || 1;
-  const X = (v) => Lm + (v / xMax) * (W - Lm - R), Y = (v) => H - B - (v / yMax) * (H - T - B);
+  const xMax = Math.max(...pts.map((p) => p[0])) * 1.08 || 1;
+  // 縱軸含負值時（例如壓應力）自動延伸到最小值
+  const yLo = Math.min(...pts.map((p) => p[1])), yHi = Math.max(...pts.map((p) => p[1]));
+  const yMin = yLo < 0 ? yLo * 1.1 : 0, yMax = (yHi > 0 ? yHi * 1.1 : 0) || (yMin < 0 ? 0 : 1);
+  const X = (v) => Lm + (v / xMax) * (W - Lm - R), Y = (v) => H - B - ((v - yMin) / (yMax - yMin || 1)) * (H - T - B);
   ctx.font = '10px system-ui, sans-serif'; ctx.fillStyle = fg; ctx.strokeStyle = line; ctx.lineWidth = 1;
   for (let i = 0; i <= 4; i++) {
-    const y = Y((yMax * i) / 4);
+    const yv = yMin + ((yMax - yMin) * i) / 4, y = Y(yv);
     ctx.beginPath(); ctx.moveTo(Lm, y); ctx.lineTo(W - R, y); ctx.stroke();
-    ctx.textAlign = 'right'; ctx.fillText(fmt((yMax * i) / 4), Lm - 4, y + 3);
+    ctx.textAlign = 'right'; ctx.fillText(fmt(yv), Lm - 4, y + 3);
     ctx.textAlign = 'center'; ctx.fillText(fmt((xMax * i) / 4), X((xMax * i) / 4), H - B + 13);
   }
   ctx.textAlign = 'center'; ctx.fillText(xLabel, (Lm + W - R) / 2, H - 4);

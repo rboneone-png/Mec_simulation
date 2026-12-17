@@ -9,11 +9,12 @@ import { buildLoads } from '../src/fea/bc.js';
 import { solveStatic } from '../src/fea/solver.js';
 import { hardeningTable } from '../src/fea/plasticity.js';
 import { pressFit, snapFit } from '../src/insertion.js';
-import { solveThermal, buildThermalLoads, interfaceConductance, elecPower, solveElectric, jouleHeat } from '../src/fea/thermal.js';
+import { solveThermal, buildThermalLoads, interfaceConductance, elecPower, solveElectric, jouleHeat, volumeHeat, natConvCoef } from '../src/fea/thermal.js';
 import { meshSeparately } from '../src/fea/mesh-separate.js';
 import { createNTS } from '../src/fea/nts.js';
 import { MATERIALS } from '../src/materials.js';
 import { packData, unpackData } from '../src/project.js';
+import { bodyForces, G0 } from '../src/fea/bodyload.js';
 
 const require = createRequire(import.meta.url);
 const occt = await require('occt-import-js')();
@@ -158,6 +159,133 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   console.log(`${okCyl ? '✔' : '✘'}   圓柱側面自動軸向 = 圓柱軸 (${t2.axis.map((v) => v.toFixed(4)).join(', ')})`);
 }
 
+// ---------- 1d. 體積力、軸承負載、螺栓預緊力 ----------
+{
+  console.log('\n[體積力／軸承／螺栓] 懸臂樑 20×20×200、鋼 ρ = 7850 kg/m³');
+  const mesh = hexMesh(beam, { size: 5, order: 2 });
+  const rhoS = 7850, A0 = b * t, V0 = A0 * L;
+  const fix = { name: '根部', type: 'fixed', faces: [faceAt(beam[0], 0, -1)] };
+  const X = mesh.nodes, nN = X.length / 3;
+  const tipUz = (u) => { let s2 = 0, c = 0; for (let n = 0; n < nN; n++) if (X[3 * n] > L - 1e-6) { s2 += u[3 * n + 2]; c++; } return s2 / c; };
+  // 重力 100 g（−Z）：總重 = ρ·V·a、端點撓度 wL⁴/(8EI)
+  const acc = [0, 0, -100 * G0];
+  const bf = bodyForces(mesh, [rhoS], [{ type: 'gravity', acc }]);
+  check('  重力：總力 = ρ·V·a [N]', -bf.total[2], rhoS * 1e-12 * V0 * 100 * G0, 1e-6);
+  check('  重力：質量 [kg]', bf.mass, rhoS * V0 * 1e-9, 1e-6);
+  const L1 = buildLoads(mesh, [fix]);
+  for (let i = 0; i < bf.F.length; i++) L1.F[i] += bf.F[i];
+  const rg = solveStatic(mesh, { materials: [steel], fixed: L1.fixed, F: L1.F, reactionGroups: L1.groups, tol: 1e-9 });
+  const w = rhoS * 1e-12 * A0 * 100 * G0;
+  check('  重力：端點撓度 wL⁴/(8EI)', -tipUz(rg.steps[0].u), (w * L ** 4) / (8 * steel.E * I), 0.02);
+  check('  重力：根部反力 = 總重', rg.steps[0].reactions[0].F[2], -bf.total[2], 1e-4);
+  // 離心力：繞根部 Z 軸 3000 rpm → 根部反力 ρAω²L²/2
+  const om = (3000 * 2 * Math.PI) / 60;
+  const bc2 = bodyForces(mesh, [rhoS], [{ type: 'centrifugal', omega: om, axis: [0, 0, 1], center: [0, 0, 0] }]);
+  const xmin = Math.min(...Array.from({ length: nN }, (_, n) => X[3 * n]));
+  check('  離心力：合力 ρAω²(L²/2)（自根部起）', bc2.total[0], rhoS * 1e-12 * A0 * om * om * ((xmin + L) ** 2 - xmin ** 2) / 2, 1e-3);
+  // 軸承負載：圓棒側面（圓柱）施加徑向 1000 N（−Z），合力 = 指定值
+  const side = rod[0].faces.map((f, i) => i).filter((i) => i !== faceAt(rod[0], 0, -1).faceId && i !== faceAt(rod[0], 0, 1).faceId).map((i) => ({ part: 0, faceId: i, soup: rod[0].faces[i] }));
+  const rmesh = hexMesh(rod, { size: 4, order: 2 });
+  const Lb = buildLoads(rmesh, [{ name: '軸承', type: 'bearing', vector: [0, 0, -1000], faces: side }]);
+  const okB = Math.abs(Lb.total[2] + 1000) < 1e-6 * 1000 && Math.hypot(Lb.total[0], Lb.total[1]) < 1e-3 * 1000;
+  if (!okB) failed++;
+  console.log(`${okB ? '✔' : '✘'}   軸承負載：合力 (${Lb.total.map((v) => v.toFixed(3)).join(', ')}) N = (0, 0, −1000)`);
+  // 上半圓（背離負載方向）不受力
+  let fUp = 0;
+  const zc = rod[0].com[2];
+  for (let n = 0; n < rmesh.nodes.length / 3; n++) if (rmesh.nodes[3 * n + 2] > zc + 1e-6 && Math.hypot(Lb.F[3 * n], Lb.F[3 * n + 1], Lb.F[3 * n + 2]) > 1e-9) fUp++;
+  if (fUp) failed++;
+  console.log(`${fUp ? '✘' : '✔'}   軸承負載：只作用在受壓半圓（上半圓 ${fUp} 個受力節點）`);
+  // 螺栓預緊力：選兩端面 → 夾緊（壓縮）P，自由端縮短 PL/(EA)
+  const P = 20000;
+  const Lt = buildLoads(mesh, [fix, { name: '預緊', type: 'bolt', Fb: P, faces: [faceAt(beam[0], 0, -1), faceAt(beam[0], 0, 1)] }]);
+  const okAx = Lt.bolts.length === 1 && Math.abs(Lt.bolts[0].axis[0] - 1) < 1e-9;
+  if (!okAx) failed++;
+  console.log(`${okAx ? '✔' : '✘'}   螺栓：自動軸向 = 承壓面法向 (${Lt.bolts[0]?.axis.map((v) => v.toFixed(3)).join(', ')})，合力 ${Math.hypot(...Lt.total).toExponential(1)}`);
+  const rb = solveStatic(mesh, { materials: [steel], fixed: Lt.fixed, F: Lt.F, tol: 1e-9 });
+  let ux = 0, c = 0;
+  for (let n = 0; n < nN; n++) if (X[3 * n] > L - 1e-6) { ux += rb.steps[0].u[3 * n]; c++; }
+  check('  螺栓：夾緊後自由端縮短 PL/(EA)', -ux / c, (P * L) / (steel.E * A0), 0.01);
+}
+
+// ---------- 1e. 模態與挫屈 ----------
+{
+  console.log('\n[模態／挫屈] 懸臂樑 20×20×200（鋼 ρ = 7850）');
+  const mesh = hexMesh(beam, { size: 4, order: 2 });
+  const st = { ...steel, rho: 7850 };
+  const fix = { name: '根部', type: 'fixed', faces: [faceAt(beam[0], 0, -1)] };
+  const Lm = buildLoads(mesh, [fix]);
+  const rm = solveStatic(mesh, { materials: [st], fixed: Lm.fixed, F: Lm.F, tol: 1e-9, eigen: { kind: 'modal', n: 4 } });
+  const f = rm.steps.map((x) => x.freq);
+  console.log(`    頻率：${f.map((v) => v.toFixed(1)).join('、')} Hz（${rm.stats.seconds}s，${rm.eigen.solves} 次求解）`);
+  const f1 = (1.875 ** 2 / (2 * Math.PI)) * Math.sqrt((steel.E * I) / (7850e-12 * b * t * L ** 4));
+  check('  第 1 彎曲模態 f1 = (1.875²/2π)·√(EI/ρAL⁴) [Hz]', f[0], f1, 0.02);
+  check('  第 2 模態（正方形斷面，另一方向彎曲）= f1', f[1], f1, 0.02);
+  check('  模態質量 = ρV [kg]', rm.eigen.mass, 7850 * b * t * L * 1e-9, 1e-6);
+  // 挫屈：端面軸向壓力 1000 N → 臨界負載 π²EI/(4L²)
+  const Lb2 = buildLoads(mesh, [fix, { name: '軸壓', type: 'force', vector: [-1000, 0, 0], faces: [faceAt(beam[0], 0, 1)] }]);
+  const rbk = solveStatic(mesh, { materials: [st], fixed: Lb2.fixed, F: Lb2.F, tol: 1e-9, eigen: { kind: 'buckling', n: 2 } });
+  const Pcr = (Math.PI ** 2 * steel.E * I) / (4 * L * L);
+  check('  挫屈負載倍數 × 1000 N = π²EI/(4L²) [N]', rbk.steps[0].factor * 1000, Pcr, 0.03);
+}
+
+// ---------- 1f. 熱流補強：體積發熱、溫度相關 k、時變熱源、自然對流 ----------
+{
+  console.log('\n[熱流補強] 鋼棒 200×20×20：一端 20 °C 定溫，其餘絕熱，體積發熱 10 W');
+  const mesh = hexMesh(beam, { size: 5, order: 2 });
+  const X = mesh.nodes, nN = X.length / 3;
+  const mat = { name: 'steel', k: 50, cp: 486, rho: 7850 };
+  const base = buildThermalLoads(mesh, [{ name: 'cold', type: 'temp', T: 20, faces: [faceAt(beam[0], 0, -1)] }]);
+  const vh = volumeHeat(mesh, [0], 10);
+  check('  體積發熱：總功率 [W]', vh.Q.reduce((a, v) => a + v, 0), 10, 1e-9);
+  const tipT = (r) => { let s2 = 0, c = 0; const T = r.steps[r.steps.length - 1].T; for (let n = 0; n < nN; n++) if (X[3 * n] > 200 - 1e-6) { s2 += T[n]; c++; } return s2 / c; };
+  const ldv = { ...base, Q: vh.Q };
+  const dT0 = (10 / 80000) * 200 ** 2 / (2 * 0.05); // q'''L²/(2k) = 50 °C
+  check('  體積發熱：自由端溫升 q‴L²/(2k)', tipT(solveThermal(mesh, { materials: [mat], ...ldv })) - 20, dT0, 2e-3);
+  // 溫度相關 k(T) = k₀(1 + β(T − 20))：Kirchhoff 轉換 ΔT + β/2·ΔT² = 50
+  const beta = 0.005, dTk = (-1 + Math.sqrt(1 + 2 * beta * dT0)) / beta;
+  const rk = solveThermal(mesh, { materials: [{ ...mat, bk: beta }], ...ldv });
+  check('  溫度相關 k：自由端溫升（Kirchhoff 解）', tipT(rk) - 20, dTk, 2e-3);
+  // 時變熱源：開關 50% 的穩態 = 平均功率
+  const ldo = { ...base, Q: new Float64Array(nN), Qvar: [{ Q: vh.Q, prof: { type: 'onoff', period: 10, ton: 5 } }] };
+  check('  時變熱源（50% 開關）穩態 = 平均功率', tipT(solveThermal(mesh, { materials: [mat], ...ldo })) - 20, dT0 / 2, 2e-3);
+  // 暫態斜坡：t ≤ tr 時總熱量 = ∫P dt（絕熱棒、無定溫：以極小對流避免奇異）
+  const ldr = buildThermalLoads(mesh, [{ name: 'c', type: 'conv', h: 1e-9, Tinf: 0, faces: [faceAt(beam[0], 0, -1)] }]);
+  const rr = solveThermal(mesh, { materials: [mat], ...ldr, Q: new Float64Array(nN), Qvar: [{ Q: vh.Q, prof: { type: 'ramp', tr: 100 } }], transient: true, T0: 0, time: 100, steps: 50 });
+  const mcp = 7850e-9 * 486 * 80000; // J/K
+  const Tm = rr.steps[50].T.reduce((a, v) => a + v, 0) / nN;
+  check('  斜坡熱源暫態：平均溫升 = ∫P dt /(m·cp)（backward Euler）', Tm, (10 * 100) / 2 / mcp, 0.03);
+  // 自然對流係數：垂直板 L = 100 mm、ΔT = 50 K
+  const soup = Float32Array.from([0, 0, 0, 100, 0, 0, 100, 0, 100, 0, 0, 0, 100, 0, 100, 0, 0, 100]);
+  const hRef = (0.59 * 0.0262 / 0.1) * Math.pow((9.81 / 298.15) * 1e-3 * 50 / (1.57e-5 * 2.22e-5), 0.25);
+  check('  自然對流（垂直板 100 mm、ΔT 50 K）h [W/m²K]', natConvCoef(soup, [0, 0, -1], 25) * Math.pow(50, 0.25), hRef, 1e-9);
+  // 全部外表面自然對流 + 體積發熱：熱平衡（散熱 = 發熱）
+  const all = beam[0].faces.map((f, i) => ({ part: 0, faceId: i, soup: f }));
+  const lda = buildThermalLoads(mesh, [{ name: 'nc', type: 'conv', auto: true, gdir: [0, 0, -1], Tinf: 25, faces: all }]);
+  const ra = solveThermal(mesh, { materials: [mat], ...lda, Q: vh.Q });
+  check('  自然對流：散熱量 = 發熱量 [W]', -ra.steps[0].qconv, 10, 2e-3);
+}
+
+// ---------- 1g. 局部網格加密 ----------
+{
+  console.log('\n[局部加密] 懸臂樑 TET10 h = 6，根部面附近加密到 1.5 mm');
+  const fx = faceAt(beam[0], 0, -1);
+  const m0 = await tetwildMesh(beam, { size: 6 });
+  const m1 = await tetwildMesh(beam, { size: 6, refine: [{ soup: fx.soup, size: 1.5 }] });
+  const ne0 = m0.elemPart.length, ne1 = m1.elemPart.length;
+  const { precomputeGeometry } = await import('../src/fea/elements.js');
+  const vol = (m) => precomputeGeometry(m.type, m.nodes, m.elems).wdet.reduce((a, v) => a + v, 0);
+  const near = (m) => { let mx = 0; for (let e = 0; e < m.elemPart.length; e++) { const c = [0, 1, 2, 3].map((a) => m.elems[10 * e + a]); if (Math.min(...c.map((n) => m.nodes[3 * n])) > 1e-6) continue; for (let a = 0; a < 4; a++) for (let b = a + 1; b < 4; b++) mx = Math.max(mx, Math.hypot(...[0, 1, 2].map((d) => m.nodes[3 * c[a] + d] - m.nodes[3 * c[b] + d]))); } return mx; };
+  console.log(`    元素 ${ne0} → ${ne1}；根部面上元素最長邊 ${near(m0).toFixed(2)} → ${near(m1).toFixed(2)} mm`);
+  const okR = ne1 > ne0 * 1.3 && near(m1) <= 1.3 * 1.5 + 1e-6;
+  if (!okR) failed++;
+  console.log(`${okR ? '✔' : '✘'}   加密區元素邊長 ≤ 1.3 × 目標尺寸`);
+  check('  加密後網格體積不變', vol(m1), 80000, 1e-3);
+  const { fixed, F: Fv } = buildLoads(m1, beamBCs(beam[0]));
+  const r = solveStatic(m1, { materials: [steel], fixed, F: Fv, tol: 1e-9 });
+  check('  加密網格（共形）懸臂撓度', r.steps[0].maxU, dRef, 0.02);
+}
+
 // ---------- 2. 單軸拉伸（彈塑性，TET10） ----------
 const bar = loadStep('test/data/bar.step');
 const mesh = hexMesh(bar, { size: 2.5, order: 2 });
@@ -179,6 +307,18 @@ check('  von Mises = 施加應力', last.maxVM, sigma, 0.01);
 check('  等效塑性應變', last.maxPE, epRef, 0.03);
 let ux = 0; for (let n = 0; n < mesh.nodes.length / 3; n++) ux = Math.max(ux, last.u[3 * n]);
 check('  伸長量 = L(σ/E + εp)', ux, 100 * (sigma / steel.E + epRef), 0.03);
+
+// ---------- 2b. 塑性功（熱耦合） ----------
+{
+  console.log('\n[塑性功] 單軸拉伸至 σ = 330 MPa：塑性功 = V·∫σ dεp（硬化表積分）');
+  const W = r.plasticWork.reduce((a2, v) => a2 + v, 0); // N·mm
+  let Wref = 0;
+  for (let i = 1; i < tab.ep.length && tab.ep[i - 1] < epRef; i++) {
+    const e1 = Math.min(tab.ep[i], epRef), s1 = tab.sy[i - 1] + ((tab.sy[i] - tab.sy[i - 1]) * (e1 - tab.ep[i - 1])) / (tab.ep[i] - tab.ep[i - 1]);
+    Wref += ((tab.sy[i - 1] + s1) / 2) * (e1 - tab.ep[i - 1]);
+  }
+  check('  塑性功 W [N·mm]（體積 10000 mm³）', W, Wref * 10000, 0.05);
+}
 
 // ---------- 3. 理想塑性超過極限負載 → 應偵測到不收斂 ----------
 const epp = { ...steel, su: 250.0001, eu: 0.002 }; // 幾乎無硬化

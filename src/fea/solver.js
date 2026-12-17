@@ -2,6 +2,8 @@
 // 單位：mm、N、MPa
 import { ELEMENTS, precomputeGeometry } from './elements.js';
 import { updateJ2, elasticD, hardeningTable, vonMises } from './plasticity.js';
+import { subspaceEigen } from './eigen.js';
+import { skylineFactor } from './skyline.js';
 
 /** 依節點相鄰關係建立 3×3 區塊 CSR */
 export function buildCSR(nNode, elems, nen, act, springs, extra) {
@@ -334,6 +336,8 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   let epsP = new Float64Array(nGp * 6), alpha = new Float64Array(nGp);
   let epsPN = new Float64Array(nGp * 6), alphaN = new Float64Array(nGp);
   const sigGp = new Float64Array(nGp * 6);
+  const plasticWork = new Float64Array(ne); // 各元素累計塑性功 [N·mm = mJ]
+  const sigC = plastic ? new Float64Array(nGp * 6) : null; // 上一收斂步的應力
 
   const eps = new Float64Array(6), sig = new Float64Array(6), Dt = new Float64Array(36), ep6 = new Float64Array(6);
   const DB = new Float64Array(6 * 3 * nen);
@@ -496,7 +500,9 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   // --- 節點後處理 ---
   const nodeOut = (u) => {
     const vm = new Float32Array(nNode), pe = new Float32Array(nNode), cnt = new Uint16Array(nNode);
+    const sigN = new Float64Array(nNode * 6); // 節點應力張量（σx σy σz τxy τyz τxz，外插後平均）
     const gv = new Float64Array(ng), ga = new Float64Array(ng), nv = new Float64Array(nen), na = new Float64Array(nen);
+    const gs = new Float64Array(ng), ns = new Float64Array(nen);
     for (let ai = 0; ai < nA; ai++) {
       for (let g = 0; g < ng; g++) {
         const gi = ai * ng + g;
@@ -508,7 +514,13 @@ export function solveStatic(mesh, setup, progress = () => {}) {
         const n = actElems[ai * nen + a];
         vm[n] += Math.max(0, nv[a]); pe[n] += Math.max(0, na[a]); cnt[n]++;
       }
+      for (let k = 0; k < 6; k++) {
+        for (let g = 0; g < ng; g++) gs[g] = sigGp[(ai * ng + g) * 6 + k];
+        el.extrapolate(gs, ns);
+        for (let a = 0; a < nen; a++) sigN[6 * actElems[ai * nen + a] + k] += ns[a];
+      }
     }
+    for (let n = 0; n < nNode; n++) if (cnt[n]) for (let k = 0; k < 6; k++) sigN[6 * n + k] /= cnt[n];
     const partMaxVM = new Float64Array(materials.length), partMaxU = new Float64Array(materials.length), partMaxPE = new Float64Array(materials.length);
     for (let n = 0; n < nNode; n++) if (cnt[n]) { vm[n] /= cnt[n]; pe[n] /= cnt[n]; }
     for (let ai = 0; ai < nA; ai++) {
@@ -522,7 +534,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       }
     }
     let reaction = [0, 0, 0];
-    return { vm, pe, partMaxVM, partMaxU, partMaxPE, reaction };
+    return { vm, pe, sig: Float32Array.from(sigN), partMaxVM, partMaxU, partMaxPE, reaction };
   };
 
   // --- 增量 Newton-Raphson ---
@@ -602,7 +614,18 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       progress({ stage: `未收斂，減步重算（Δλ=${dLam.toPrecision(3)}）`, frac: 0.08 + (0.85 * lamDone) / loadFactor });
       continue;
     }
-    // 收斂：提交狀態
+    // 收斂：提交狀態（並累計塑性功 ∫σ:Δεp dV，熱耦合用）
+    if (plastic) for (let ai = 0; ai < nA; ai++) {
+      let wsum = 0;
+      for (let g = 0; g < ng; g++) {
+        const gi = ai * ng + g, o = gi * 6;
+        let d = 0;
+        for (let k = 0; k < 6; k++) d += 0.5 * (sigGp[o + k] + sigC[o + k]) * (epsPN[o + k] - epsP[o + k]); // 梯形積分
+        wsum += Math.max(0, d) * geo.wdet[gi];
+      }
+      plasticWork[act[ai]] += wsum;
+    }
+    if (plastic) sigC.set(sigGp);
     [epsP, epsPN] = [epsPN, epsP];
     [alpha, alphaN] = [alphaN, alpha];
     if (nSpr) [sprSlip, sprSlipN] = [sprSlipN, sprSlip];
@@ -663,7 +686,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       let maxU = 0;
       for (let n = 0; n < nNode; n++) if (used[n]) maxU = Math.max(maxU, Math.hypot(uD[3 * n], uD[3 * n + 1], uD[3 * n + 2]));
       steps.push({
-        lambda: lam, u: Float32Array.from(u), vm: o.vm, pe: o.pe,
+        lambda: lam, u: Float32Array.from(u), vm: o.vm, pe: o.pe, sig: o.sig,
         partMaxVM: Array.from(o.partMaxVM), partMaxU: Array.from(o.partMaxU), partMaxPE: Array.from(o.partMaxPE),
         maxU, maxVM: Math.max(...o.partMaxVM), maxPE: Math.max(...o.partMaxPE), newton: it,
         ...(rigid ? { rigid } : {}),
@@ -712,6 +735,81 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   }
   const partElems = new Array(materials.length).fill(0);
   for (const e of act) partElems[elemPart[e]]++;
+  // --- 特徵值分析：模態（K·φ = ω²·M·φ）或線性挫屈（K·φ = λ·(−Kg)·φ，Kg 由目前負載的應力組成） ---
+  let eigen = null;
+  if (setup.eigen) {
+    const kind = setup.eigen.kind, nev = Math.max(1, Math.min(20, setup.eigen.n | 0 || 6));
+    const Bv = new Float64Array(A.val.length);
+    const Ngm = el.gauss.map((g) => el.N(g, new Float64Array(nen)));
+    let staticInfo = null;
+    if (kind === 'buckling') {
+      // 幾何勁度 Kg_ab = ∫ (∇Na·σ·∇Nb) dV · I（取自最終負載下積分點應力）
+      assemble(u, false);
+      staticInfo = { maxVM: steps[steps.length - 1].maxVM, maxU: steps[steps.length - 1].maxU };
+      for (let ai = 0; ai < nA; ai++)
+        for (let g = 0; g < ng; g++) {
+          const gi = ai * ng + g, w = geo.wdet[gi], S = sigGp.subarray(gi * 6, gi * 6 + 6);
+          const dn = geo.dNdx.subarray(gi * nen * 3, gi * nen * 3 + nen * 3);
+          for (let a = 0; a < nen; a++) {
+            const ax = dn[3 * a], ay = dn[3 * a + 1], az = dn[3 * a + 2];
+            const t0 = S[0] * ax + S[3] * ay + S[5] * az, t1 = S[3] * ax + S[1] * ay + S[4] * az, t2 = S[5] * ax + S[4] * ay + S[2] * az;
+            for (let b = 0; b < nen; b++) {
+              const v = w * (t0 * dn[3 * b] + t1 * dn[3 * b + 1] + t2 * dn[3 * b + 2]);
+              const o = 9 * A.blk[(ai * nen + a) * nen + b];
+              Bv[o] -= v; Bv[o + 4] -= v; Bv[o + 8] -= v; // B = −Kg
+            }
+          }
+        }
+    } else {
+      // 一致質量矩陣 M_ab = ∫ ρ·Na·Nb dV · I（ρ：kg/m³ → t/mm³）
+      const rho = materials.map((m) => (m.rho || 0) * 1e-12);
+      if (rho.some((r, i) => !(r > 0) && partElems[i])) throw new Error('模態分析需要各零件的密度 ρ');
+      for (let ai = 0; ai < nA; ai++) {
+        const r = rho[elemPart[act[ai]]];
+        for (let g = 0; g < ng; g++) {
+          const w = geo.wdet[ai * ng + g] * r, N = Ngm[g];
+          for (let a = 0; a < nen; a++) for (let b = 0; b < nen; b++) {
+            const v = w * N[a] * N[b], o = 9 * A.blk[(ai * nen + a) * nen + b];
+            Bv[o] += v; Bv[o + 4] += v; Bv[o + 8] += v;
+          }
+        }
+      }
+    }
+    const B = { ...A, val: Bv };
+    // K：線彈性切線（重新組裝於 u = 0，避免彈塑性狀態影響）
+    if (plastic) assemble(new Float64Array(nDof), true);
+    // 直接法（skyline Cholesky，一次分解多次求解）；記憶體不足時改用 PCG
+    progress({ stage: '分解勁度矩陣（直接法）', frac: 0.45 });
+    const sky = skylineFactor(A, free, 2.5e7);
+    const precE = sky ? null : makePreconditioner(A, free);
+    let nSolve = 0;
+    const res = subspaceEigen({
+      nev, free,
+      solve: sky ? (b, x) => { sky.solve(b, x); nSolve++; } : (b, x) => { const r = pcg(A, b, x, free, 1e-9, 50000, null, precE); totalCG += r.iterations; nSolve++; },
+      Bmul: (x, y) => csrMul(B, x, y, free),
+      Kmul: (x, y) => csrMul(A, x, y, free),
+      progress: (it, j, p) => progress({ stage: `${kind === 'modal' ? '模態' : '挫屈'}特徵值：子空間迭代 ${it + 1}`, frac: Math.min(0.97, 0.5 + 0.02 * it + (0.02 * j) / p) }),
+    });
+    if (!res.lambda.length) throw new Error(kind === 'buckling' ? '在此負載方向下沒有挫屈（負載使結構受拉而更穩定）；請反轉負載方向後再試' : '無法求得自然頻率');
+    // 振型：正規化為最大位移 1 mm，並計算對應的（相對）應力分布
+    steps.length = 0;
+    res.vec.forEach((phi, i) => {
+      let mx = 0;
+      for (let n = 0; n < nNode; n++) if (used[n]) mx = Math.max(mx, Math.hypot(phi[3 * n], phi[3 * n + 1], phi[3 * n + 2]));
+      const ph = Float64Array.from(phi, (v) => v / (mx || 1));
+      assemble(ph, false);
+      const o = nodeOut(ph);
+      steps.push({
+        lambda: res.lambda[i], mode: i + 1, u: Float32Array.from(ph), vm: o.vm, pe: o.pe, sig: o.sig,
+        partMaxVM: Array.from(o.partMaxVM), partMaxU: Array.from(o.partMaxU), partMaxPE: Array.from(o.partMaxPE),
+        maxU: 1, maxVM: Math.max(...o.partMaxVM), maxPE: 0, newton: 0,
+        ...(kind === 'modal' ? { freq: Math.sqrt(res.lambda[i]) / (2 * Math.PI) } : { factor: res.lambda[i] * loadFactor }),
+      });
+    });
+    let mass = 0;
+    if (kind === 'modal') { const one = new Float64Array(nDof), y = new Float64Array(nDof); for (let n = 0; n < nNode; n++) if (used[n]) one[3 * n] = 1; csrMul({ ...B }, one, y, new Uint8Array(nDof).fill(1)); for (let n = 0; n < nNode; n++) mass += y[3 * n]; }
+    eigen = { kind, n: steps.length, solves: nSolve, direct: !!sky, ...(kind === 'modal' ? { mass: mass * 1000 } : { static: staticInfo }) };
+  }
   progress({ stage: '完成', frac: 1 });
   return {
     steps,
@@ -719,6 +817,8 @@ export function solveStatic(mesh, setup, progress = () => {}) {
     partElems,
     warnings,
     contact,
+    ...(eigen ? { eigen } : {}),
+    ...(plastic ? { plasticWork } : {}),
     stats: {
       type: mesh.type, elements: nA, nodes: used.reduce((s, v) => s + v, 0), dofs: free.reduce((s, v) => s + v, 0),
       newton: totalNewton, cg: totalCG, residual: lastRes, seconds: (Date.now() - t0) / 1000, plastic,

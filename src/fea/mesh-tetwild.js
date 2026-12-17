@@ -2,7 +2,7 @@
 // 流程：CAD 表面三角形 → fTetWild（TET4）→ 依射線奇偶判斷所屬零件 → 升階 TET10
 //      → 邊界節點投影回 CAD 曲面 → 邊界三角形對應回 CAD 面（供邊界條件與顯示）
 import { TriGrid, tri6Load } from './geom.js';
-import { TET10_EDGES } from './elements.js';
+import { TET10_EDGES, ELEMENTS } from './elements.js';
 
 let modPromise = null;
 async function getModule() {
@@ -113,10 +113,10 @@ export async function tetwildMesh(parts, opts, progress = () => {}) {
   progress({ stage: '整理網格', frac: 0.75 });
 
   // 2. 每個四面體所屬零件
-  const P0 = res.vertices, T4 = res.tets;
-  const nT = T4.length / 4;
+  let P0 = res.vertices, T4 = res.tets;
+  let nT = T4.length / 4;
   const testers = parts.map((p) => new InsideTester(p.positions, p.bbox));
-  const tetPart = new Int32Array(nT).fill(-1);
+  let tetPart = new Int32Array(nT).fill(-1);
   for (let e = 0; e < nT; e++) {
     let cx = 0, cy = 0, cz = 0;
     for (let a = 0; a < 4; a++) { const n = T4[4 * e + a]; cx += P0[3 * n] / 4; cy += P0[3 * n + 1] / 4; cz += P0[3 * n + 2] / 4; }
@@ -147,6 +147,23 @@ export async function tetwildMesh(parts, opts, progress = () => {}) {
   }
   for (let e = 0; e < nT; e++) if (tetPart[e] < 0) tetPart[e] = 0;
   parts.forEach((p, i) => { if (!tetPart.includes(i)) warnings.push(`零件「${p.name}」沒有產生元素（可能太薄或與其他零件重疊）`); });
+
+  // 2b. 局部加密：所選面附近的四面體以「最長邊二分」細分（同一條邊的所有四面體一起切，保持共形）
+  let midLen = null;
+  if (opts.refine && opts.refine.length) {
+    const rf = refineTets(P0, T4, tetPart, opts.refine, bb, (p) => progress({ stage: `局部加密（${p}）`, frac: 0.72 }));
+    P0 = rf.P; T4 = rf.T; tetPart = rf.part; nT = T4.length / 4; midLen = rf.midLen;
+    faceTets.clear();
+    for (let e = 0; e < nT; e++)
+      for (let k = 0; k < 4; k++) {
+        const f = [0, 1, 2, 3].filter((i) => i !== k).map((i) => T4[4 * e + i]);
+        const key = fkey(f[0], f[1], f[2]);
+        const arr = faceTets.get(key);
+        if (arr) arr.push(e, T4[4 * e + k]); else faceTets.set(key, [e, T4[4 * e + k]]);
+      }
+    if (rf.added) warnings.push(`局部加密：增加 ${rf.added.toLocaleString()} 個四面體`);
+    if (rf.capped) warnings.push('局部加密已達元素數上限，部分區域未加密到指定尺寸');
+  }
 
   // 3. 升階 TET10（邊中點）
   const nodes = Array.from(P0);
@@ -222,7 +239,7 @@ export async function tetwildMesh(parts, opts, progress = () => {}) {
     const b = grid.nearest(nodes[3 * nd], nodes[3 * nd + 1], nodes[3 * nd + 2], (k) => triPart[k] === part, cap * 4);
     if (b && b.q[3] <= cap * cap) { nodes[3 * nd] = b.q[0]; nodes[3 * nd + 1] = b.q[1]; nodes[3 * nd + 2] = b.q[2]; }
   };
-  for (const f of bnd) for (let k = 0; k < 3; k++) snap(f.tn[k], f.part, eps * 4);
+  for (const f of bnd) for (let k = 0; k < 3; k++) snap(f.tn[k], f.part, midLen?.has(f.tn[k]) ? midLen.get(f.tn[k]) * 0.2 : eps * 4);
   for (const f of bnd) {
     for (const [k, a, b] of [[3, 0, 1], [4, 1, 2], [5, 2, 0]]) {
       const i = f.tn[a], j = f.tn[b];
@@ -233,6 +250,30 @@ export async function tetwildMesh(parts, opts, progress = () => {}) {
       snap(f.tn[k], f.part, L * 0.2);
     }
   }
+  // 品質修正：曲邊中點投影造成積分點 Jacobian ≤ 0 的元素，邊中點改回直線中點
+  let straightened = 0;
+  {
+    const el = ELEMENTS.tet10, pts = [...el.gauss, [0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    const dNs = pts.map((g) => el.dN(g, new Float64Array(30)));
+    for (let pass = 0; pass < 3; pass++) {
+      let fixed = 0;
+      for (let e = 0; e < nT; e++) {
+        let bad = false;
+        for (const dn of dNs) {
+          const J = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+          for (let a = 0; a < 10; a++) { const n = elems[10 * e + a]; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) J[3 * i + j] += nodes[3 * n + i] * dn[3 * a + j]; }
+          const det = J[0] * (J[4] * J[8] - J[5] * J[7]) - J[1] * (J[3] * J[8] - J[5] * J[6]) + J[2] * (J[3] * J[7] - J[4] * J[6]);
+          if (!(det > 0)) { bad = true; break; }
+        }
+        if (!bad) continue;
+        TET10_EDGES.forEach(([a, b], k) => { const i = elems[10 * e + a], j = elems[10 * e + b], m = elems[10 * e + 4 + k]; for (let d = 0; d < 3; d++) nodes[3 * m + d] = (nodes[3 * i + d] + nodes[3 * j + d]) / 2; });
+        fixed++;
+      }
+      straightened += fixed;
+      if (!fixed) break;
+    }
+  }
+  if (straightened) warnings.push(`${straightened} 個元素的曲邊已改為直邊（避免元素翻轉）`);
   const nodeArr = Float64Array.from(nodes);
 
   // 6. 顯示：每個零件依 CAD 面分組（面內共用頂點以平滑著色，稜線保持銳利）
@@ -274,4 +315,64 @@ export async function tetwildMesh(parts, opts, progress = () => {}) {
       return cnt;
     },
   };
+}
+
+/**
+ * 局部加密：區域 zones = [{ soup（所選 CAD 面三角形）, size（目標邊長）, radius? }]
+ * 標記：四面體形心距所選面 < radius（預設 3·size）且最長邊 > 1.3·size → 以最長邊二分（所有共用該邊的四面體一起切）
+ */
+function refineTets(P0, T40, part0, zones, bb, progress, maxTets = 600000) {
+  const P = Array.from(P0), T = Array.from(T40), part = Array.from(part0);
+  const midLen = new Map();
+  const grids = zones.map((z) => ({ ...z, grid: new TriGrid(z.soup, bb, 48), R: z.radius || 3 * z.size }));
+  const len2 = (i, j) => (P[3 * i] - P[3 * j]) ** 2 + (P[3 * i + 1] - P[3 * j + 1]) ** 2 + (P[3 * i + 2] - P[3 * j + 2]) ** 2;
+  const EDG = [[0, 1], [1, 2], [0, 2], [0, 3], [2, 3], [1, 3]];
+  const n0 = T.length / 4;
+  let capped = false;
+  for (let round = 0; round < 40; round++) {
+    const nT = T.length / 4;
+    if (nT > maxTets) { capped = true; break; }
+    // 標記
+    const want = [];
+    for (let e = 0; e < nT; e++) {
+      let li = 0, lj = 1, lm = -1;
+      for (const [a, b] of EDG) { const l = len2(T[4 * e + a], T[4 * e + b]); if (l > lm) { lm = l; li = T[4 * e + a]; lj = T[4 * e + b]; } }
+      const cx = (P[3 * T[4 * e]] + P[3 * T[4 * e + 1]] + P[3 * T[4 * e + 2]] + P[3 * T[4 * e + 3]]) / 4;
+      const cy = (P[3 * T[4 * e] + 1] + P[3 * T[4 * e + 1] + 1] + P[3 * T[4 * e + 2] + 1] + P[3 * T[4 * e + 3] + 1]) / 4;
+      const cz = (P[3 * T[4 * e] + 2] + P[3 * T[4 * e + 1] + 2] + P[3 * T[4 * e + 2] + 2] + P[3 * T[4 * e + 3] + 2]) / 4;
+      for (const z of grids) {
+        if (lm <= (1.3 * z.size) ** 2) continue;
+        const hit = z.grid.nearest(cx, cy, cz, null, z.R + Math.sqrt(lm));
+        if (hit && hit.q[3] <= (z.R + 0.5 * Math.sqrt(lm)) ** 2) { want.push([lm, e, li, lj]); break; }
+      }
+    }
+    if (!want.length) break;
+    progress(`第 ${round + 1} 輪：${want.length.toLocaleString()} 個`);
+    want.sort((x, y) => y[0] - x[0]);
+    // 邊 → 四面體
+    const ek = (i, j) => (i < j ? `${i},${j}` : `${j},${i}`);
+    const edgeT = new Map();
+    for (let e = 0; e < nT; e++) for (const [a, b] of EDG) { const k = ek(T[4 * e + a], T[4 * e + b]); const L = edgeT.get(k); if (L) L.push(e); else edgeT.set(k, [e]); }
+    const touched = new Uint8Array(nT);
+    let did = 0;
+    for (const [, e, i, j] of want) {
+      if (touched[e]) continue;
+      const inc = edgeT.get(ek(i, j));
+      if (inc.some((t) => touched[t])) continue;
+      const m = P.length / 3;
+      P.push((P[3 * i] + P[3 * j]) / 2, (P[3 * i + 1] + P[3 * j + 1]) / 2, (P[3 * i + 2] + P[3 * j + 2]) / 2);
+      midLen.set(m, Math.sqrt(len2(i, j)));
+      for (const t of inc) {
+        touched[t] = 1;
+        const c = T.slice(4 * t, 4 * t + 4);
+        // 原四面體：j → m；新四面體：i → m（頂點替換保持方向）
+        for (let a = 0; a < 4; a++) if (T[4 * t + a] === j) T[4 * t + a] = m;
+        T.push(...c.map((v) => (v === i ? m : v)));
+        part.push(part[t]);
+      }
+      did++;
+    }
+    if (!did) break;
+  }
+  return { P: Float64Array.from(P), T: Int32Array.from(T), part: Int32Array.from(part), midLen, added: T.length / 4 - n0, capped };
 }
