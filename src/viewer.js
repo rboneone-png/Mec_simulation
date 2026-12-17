@@ -288,6 +288,28 @@ export class Viewer {
     this.overlay.add(a);
   }
 
+  /** 扭矩符號：繞軸的 3/4 圓弧箭頭（sign > 0 依右手定則逆時針）＋軸線 */
+  addTorqueGlyph(center, axis, radius, sign, color) {
+    const g = new THREE.Group();
+    const mat = new THREE.MeshBasicMaterial({ color });
+    const arc = 1.5 * Math.PI, tube = radius * 0.06;
+    const torus = new THREE.Mesh(new THREE.TorusGeometry(radius, tube, 8, 48, arc), mat);
+    g.add(torus);
+    // 箭頭：位於圓弧終點（逆時針為正，sign < 0 時鏡射）
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(tube * 3, tube * 8, 12), mat);
+    cone.position.set(radius * Math.cos(arc), radius * Math.sin(arc), 0);
+    cone.rotation.z = arc; // 圓錐預設指向 +Y，轉到切線方向（逆時針）
+    g.add(cone);
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(tube * 0.6, tube * 0.6, radius * 2.4, 8), mat);
+    shaft.rotation.x = Math.PI / 2;
+    g.add(shaft);
+    if (sign < 0) g.scale.set(1, -1, 1);
+    // 局部 z 軸 → 扭矩軸
+    g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), axis.clone().normalize());
+    g.position.copy(center);
+    this.overlay.add(g);
+  }
+
   addFixMarker(point, size) {
     const m = new THREE.Mesh(new THREE.ConeGeometry(size * 0.5, size, 4), new THREE.MeshBasicMaterial({ color: 0x2f7bff }));
     m.position.copy(point);

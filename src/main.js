@@ -4,14 +4,15 @@ import { loadStep, tessellateFine } from './importers.js';
 import { MATERIALS, CATEGORIES, cloneMaterial } from './materials.js';
 import { CONTACT_TYPES, DEFAULT_MU, MU_PRESETS } from './fea/contact.js';
 import { elecPower } from './fea/thermal.js';
+import { torqueAxis } from './fea/bc.js';
 import { serializeProject, parseProject, packData, unpackData, safeFileName, saveBlob, PROJECT_EXT, hasSavePicker, saveWithPicker } from './project.js';
 import { colormap, colormapCss, drawStressStrain, drawCurve, fmt } from './plots.js';
 import { initInsertion, draw as drawInsertion, getInsertionState, setInsertionState, insertionReportData } from './insertion-ui.js';
 
 const $ = (id) => document.getElementById(id);
-const BC_LABEL = { fixed: '固定約束', force: '力', pressure: '壓力', disp: '強制位移', push: '推動面', temp: '固定溫度', heat: '熱流入', conv: '對流', rad: '熱輻射', volt: '電位', curr: '電流' };
+const BC_LABEL = { fixed: '固定約束', force: '力', pressure: '壓力', disp: '強制位移', torque: '扭矩', push: '推動面', temp: '固定溫度', heat: '熱流入', conv: '對流', rad: '熱輻射', volt: '電位', curr: '電流' };
 const THERMAL_BC = new Set(['temp', 'heat', 'conv', 'rad', 'volt', 'curr']);
-const BC_COLOR = { fixed: new THREE.Color('#2f7bff'), force: new THREE.Color('#ff5a4f'), pressure: new THREE.Color('#ff8a3d'), push: new THREE.Color('#2fbf71'), disp: new THREE.Color('#00c2a8'), temp: new THREE.Color('#e0457b'), heat: new THREE.Color('#ff9f1c'), conv: new THREE.Color('#22b8cf'), rad: new THREE.Color('#b07cff'), volt: new THREE.Color('#ffd43b'), curr: new THREE.Color('#ff6b6b') };
+const BC_COLOR = { fixed: new THREE.Color('#2f7bff'), force: new THREE.Color('#ff5a4f'), pressure: new THREE.Color('#ff8a3d'), push: new THREE.Color('#2fbf71'), disp: new THREE.Color('#00c2a8'), torque: new THREE.Color('#d05cff'), temp: new THREE.Color('#e0457b'), heat: new THREE.Color('#ff9f1c'), conv: new THREE.Color('#22b8cf'), rad: new THREE.Color('#b07cff'), volt: new THREE.Color('#ffd43b'), curr: new THREE.Color('#ff6b6b') };
 const MESH_NAME = { hex20: 'HEX20 貼體六面體（二次）', hex8: 'HEX8 貼體六面體', tet: 'TET10 四面體', voxel: 'HEX8 體素', tet10: 'TET10 四面體' };
 const RES_LABEL = { vm: 'von Mises 應力 [MPa]', umag: '總位移 [mm]', ux: '位移 Ux [mm]', uy: '位移 Uy [mm]', uz: '位移 Uz [mm]', pe: '等效塑性應變 PEEQ', cp: '接觸壓力 [MPa]', temp: '溫度 [°C]', hflux: '熱通量 [W/m²]', volt: '電位 [V]', jden: '電流密度 [A/mm²]' };
 
@@ -425,8 +426,38 @@ function updateLabels() {
   state.labelNodes = [nMax, nMax, nMin, nMin]; // sprite 與圓點各一
 }
 
+/** 扭矩的軸向與中心（與求解相同的判斷：平面取法向、圓柱面取圓柱軸） */
+function torqueFrame(bc) {
+  const tris = [], c = new THREE.Vector3();
+  let A = 0;
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), d = new THREE.Vector3();
+  for (const key of bc.faces) {
+    const [pid, fid] = key.split(':').map(Number);
+    const part = partById(pid);
+    if (!part) continue;
+    const soup = faceSoup(part, fid);
+    for (let i = 0; i + 8 < soup.length; i += 9) {
+      a.fromArray(soup, i); b.fromArray(soup, i + 3); d.fromArray(soup, i + 6);
+      const cr = b.clone().sub(a).cross(d.clone().sub(a)), ar = cr.length() / 2;
+      if (!(ar > 0)) continue;
+      cr.normalize();
+      tris.push({ n: [cr.x, cr.y, cr.z], area: ar });
+      c.add(a.clone().add(b).add(d).multiplyScalar(ar / 3));
+      A += ar;
+    }
+  }
+  if (!A) return null;
+  const { axis, kind } = torqueAxis(tris, bc.axisMode || 'auto');
+  return { axis: new THREE.Vector3(...axis), center: c.divideScalar(A), kind };
+}
+
 function drawBcGlyphs() {
   const L = modelSize() * 0.08;
+  for (const bc of state.bcs) {
+    if (bc.type !== 'torque' || !bc.faces.size || (isThermal() || isInsert())) continue;
+    const fr = torqueFrame(bc);
+    if (fr) viewer.addTorqueGlyph(fr.center, fr.axis, L * 0.7, Math.sign(bc.Tq ?? 1) || 1, 0xd05cff);
+  }
   for (const bc of state.bcs)
     for (const key of bc.faces) {
       const [pid, fid] = key.split(':').map(Number);
@@ -438,6 +469,7 @@ function drawBcGlyphs() {
       if (bc.type === 'fixed') viewer.addFixMarker(centroid.clone().add(normal.clone().multiplyScalar(L * 0.25)), L * 0.35);
       else if (bc.type === 'disp') { const v = new THREE.Vector3(...(bc.dvec || [0, 0, 0]).map((x, i) => ((bc.dirs || [])[i] ? x : 0))); if (v.lengthSq() > 0) viewer.addArrow(centroid, v, L, 0x00c2a8); else viewer.addFixMarker(centroid.clone().add(normal.clone().multiplyScalar(L * 0.25)), L * 0.35); }
       else if (bc.type === 'pressure') viewer.addArrow(centroid, normal.clone().negate().multiplyScalar(Math.sign(bc.p) || 1), L, 0xff8a3d);
+      else if (bc.type === 'torque') continue;
       else { const v = new THREE.Vector3(...bc.vector); if (v.lengthSq() > 0) viewer.addArrow(centroid, v, L, 0xff5a4f); }
     }
 }
@@ -541,6 +573,7 @@ function bcDesc(bc) {
   if (bc.type === 'conv') return `h ${fmt(bc.h)} W/m²K・T∞ ${fmt(bc.Tinf)} °C${bc.allExt ? '・全部外表面' : ''}`;
   if (bc.type === 'force') return `${fmt(Math.hypot(...bc.vector))} N`;
   if (bc.type === 'pressure') return `${fmt(bc.p)} MPa`;
+  if (bc.type === 'torque') return `${fmt(bc.Tq ?? 0)} N·m・${{ auto: '自動軸', x: 'X 軸', y: 'Y 軸', z: 'Z 軸' }[bc.axisMode || 'auto']}`;
   const d = bc.dirs || [true, true, true];
   return d.every(Boolean) ? '全固定' : ['X', 'Y', 'Z'].filter((_, i) => d[i]).join('') + ' 固定';
 }
@@ -551,7 +584,7 @@ function renderBcs() {
   for (const bc of state.bcs) {
     const el = document.createElement('div');
     el.className = 'item' + (bc.id === state.activeBcId ? ' sel' : '');
-    const unused = isThermal() ? !THERMAL_BC.has(bc.type) && !(bc.type === 'fixed' && $('thStress').checked) : THERMAL_BC.has(bc.type) || (isInsert() ? bc.type === 'force' || bc.type === 'pressure' || bc.type === 'disp' : bc.type === 'push');
+    const unused = isThermal() ? !THERMAL_BC.has(bc.type) && !(bc.type === 'fixed' && $('thStress').checked) : THERMAL_BC.has(bc.type) || (isInsert() ? bc.type === 'force' || bc.type === 'pressure' || bc.type === 'disp' || bc.type === 'torque' : bc.type === 'push');
     if (unused) el.style.opacity = 0.5;
     el.innerHTML = `<span class="tag ${bc.type}">${BC_LABEL[bc.type]}</span>
       <span class="name"></span><span class="meta">${bc.faces.size} 面・${bcDesc(bc)}${unused ? `（${isThermal() ? '熱流模擬' : isInsert() ? '插入模擬' : '結構模擬'}不使用）` : ''}</span>
@@ -584,6 +617,13 @@ function renderBcEditor() {
       <label class="check" style="font-size:11px">大小 <input type="number" step="any" id="fmag" value="${fmt(Math.hypot(...bc.vector)) || 1000}" style="width:80px"> N</label></div>`;
   } else if (bc.type === 'pressure') {
     html += `<div class="grid2" style="margin-top:8px"><label class="full">壓力 [MPa]（正值 = 壓入表面）<input type="number" step="any" id="pval" value="${bc.p}"></label></div>`;
+  } else if (bc.type === 'torque') {
+    const am = bc.axisMode || 'auto', fr = bc.faces.size ? torqueFrame(bc) : null;
+    const axTxt = fr ? `→ 旋轉軸 (${[fr.axis.x, fr.axis.y, fr.axis.z].map((v) => fmt(v, 3)).join(', ')})${am === 'auto' ? (fr.kind === 'cylinder' ? '，取自圓柱面軸線' : '，取自面法向') : ''}，通過所選面形心 (${[fr.center.x, fr.center.y, fr.center.z].map((v) => fmt(v, 4)).join(', ')}) mm` : '→ 選取面後顯示旋轉軸';
+    html += `<div class="grid2" style="margin-top:8px"><label>扭矩 T [N·m]<input type="number" step="any" id="tqval" value="${bc.Tq ?? 10}"></label>
+      <label>旋轉軸<select id="tqax"><option value="auto" ${am === 'auto' ? 'selected' : ''}>自動（端面法向／圓柱軸）</option><option value="x" ${am === 'x' ? 'selected' : ''}>X 軸</option><option value="y" ${am === 'y' ? 'selected' : ''}>Y 軸</option><option value="z" ${am === 'z' ? 'selected' : ''}>Z 軸</option></select></label>
+      <div class="full" style="font-size:11px;color:var(--text)">${axTxt}</div>
+      <div class="full" style="font-size:11px;color:var(--text-dim)">正值依右手定則（拇指指向軸的正方向，逆時針）。扭矩以線性分布的切向力施加於所選面（合力為零）；可選軸端面、鍵槽面或整圈圓柱面。結果列出扭轉角與各固定面的反作用扭矩。</div></div>`;
   } else if (bc.type === 'disp') {
     const d = bc.dirs || [true, true, true], v = bc.dvec || [0, 0, 0];
     html += `<div style="margin-top:8px;font-size:11px;color:var(--text-dim)">勾選要指定位移的方向並輸入位移量 [mm]（未勾選 = 該方向自由）；結果會列出此面所需的反作用力</div>
@@ -636,6 +676,11 @@ function renderBcEditor() {
     };
   }
   if (bc.type === 'pressure') $('pval').oninput = (e) => { bc.p = +e.target.value || 0; changedBc(); };
+  if (bc.type === 'torque') {
+    $('tqval').oninput = (e) => { bc.Tq = +e.target.value || 0; changedBc(); };
+    $('tqval').onchange = () => renderBcs();
+    $('tqax').onchange = (e) => { bc.axisMode = e.target.value; changedBc(); renderBcs(); };
+  }
   for (const cb of ed.querySelectorAll('[data-dd]')) cb.onchange = () => { bc.dirs = [0, 1, 2].map((i) => ed.querySelector(`[data-dd="${i}"]`).checked); changedBc(); renderBcEditor(); };
   for (const inp of ed.querySelectorAll('[data-dv]')) inp.onchange = () => { bc.dvec = [0, 1, 2].map((i) => +ed.querySelector(`[data-dv="${i}"]`).value || 0); changedBc(); };
   for (const inp of ed.querySelectorAll('[data-th]')) {
@@ -713,8 +758,17 @@ function renderResults() {
   if (s.reactions) {
     let rh = `<tr><th>反作用力</th><th class="num">Fx [N]</th><th class="num">Fy [N]</th><th class="num">Fz [N]</th></tr>`;
     const fmax = Math.max(1e-30, ...s.reactions.flatMap((g) => g.F.map(Math.abs)));
-    for (const g of s.reactions) rh += `<tr><td>${g.name}<br><span style="color:var(--text-dim);font-size:11px">${BC_LABEL[g.type]}・合力 ${fmt(Math.hypot(...g.F))} N</span></td>${g.F.map((v) => `<td class="num">${fmt(Math.abs(v) < 1e-6 * fmax ? 0 : v)}</td>`).join('')}</tr>`;
+    for (const g of s.reactions) rh += `<tr><td>${g.name}<br><span style="color:var(--text-dim);font-size:11px">${BC_LABEL[g.type]}・合力 ${fmt(Math.hypot(...g.F))} N${g.M !== undefined ? `・繞扭矩軸反作用扭矩 <b>${fmt(Math.abs(g.M) < 1e-9 * Math.abs(s.twist?.[0]?.T || 1) ? 0 : g.M / 1000)} N·m</b>` : ''}</span></td>${g.F.map((v) => `<td class="num">${fmt(Math.abs(v) < 1e-6 * fmax ? 0 : v)}</td>`).join('')}</tr>`;
     $('statsTable').innerHTML = rh + $('statsTable').innerHTML;
+  }
+  // 扭矩：扭轉角與扭轉剛性
+  if (s.twist) {
+    let th = `<tr><th>扭矩</th><th class="num">T [N·m]</th><th class="num">扭轉角 [°]</th><th class="num">剛性 [N·m/°]</th></tr>`;
+    for (const t of s.twist) {
+      const deg = (t.theta * 180) / Math.PI;
+      th += `<tr><td>${t.name}</td><td class="num">${fmt(t.T / 1000)}</td><td class="num">${fmt(deg, 4)}</td><td class="num">${Math.abs(deg) > 1e-12 ? fmt(t.T / 1000 / deg, 4) : '—'}</td></tr>`;
+    }
+    $('statsTable').innerHTML = th + $('statsTable').innerHTML;
   }
   // 負載-位移曲線（有強制位移時：反作用力-強制位移曲線）
   const di = s.reactions ? s.reactions.findIndex((g) => g.type === 'disp') : -1;
@@ -724,6 +778,9 @@ function renderResults() {
     const dm = Math.hypot(...(dBc.dvec || [0, 0, 0]).map((v, i) => (dBc.dirs[i] ? v : 0)));
     pts = [[0, 0], ...r.steps.map((x) => [x.lambda * dm, Math.hypot(...x.reactions[di].F)])];
     xl = '強制位移 [mm]'; yl = '反作用力 [N]'; tl = `反作用力-位移曲線（${dBc.name}）`;
+  } else if (s.twist) {
+    pts = [[0, 0], ...r.steps.map((x) => [(x.twist[0].theta * 180) / Math.PI, x.twist[0].T / 1000])];
+    xl = '扭轉角 [°]'; yl = '扭矩 [N·m]'; tl = `扭矩-扭轉角曲線（${s.twist[0].name}）`;
   } else {
     const F = Math.hypot(...r.totalLoad);
     pts = [[0, 0], ...r.steps.map((x) => [x.maxU, x.lambda * F])];
@@ -945,12 +1002,12 @@ async function runSimulation() {
   if (isThermal()) return runThermal();
   if (!state.parts.length) return alert('請先載入模型');
   if (!state.bcs.some((b) => (b.type === 'fixed' || b.type === 'disp') && b.faces.size)) return alert('請至少設定一個「固定約束」或「強制位移」並選取面');
-  if (!state.bcs.some((b) => (b.type === 'force' || b.type === 'pressure' || b.type === 'disp') && b.faces.size)) return alert('請至少設定一個「力」、「壓力」或「強制位移」並選取面');
+  if (!state.bcs.some((b) => (b.type === 'force' || b.type === 'pressure' || b.type === 'disp' || b.type === 'torque') && b.faces.size)) return alert('請至少設定一個「力」、「壓力」、「扭矩」或「強制位移」並選取面');
   showProgress(true);
   try {
     if (!state.mesh || state.mesh.separate || state.mesh.restored) await generateMesh();
-    const bcs = state.bcs.filter((b) => b.faces.size && ['fixed', 'force', 'pressure', 'disp'].includes(b.type)).map((b) => ({
-      name: b.name, type: b.type, dirs: b.dirs, vector: b.vector, p: b.p, dvec: b.dvec,
+    const bcs = state.bcs.filter((b) => b.faces.size && ['fixed', 'force', 'pressure', 'disp', 'torque'].includes(b.type)).map((b) => ({
+      name: b.name, type: b.type, dirs: b.dirs, vector: b.vector, p: b.p, dvec: b.dvec, T: (b.Tq ?? 0) * 1000, axisMode: b.axisMode || 'auto',
       faces: [...b.faces].map((k) => { const [pid, fid] = k.split(':').map(Number); return { part: partIndex(pid), faceId: fid, soup: faceSoup(partById(pid), fid) }; }),
     }));
     const plastic = $('anaType').value === 'plastic';
@@ -1357,7 +1414,7 @@ for (const btn of document.querySelectorAll('[data-add]'))
   btn.onclick = () => {
     const type = btn.dataset.add;
     const n = state.bcs.filter((b) => b.type === type).length + 1;
-    const bc = { id: ++bcSeq, type, name: `${BC_LABEL[type]} ${n}`, faces: new Set(), vector: [0, 0, -1000], p: 1, dirs: [true, true, true], T: 25, mode: 'power', P: 10, qf: 10000, h: 10, Tinf: 25, eps: 0.9, allExt: false, V: 12, I: 1, R: 1, eform: 'VI', eta: 100, dvec: [0, 0, -0.1], Vv: 0, Ic: 10 };
+    const bc = { id: ++bcSeq, type, name: `${BC_LABEL[type]} ${n}`, faces: new Set(), vector: [0, 0, -1000], p: 1, dirs: [true, true, true], T: 25, mode: 'power', P: 10, qf: 10000, h: 10, Tinf: 25, eps: 0.9, allExt: false, V: 12, I: 1, R: 1, eform: 'VI', eta: 100, dvec: [0, 0, -0.1], Vv: 0, Ic: 10, Tq: 10, axisMode: 'auto' };
     if (type === 'disp') bc.dirs = [false, false, true];
     state.bcs.push(bc);
     state.activeBcId = bc.id;
@@ -1574,7 +1631,7 @@ async function openProject(file) {
   const id = (i) => ordered[i]?.id;
   state.bcs = P.bcs.map((b) => ({
     id: ++bcSeq, type: b.type, name: b.name, dirs: b.dirs || [true, true, true], vector: b.vector || [0, 0, 0], p: b.p ?? 0,
-    T: b.T ?? 25, mode: b.mode || 'power', P: b.P ?? 10, qf: b.qf ?? 10000, h: b.h ?? 10, Tinf: b.Tinf ?? 25, eps: b.eps ?? 0.9, allExt: !!b.allExt, dvec: b.dvec || [0, 0, 0], Vv: b.Vv ?? 0, Ic: b.Ic ?? 10, V: b.V ?? 12, I: b.I ?? 1, R: b.R ?? 1, eform: b.eform || 'VI', eta: b.eta ?? 100,
+    T: b.T ?? 25, mode: b.mode || 'power', P: b.P ?? 10, qf: b.qf ?? 10000, h: b.h ?? 10, Tinf: b.Tinf ?? 25, eps: b.eps ?? 0.9, allExt: !!b.allExt, dvec: b.dvec || [0, 0, 0], Tq: b.Tq ?? 10, axisMode: b.axisMode || 'auto', Vv: b.Vv ?? 0, Ic: b.Ic ?? 10, V: b.V ?? 12, I: b.I ?? 1, R: b.R ?? 1, eform: b.eform || 'VI', eta: b.eta ?? 100,
     faces: new Set(b.faces.filter(([pi]) => id(pi) !== undefined).map(([pi, fid]) => `${id(pi)}:${fid}`)),
   }));
   state.contacts = {};
@@ -1717,7 +1774,8 @@ function reportData(name) {
     const notes = [
       `總負載 (${R.totalLoad.map((v) => fmt(v)).join(', ')}) N${R.steps.length > 1 ? `，顯示負載步 ${state.step + 1}/${R.steps.length}（λ = ${fmt(s.lambda)}）` : ''}`,
       `${R.stats.type.toUpperCase()}・元素 ${R.stats.elements.toLocaleString()}・自由度 ${R.stats.dofs.toLocaleString()}・求解 ${R.stats.seconds.toFixed(1)} s`,
-      ...(s.reactions ? s.reactions.map((g) => `反作用力「${g.name}」（${BC_LABEL[g.type]}）：Fx ${fmt(g.F[0])}、Fy ${fmt(g.F[1])}、Fz ${fmt(g.F[2])} N，合力 ${fmt(Math.hypot(...g.F))} N`) : []),
+      ...(s.reactions ? s.reactions.map((g) => `反作用力「${g.name}」（${BC_LABEL[g.type]}）：Fx ${fmt(g.F[0])}、Fy ${fmt(g.F[1])}、Fz ${fmt(g.F[2])} N，合力 ${fmt(Math.hypot(...g.F))} N${g.M !== undefined ? `，繞扭矩軸反作用扭矩 ${fmt(g.M / 1000)} N·m` : ''}`) : []),
+      ...(s.twist ? s.twist.map((t, i) => { const tf = R.torques?.[i]; return `扭矩「${t.name}」：T = ${fmt(t.T / 1000)} N·m，扭轉角 ${fmt((t.theta * 180) / Math.PI, 4)}°（${fmt(t.theta, 4)} rad）${tf ? `，旋轉軸 (${tf.axis.map((v) => fmt(v, 3)).join(', ')})` : ''}`; }) : []),
       ...(R.contact ? [`介面節點閉合 ${R.contact.closed}/${R.contact.springs}${R.contact.sliding ? `（其中摩擦滑動 ${R.contact.sliding}）` : ''}，最大穿透 ${fmt(R.contact.maxPen)} mm`] : []),
       ...(plastic ? [] : ['安全係數 = 降伏強度 / 最大 von Mises 應力（<1 紅、<1.5 橘）']),
       ...(R.insertion ? (() => {

@@ -276,6 +276,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   // 強制位移：受拘束自由度的位移 = λ·指定值
   const uPre = setup.uPre && setup.uPre.some((v) => v) ? setup.uPre : null;
   const groups = setup.reactionGroups || null;
+  const torques = setup.torques && setup.torques.length ? setup.torques : null;
   const nts = setup.nts || null;
   const nonlinear = plastic || contactNL || !!drive || !!nts;
   const nSteps = plastic || drive ? Math.max(1, setup.steps | 0) : 1;
@@ -626,14 +627,39 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       const o = nodeOut(uD);
       // 反作用力：拘束節點的內力合力（扣除該處外力）
       let reactions = null;
+      const tq0 = torques && torques[0];
+      const Xn = mesh.nodes;
+      // 對扭矩軸（第一個扭矩的軸線）取矩：â·((x − c) × f)
+      const momentAbout = (n, f) => {
+        const r = [0, 1, 2].map((d) => Xn[3 * n + d] - tq0.center[d]), a = tq0.axis;
+        return a[0] * (r[1] * f[2] - r[2] * f[1]) + a[1] * (r[2] * f[0] - r[0] * f[2]) + a[2] * (r[0] * f[1] - r[1] * f[0]);
+      };
       if (groups) {
         const fi = assemble(u, false);
         reactions = groups.map((g) => {
           const R = [0, 0, 0];
-          for (const n of g.nodes) for (let d = 0; d < 3; d++) R[d] += fi[3 * n + d] - lam * F[3 * n + d];
-          return { name: g.name, type: g.type, F: R };
+          let M = 0;
+          for (const n of g.nodes) {
+            const f = [0, 1, 2].map((d) => fi[3 * n + d] - lam * F[3 * n + d]);
+            for (let d = 0; d < 3; d++) R[d] += f[d];
+            if (tq0) M += momentAbout(n, f);
+          }
+          return { name: g.name, type: g.type, F: R, ...(tq0 ? { M } : {}) };
         });
       }
+      // 扭轉角：以最小平方法求所選面繞軸的平均剛體轉角 θ = Σ a·â·(r⊥ × u) / Σ a·|r⊥|²
+      const twist = torques ? torques.map((t) => {
+        let num = 0;
+        const a = t.axis;
+        t.nodes.forEach((n, i) => {
+          const r = [0, 1, 2].map((d) => Xn[3 * n + d] - t.center[d]);
+          const ra = r[0] * a[0] + r[1] * a[1] + r[2] * a[2];
+          for (let d = 0; d < 3; d++) r[d] -= ra * a[d];
+          const v = [u[3 * n], u[3 * n + 1], u[3 * n + 2]];
+          num += t.w[i] * (a[0] * (r[1] * v[2] - r[2] * v[1]) + a[1] * (r[2] * v[0] - r[0] * v[2]) + a[2] * (r[0] * v[1] - r[1] * v[0]));
+        });
+        return { name: t.name, T: lam * t.T, theta: num / t.J };
+      }) : null;
       let maxU = 0;
       for (let n = 0; n < nNode; n++) if (used[n]) maxU = Math.max(maxU, Math.hypot(uD[3 * n], uD[3 * n + 1], uD[3 * n + 2]));
       steps.push({
@@ -642,6 +668,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
         maxU, maxVM: Math.max(...o.partMaxVM), maxPE: Math.max(...o.partMaxPE), newton: it,
         ...(rigid ? { rigid } : {}),
         ...(reactions ? { reactions } : {}),
+        ...(twist ? { twist } : {}),
         ...(ins ? { insert: { force: ins.force, stroke: ins.stroke, nAct: ins.nAct, nSlip: ins.nSlip, Fn: ins.Fn }, cp: ins.cp } : {}),
       });
       k++;

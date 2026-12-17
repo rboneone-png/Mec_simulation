@@ -127,6 +127,37 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   check('  懸臂端撓度 δ', r.steps[0].maxU, dRod, 0.04);
 }
 
+// ---------- 1c. 圓棒扭轉（扭矩邊界） ----------
+{
+  const Tq = 100000; // 100 N·m = 1e5 N·mm
+  const G = steel.E / (2 * (1 + steel.nu)), Jp = (Math.PI * 10 ** 4) / 2;
+  console.log('\n[扭矩] 圓棒 Ø20×200 一端固定、另一端施加扭矩 100 N·m');
+  const mesh = hexMesh(rod, { size: 3, order: 2 });
+  const fx0 = faceAt(rod[0], 0, -1), fx1 = faceAt(rod[0], 0, 1);
+  const { fixed, F: Fv, uPre, groups, torques, total } = buildLoads(mesh, [
+    { name: '根部固定', type: 'fixed', faces: [fx0] },
+    { name: '扭矩', type: 'torque', T: Tq, axisMode: 'auto', faces: [fx1] },
+  ]);
+  const okAx = Math.abs(torques[0].axis[0] - 1) < 1e-6 && torques[0].kind === 'normal' && Math.hypot(...total) < 1e-6 * Tq;
+  if (!okAx) failed++;
+  console.log(`${okAx ? '✔' : '✘'}   自動軸向 = 端面法向 (${torques[0].axis.map((v) => v.toFixed(3)).join(', ')})，合力 ≈ 0`);
+  const r = solveStatic(mesh, { materials: [steel], fixed, F: Fv, uPre, reactionGroups: groups, torques, tol: 1e-9 });
+  const s0 = r.steps[0];
+  check('  扭轉角 θ = TL/(GJ) [rad]', s0.twist[0].theta, (Tq * 200) / (G * Jp), 0.02);
+  check('  固定端反作用扭矩 = −T', -s0.reactions[0].M, Tq, 0.01);
+  // 中段表面剪應力 τ = T·r/J → σvm = √3·τ（取 x≈100 的表面節點平均）
+  const X = mesh.nodes;
+  let sv = 0, cnt = 0;
+  for (let n = 0; n < X.length / 3; n++) if (Math.abs(X[3 * n] - 100) < 4 && Math.hypot(X[3 * n + 1] - rod[0].com[1], X[3 * n + 2] - rod[0].com[2]) > 9.9) { sv += s0.vm[n]; cnt++; }
+  check('  中段表面 σvm = √3·T·r/J', sv / cnt, (Math.sqrt(3) * Tq * 10) / Jp, 0.03);
+  // 圓柱側面自動軸向（圓柱軸）
+  const side = rod[0].faces.map((f, i) => i).filter((i) => i !== fx0.faceId && i !== fx1.faceId).map((i) => ({ part: 0, faceId: i, soup: rod[0].faces[i] }));
+  const t2 = buildLoads(mesh, [{ name: '側面扭矩', type: 'torque', T: Tq, faces: side }]).torques[0];
+  const okCyl = t2.kind === 'cylinder' && Math.abs(t2.axis[0] - 1) < 1e-3;
+  if (!okCyl) failed++;
+  console.log(`${okCyl ? '✔' : '✘'}   圓柱側面自動軸向 = 圓柱軸 (${t2.axis.map((v) => v.toFixed(4)).join(', ')})`);
+}
+
 // ---------- 2. 單軸拉伸（彈塑性，TET10） ----------
 const bar = loadStep('test/data/bar.step');
 const mesh = hexMesh(bar, { size: 2.5, order: 2 });
