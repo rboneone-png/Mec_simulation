@@ -122,6 +122,7 @@
           </select></label>
           <label>元素尺寸 [mm]<input id="meshSize" type="number" step="any" min="0" placeholder="自動" /></label>
         </div>
+        <div class="btn-row" style="margin-top:6px"><button class="btn sm" data-add="refine" title="選取需要較細網格的面（應力集中處：圓角、孔邊），其附近元素加密到指定尺寸（使用 TET10 網格）">＋ 局部加密</button></div>
         <button id="btnMesh" class="btn sm block2">產生網格</button>
         <div class="mesh-info" id="meshInfo">尚未產生網格</div>
       </section>
@@ -158,6 +159,22 @@
         </div>
         <div class="progress" id="progress" hidden><div class="bar"></div><span class="txt"></span></div>
         <div id="log" class="log"></div>
+      </section>
+
+      <section class="noins sweep-sec">
+        <h3>參數掃描</h3>
+        <div class="grid2">
+          <label class="full">掃描參數<select id="swParam"></select></label>
+          <label>起始值<input id="swFrom" type="number" step="any" /></label>
+          <label>結束值<input id="swTo" type="number" step="any" /></label>
+          <label>點數<input id="swN" type="number" step="1" min="2" max="20" value="5" /></label>
+          <label class="check" style="align-self:end"><input id="swCase" type="checkbox" /> 每點存為工況</label>
+        </div>
+        <div class="btn-row" style="margin-top:6px"><button id="btnSweep" class="btn sm">▶ 執行掃描</button><button id="btnSweepStop" class="btn sm ghost" hidden>停止</button></div>
+        <div id="swOut"></div>
+        <label class="full" id="swMetricRow" hidden>圖表指標<select id="swMetric"></select></label>
+        <canvas id="swChart" class="chart" hidden></canvas>
+        <div class="note" style="color:var(--text-dim);font-size:11px">依序改變一個參數並重新計算（負載、溫度、轉速…，或「元素尺寸」做網格收斂檢查），列出各點的最大應力、位移、溫度、頻率等。</div>
       </section>
 
       <section id="resSection" hidden>
@@ -238,6 +255,9 @@
         </div>
         <table class="stats" id="statsTable"></table>
         <canvas id="ldChart" class="chart"></canvas>
+        <div class="subhead">工況比較</div>
+        <div class="btn-row"><button id="btnCase" class="btn sm">＋ 目前結果存為工況</button></div>
+        <div id="caseList"></div>
         <div class="btn-row">
           <button id="btnShot" class="btn sm ghost">截圖 PNG</button>
           <button id="btnCsv" class="btn sm ghost">匯出 CSV</button>

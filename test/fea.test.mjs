@@ -266,6 +266,26 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   check('  自然對流：散熱量 = 發熱量 [W]', -ra.steps[0].qconv, 10, 2e-3);
 }
 
+// ---------- 1g. 局部網格加密 ----------
+{
+  console.log('\n[局部加密] 懸臂樑 TET10 h = 6，根部面附近加密到 1.5 mm');
+  const fx = faceAt(beam[0], 0, -1);
+  const m0 = await tetwildMesh(beam, { size: 6 });
+  const m1 = await tetwildMesh(beam, { size: 6, refine: [{ soup: fx.soup, size: 1.5 }] });
+  const ne0 = m0.elemPart.length, ne1 = m1.elemPart.length;
+  const { precomputeGeometry } = await import('../src/fea/elements.js');
+  const vol = (m) => precomputeGeometry(m.type, m.nodes, m.elems).wdet.reduce((a, v) => a + v, 0);
+  const near = (m) => { let mx = 0; for (let e = 0; e < m.elemPart.length; e++) { const c = [0, 1, 2, 3].map((a) => m.elems[10 * e + a]); if (Math.min(...c.map((n) => m.nodes[3 * n])) > 1e-6) continue; for (let a = 0; a < 4; a++) for (let b = a + 1; b < 4; b++) mx = Math.max(mx, Math.hypot(...[0, 1, 2].map((d) => m.nodes[3 * c[a] + d] - m.nodes[3 * c[b] + d]))); } return mx; };
+  console.log(`    元素 ${ne0} → ${ne1}；根部面上元素最長邊 ${near(m0).toFixed(2)} → ${near(m1).toFixed(2)} mm`);
+  const okR = ne1 > ne0 * 1.3 && near(m1) <= 1.3 * 1.5 + 1e-6;
+  if (!okR) failed++;
+  console.log(`${okR ? '✔' : '✘'}   加密區元素邊長 ≤ 1.3 × 目標尺寸`);
+  check('  加密後網格體積不變', vol(m1), 80000, 1e-3);
+  const { fixed, F: Fv } = buildLoads(m1, beamBCs(beam[0]));
+  const r = solveStatic(m1, { materials: [steel], fixed, F: Fv, tol: 1e-9 });
+  check('  加密網格（共形）懸臂撓度', r.steps[0].maxU, dRef, 0.02);
+}
+
 // ---------- 2. 單軸拉伸（彈塑性，TET10） ----------
 const bar = loadStep('test/data/bar.step');
 const mesh = hexMesh(bar, { size: 2.5, order: 2 });

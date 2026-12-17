@@ -22,7 +22,7 @@ self.onmessage = async (e) => {
       const t0 = Date.now();
       mesh = null;
       const one = (parts, prog) => {
-        if (data.method === 'tet') return tetwildMesh(parts, { size: data.size }, prog);
+        if (data.method === 'tet') return tetwildMesh(parts, { size: data.size, refine: data.refine }, prog);
         if (data.method === 'hex20' || data.method === 'hex8') return hexMesh(parts, { size: data.size, order: data.method === 'hex20' ? 2 : 1 }, prog);
         prog({ stage: '體素化', frac: 0.2 });
         return voxelMesh(parts, data.size);

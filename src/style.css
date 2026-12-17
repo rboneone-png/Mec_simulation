@@ -225,6 +225,7 @@ body:not(.th-stress) .th-stress-only { display: none !important; }
 .tag.bearing { background: color-mix(in srgb, #ffb020 28%, transparent); color: #ffd27a; }
 .tag.bolt { background: color-mix(in srgb, #8fd14f 28%, transparent); color: #c2ec9c; }
 .tag.vheat { background: color-mix(in srgb, #ff6f3c 28%, transparent); color: #ffb38f; }
+.tag.refine { background: color-mix(in srgb, #a9e34b 28%, transparent); color: #d3f59a; }
 .tag.torque { background: color-mix(in srgb, #d05cff 28%, transparent); color: #e3a8ff; }
 .tag.disp { background: color-mix(in srgb, #00c2a8 28%, transparent); color: #7fe8d8; }
 .disp-row { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; margin-top: 6px; font-size: 12px; }
@@ -236,3 +237,8 @@ body:not(.sim-thermal) .thermal-top { display: none !important; }
 .probe-list .empty { font-size: 11px; color: var(--text-dim); padding: 4px 0; }
 #pathChart { margin-top: 6px; }
 body:not(.res-fatigue) .fatigue-box { display: none; }
+.case-wrap { overflow-x: auto; margin-top: 6px; }
+.case-wrap table { min-width: 100%; }
+.case-name { width: 90px; background: transparent; border: 1px solid transparent; color: inherit; font: inherit; padding: 1px 3px; }
+.case-name:focus { border-color: var(--line); }
+#caseList .x { background: none; border: 0; color: var(--text-dim); cursor: pointer; }
