@@ -5,6 +5,7 @@ import { MATERIALS, CATEGORIES, cloneMaterial } from './materials.js';
 import { CONTACT_TYPES, DEFAULT_MU, MU_PRESETS } from './fea/contact.js';
 import { elecPower } from './fea/thermal.js';
 import { torqueAxis } from './fea/bc.js';
+import { autoSizing } from './fea/autosize.js';
 import { serializeProject, parseProject, packData, unpackData, safeFileName, saveBlob, PROJECT_EXT, hasSavePicker, saveWithPicker } from './project.js';
 import { colormap, colormapCss, drawStressStrain, drawCurve, drawXY, fmt } from './plots.js';
 import { initInsertion, draw as drawInsertion, getInsertionState, setInsertionState, insertionReportData } from './insertion-ui.js';
@@ -989,6 +990,8 @@ function changedBc() { invalidateResults(); refreshBcMeta(); repaint(); }
 
 function renderMeshInfo() {
   const m = state.mesh;
+  // 修正型 TET10 選項：只在會用到四面體網格時顯示
+  document.querySelector('.tetmod-row').style.display = (isInsert() || $('meshMethod').value === 'tet' || state.bcs.some((b) => b.type === 'refine' && b.faces.size) || m?.type === 'tet10') ? '' : 'none';
   $('meshSize').placeholder = `自動 ≈ ${fmt(autoMeshSize(), 2)}`;
   if (!m) { $('meshInfo').textContent = state.parts.length ? '尚未產生網格（執行模擬時會自動產生）' : '尚未產生網格'; return; }
   $('meshInfo').innerHTML = `<b>${MESH_NAME[m.type]}</b>・元素 <b>${m.elemCount.toLocaleString()}</b>・節點 <b>${m.nodeCount.toLocaleString()}</b>・尺寸 ${fmt(m.size)} mm・${m.seconds.toFixed(1)} s`;
@@ -1365,8 +1368,15 @@ async function generateMesh() {
     return { soup, size: +b.hr, ...(b.hrr > 0 ? { radius: +b.hrr } : {}) };
   });
   // 插入／拔出模擬固定用 TET10：表面貼合 CAD（< 0.001 mm），貼體六面體的品質鬆弛會造成大於干涉量的表面誤差
-  const method = separate || refine.length ? 'tet' : $('meshMethod').value;
+  // 依特徵自動調整網格密度：先在主執行緒偵測需要加密的特徵
+  const size0 = +$('meshSize').value || autoMeshSize();
+  const autoOn = $('autoMesh').checked;
+  // 熱流只依曲率加密（薄壁、小面對溫度場影響小）；結構另加薄壁（彎曲需厚度方向 2 層）與小特徵
+  const autoOpts = isThermal() ? { thickness: false, small: false } : {};
+  const autoZones = autoOn ? autoSizing(state.parts.map((p) => ({ positions: p.basePositions, faceOfTri: p.faceOfTri, bbox: p.bbox })), size0, autoOpts) : [];
+  const method = separate || refine.length || autoZones.length ? 'tet' : $('meshMethod').value;
   if (refine.length && !separate && $('meshMethod').value !== 'tet') log('有局部加密：改用 TET10 四面體網格', 'w');
+  else if (autoZones.length && !separate && $('meshMethod').value !== 'tet') log(`偵測到需要加密的特徵（${[...new Set(autoZones.flatMap((z) => z.label.split('、')))].join('、')}）：改用 TET10 四面體網格並自動加密（可取消勾選「依產品特徵自動調整網格密度」）`, 'w');
   const size = +$('meshSize').value || autoMeshSize();
   let parts = state.parts.map((p) => ({ name: p.name, bbox: p.bbox, positions: p.basePositions, faceOfTri: p.faceOfTri }));
   if (separate) {
@@ -1376,7 +1386,7 @@ async function generateMesh() {
     for (const fi of new Set(state.parts.map((p) => p.fileIdx))) fine.set(fi, await tessellateFine(state.files[fi].bytes));
     parts = state.parts.map((p, i) => { const t = fine.get(p.fileIdx)?.[p.meshIdx]; return t ? { name: p.name, ...t } : parts[i]; });
   }
-  const data = { method, size, separate, parts, refine };
+  const data = { method, size, separate, parts, refine, auto: autoOn && method === 'tet' ? autoOpts : false };
   log(`產生網格（${MESH_NAME[method]}，尺寸 ${fmt(size)} mm${separate ? '，各零件獨立網格' : ''}）…`);
   const res = await fea.call('mesh', data, onProgress);
   installMesh({ ...res, size, refineKey: refineKey() });
@@ -1423,7 +1433,7 @@ async function runSimulation() {
     const eigenKind = ana === 'modal' || ana === 'buckling' ? ana : null;
     const setup = {
       materials: state.parts.map((p) => ({ ...p.material, name: p.name, rho: p.material.rho ?? MATERIALS[p.material.key]?.rho })),
-      plastic, steps: +$('nSteps').value || 10, loadFactor: +$('loadFactor').value || 1, tol: +$('tol').value,
+      plastic, steps: +$('nSteps').value || 10, loadFactor: +$('loadFactor').value || 1, tol: +$('tol').value, tetMod: $('tetMod').checked, bbar: $('tetMod').checked,
       ...(eigenKind ? { eigen: { kind: eigenKind, n: +$('nModes').value || 6 } } : {}),
     };
     const contacts = {};
@@ -1479,7 +1489,7 @@ async function runThermal() {
     const transient = $('thType').value === 'transient';
     const setup = {
       materials: state.parts.map((p) => { const lib = MATERIALS[p.material.key] || {}; return { ...p.material, name: p.name, k: p.material.k ?? lib.k, cp: p.material.cp ?? lib.cp, rho: p.material.rho ?? lib.rho, alpha: p.material.alpha ?? lib.alpha, re: 're' in p.material ? p.material.re : lib.re, are: p.material.are ?? defaultAre(p.material), bk: p.material.bk || 0, bc: p.material.bc || 0 }; }),
-      transient, T0: +$('thT0').value || 0, time: +$('thTime').value || 0, steps: +$('thSteps').value || 1, tol: 1e-8,
+      transient, T0: +$('thT0').value || 0, time: +$('thTime').value || 0, steps: +$('thSteps').value || 1, tol: 1e-8, bbar: $('tetMod').checked,
     };
     log(`開始熱流模擬（${transient ? `暫態，${setup.time} s／${setup.steps} 步` : '穩態'}）…`);
     // 接觸熱阻（依網格偵測到的介面）與熱應力用的結構零件結合設定
@@ -1539,7 +1549,7 @@ async function runInsertion() {
     if (!state.mesh || !state.mesh.separate || state.mesh.restored || refineKey() !== state.mesh.refineKey) await generateMesh();
     const bcs = state.bcs.filter((b) => b.faces.size && (b.type === 'fixed' || b.type === 'push')).map(bcPayload);
     const plastic = $('anaType').value === 'plastic';
-    const setup = { materials: state.parts.map((p) => ({ ...p.material, name: p.name })), plastic, tol: +$('tol').value };
+    const setup = { materials: state.parts.map((p) => ({ ...p.material, name: p.name })), plastic, tol: +$('tol').value, tetMod: $('tetMod').checked, bbar: $('tetMod').checked };
     const insertion = { mode: I.mode, moving: partIndex(I.partId), dir: I.dir, stroke: +I.stroke, steps: Math.max(4, +I.steps | 0), start: I.start, mu: +I.mu };
     log(`開始${I.mode === 'pull' ? '拔出' : '插入'}模擬（${plastic ? '彈塑性' : '線彈性'}，行程 ${fmt(insertion.stroke)} mm／${insertion.steps} 段，μ = ${insertion.mu}）…`);
     const r = await fea.call('insert', { bcs, setup, insertion }, onProgress);
@@ -1923,7 +1933,8 @@ $('matRe').onchange = (e) => {
 
 $('btnMesh').onclick = meshOnly;
 $('btnRun').onclick = runSimulation;
-for (const id of ['cpOn', 'phOn', 'cpRa', 'phTime', 'phBeta']) $(id).addEventListener('change', () => { invalidateResults(); renderAll(); });
+$('autoMesh').addEventListener('change', () => { clearMesh(); renderAll(); });
+for (const id of ['cpOn', 'phOn', 'cpRa', 'phTime', 'phBeta', 'tetMod']) $(id).addEventListener('change', () => { invalidateResults(); renderAll(); });
 
 // ---------- 工況比較 ----------
 /** 結果摘要：[[標籤, 數值, 單位]] */
@@ -2129,7 +2140,7 @@ async function saveNamed({ title, def, ext, mime, desc, hint, makeBlob }) {
 const projName = () => $('projName').value.trim() || '未命名專案';
 function currentSettings() {
   return {
-    meshMethod: $('meshMethod').value, meshSize: $('meshSize').value, anaType: $('anaType').value,
+    meshMethod: $('meshMethod').value, meshSize: $('meshSize').value, anaType: $('anaType').value, tetMod: $('tetMod').checked, autoMesh: $('autoMesh').checked,
     loadFactor: $('loadFactor').value, nSteps: $('nSteps').value, tol: $('tol').value, bands: $('bands').value,
     page: state.page, insertion: getInsertionState(),
     ins3: { ...state.ins3, part: partIndex(state.ins3.partId) },
@@ -2250,6 +2261,8 @@ async function openProject(file) {
   for (const [k, el] of [['meshMethod', 'meshMethod'], ['meshSize', 'meshSize'], ['anaType', 'anaType'], ['loadFactor', 'loadFactor'], ['nSteps', 'nSteps'], ['tol', 'tol'], ['bands', 'bands']])
     if (S[k] !== undefined) $(el).value = S[k];
   viewer.setColormap(colormap, +$('bands').value);
+  if (S.tetMod !== undefined) $('tetMod').checked = !!S.tetMod;
+  if (S.autoMesh !== undefined) $('autoMesh').checked = !!S.autoMesh;
   if (S.insertion) setInsertionState(S.insertion);
   if (S.thermal) { $('thType').value = S.thermal.type || 'steady'; $('thT0').value = S.thermal.T0 ?? 25; $('thTime').value = S.thermal.time ?? 600; $('thSteps').value = S.thermal.steps ?? 30; $('thStress').checked = !!S.thermal.stress; $('thTref').value = S.thermal.Tref ?? 25; $('thStressAll').checked = !!S.thermal.stressAll; $('cpOn').checked = !!S.thermal.cpOn; $('cpRa').value = S.thermal.cpRa ?? 1.6; $('phOn').checked = !!S.thermal.phOn; $('phTime').value = S.thermal.phTime ?? 1; $('phBeta').value = S.thermal.phBeta ?? 0.9; }
   if (S.ins3) { const { part, ...rest } = S.ins3; Object.assign(state.ins3, rest, { partId: ordered[part]?.id ?? null }); }

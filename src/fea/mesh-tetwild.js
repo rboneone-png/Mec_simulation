@@ -3,6 +3,7 @@
 //      → 邊界節點投影回 CAD 曲面 → 邊界三角形對應回 CAD 面（供邊界條件與顯示）
 import { TriGrid, tri6Load } from './geom.js';
 import { TET10_EDGES, ELEMENTS } from './elements.js';
+import { autoSizing } from './autosize.js';
 
 let modPromise = null;
 async function getModule() {
@@ -150,8 +151,20 @@ export async function tetwildMesh(parts, opts, progress = () => {}) {
 
   // 2b. 局部加密：所選面附近的四面體以「最長邊二分」細分（同一條邊的所有四面體一起切，保持共形）
   let midLen = null;
-  if (opts.refine && opts.refine.length) {
-    const rf = refineTets(P0, T4, tetPart, opts.refine, bb, (p) => progress({ stage: `局部加密（${p}）`, frac: 0.72 }));
+  // 依特徵自動加密（曲率、薄壁、小面）
+  const zones = [...(opts.refine || [])];
+  let autoInfo = null;
+  if (opts.auto) {
+    const az = autoSizing(parts, opts.size, typeof opts.auto === 'object' ? opts.auto : {});
+    if (az.length) {
+      zones.push(...az);
+      autoInfo = az.map((z) => ({ size: z.size, faces: z.faces, label: z.label }));
+      warnings.push(`自動網格密度：${az.map((z) => `${z.faces} 個面（${z.label}）→ ${z.size.toFixed(2)} mm`).join('；')}`);
+    }
+  }
+  if (zones.length) {
+    // 自動加密設上限，避免薄壁件元素數暴增
+    const rf = refineTets(P0, T4, tetPart, zones, bb, (p) => progress({ stage: `局部加密（${p}）`, frac: 0.72 }), opts.maxTets || (opts.auto ? Math.max(150000, 3 * nT) : 600000));
     P0 = rf.P; T4 = rf.T; tetPart = rf.part; nT = T4.length / 4; midLen = rf.midLen;
     faceTets.clear();
     for (let e = 0; e < nT; e++)
@@ -161,7 +174,7 @@ export async function tetwildMesh(parts, opts, progress = () => {}) {
         const arr = faceTets.get(key);
         if (arr) arr.push(e, T4[4 * e + k]); else faceTets.set(key, [e, T4[4 * e + k]]);
       }
-    if (rf.added) warnings.push(`局部加密：增加 ${rf.added.toLocaleString()} 個四面體`);
+    if (rf.added) warnings.push(`${opts.refine?.length ? '局部' : '自動'}加密：增加 ${rf.added.toLocaleString()} 個四面體`);
     if (rf.capped) warnings.push('局部加密已達元素數上限，部分區域未加密到指定尺寸');
   }
 
@@ -303,7 +316,7 @@ export async function tetwildMesh(parts, opts, progress = () => {}) {
     elemPart: tetPart,
     warnings,
     display,
-    info: { size: opts.size, boundaryFaces: bnd.length },
+    info: { size: opts.size, boundaryFaces: bnd.length, autoZones: autoInfo },
     /** BC 對應：face = { part, faceId } → 該 CAD 面上的所有邊界 tri6 */
     mapFace(face, cb) {
       let cnt = 0;

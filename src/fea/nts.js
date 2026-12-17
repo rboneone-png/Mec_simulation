@@ -97,6 +97,7 @@ export function createNTS(mesh, opts) {
   const nodePart = new Int32Array(X.length / 3).fill(-1);
   const N = new Float64Array(nfn), Nx = new Float64Array(nfn), Ny = new Float64Array(nfn);
   const GP = kind[0] === 'q' ? [[-0.577350269, -0.577350269, 1], [0.577350269, -0.577350269, 1], [0.577350269, 0.577350269, 1], [-0.577350269, 0.577350269, 1]] : [[1 / 6, 1 / 6, 1 / 6], [2 / 3, 1 / 6, 1 / 6], [1 / 6, 2 / 3, 1 / 6]];
+  const lumpW = opts.tetMod && kind === 't6' ? [1 / 12, 1 / 12, 1 / 12, 1 / 4, 1 / 4, 1 / 4] : new Array(nfn).fill(1 / nfn);
   for (let f = 0; f < nF; f++) {
     let A = 0;
     for (const [x, y, w] of GP) {
@@ -112,7 +113,8 @@ export function createNTS(mesh, opts) {
     const nn = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
     const ln = (Math.hypot(...nn) || 1) * fSign[f];
     for (let d = 0; d < 3; d++) fNrm[3 * f + d] = nn[d] / ln;
-    for (let k = 0; k < nfn; k++) { const q = FN[f * nfn + k]; area[q] += A / nfn; nodePart[q] = fPart[f]; for (let d = 0; d < 3; d++) sN[3 * q + d] += (A * nn[d]) / ln; }
+    // 節點分擔面積：預設平均分配；修正型 TET10（C3D10M 類）以 4 個子三角形分配（角點 A/12、邊中點 A/4），與二次面元素的接觸力分布一致
+    for (let k = 0; k < nfn; k++) { const q = FN[f * nfn + k]; area[q] += lumpW[k] * A; nodePart[q] = fPart[f]; for (let d = 0; d < 3; d++) sN[3 * q + d] += (A * nn[d]) / ln; }
   }
   const moving = opts.moving;
   for (let n = 0; n < area.length; n++) { const l = Math.hypot(sN[3 * n], sN[3 * n + 1], sN[3 * n + 2]); if (l > 0) for (let d = 0; d < 3; d++) sN[3 * n + d] /= l; }

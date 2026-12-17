@@ -121,6 +121,8 @@
             <option value="tet">四面體 TET10（fTetWild）</option>
           </select></label>
           <label>元素尺寸 [mm]<input id="meshSize" type="number" step="any" min="0" placeholder="自動" /></label>
+          <label class="check full" title="依各部位特徵自動加密：圓孔／圓角／曲面依曲率半徑（一圈約 12 個元素）、薄壁依壁厚（厚度方向 2 層）、小面依面積；需要時自動改用 TET10 四面體"><input id="autoMesh" type="checkbox" checked /> 依產品特徵自動調整網格密度（曲率、薄壁、小特徵）</label>
+          <label class="check full tetmod-row" title="類似 Abaqus C3D10M：塑性分析或近不可壓縮材料（ν ≥ 0.45）時以元素常數體積應變（B-bar）避免體積鎖死；接觸面節點力依子三角形分配（角點 1/12、邊中點 1/4），接觸壓力分布較平順"><input id="tetMod" type="checkbox" checked /> 修正型 TET10（塑性／接觸用，類似 C3D10M）</label>
         </div>
         <div class="btn-row" style="margin-top:6px"><button class="btn sm" data-add="refine" title="選取需要較細網格的面（應力集中處：圓角、孔邊），其附近元素加密到指定尺寸（使用 TET10 網格）">＋ 局部加密</button></div>
         <button id="btnMesh" class="btn sm block2">產生網格</button>
