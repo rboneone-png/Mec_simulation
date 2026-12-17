@@ -219,6 +219,10 @@ body.sim-insert .noins { display: none !important; }
 body.sim-thermal.th-stress .th-stress-show { display: inline-flex !important; }
 body:not(.th-stress) .th-stress-only { display: none !important; }
 .tag.rad { background: color-mix(in srgb, #b07cff 28%, transparent); color: #d4b8ff; }
+.tag.gravity { background: color-mix(in srgb, #9aa5b1 28%, transparent); color: #d0d6dd; }
+.tag.centrif { background: color-mix(in srgb, #ff7eb6 28%, transparent); color: #ffb3d4; }
+.tag.bearing { background: color-mix(in srgb, #ffb020 28%, transparent); color: #ffd27a; }
+.tag.bolt { background: color-mix(in srgb, #8fd14f 28%, transparent); color: #c2ec9c; }
 .tag.torque { background: color-mix(in srgb, #d05cff 28%, transparent); color: #e3a8ff; }
 .tag.disp { background: color-mix(in srgb, #00c2a8 28%, transparent); color: #7fe8d8; }
 .disp-row { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; margin-top: 6px; font-size: 12px; }

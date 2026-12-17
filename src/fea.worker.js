@@ -2,6 +2,7 @@
 import { voxelMesh } from './fea/mesh-voxel.js';
 import { tetwildMesh } from './fea/mesh-tetwild.js';
 import { hexMesh } from './fea/mesh-hex.js';
+import { bodyForces } from './fea/bodyload.js';
 import { buildLoads } from './fea/bc.js';
 import { solveStatic } from './fea/solver.js';
 import { detectInterfaces, applyInterfaces } from './fea/contact.js';
@@ -70,9 +71,20 @@ self.onmessage = async (e) => {
         type: mesh.type, nodes: split.nodes, elems: split.elems, elemPart: mesh.elemPart,
         mapFace: (face, cb) => mesh.mapFace(face, (nw, area, n) => cb(nw.map(([nd, w]) => [copyMap[face.part]?.get(nd) ?? nd, w]), area, n)),
       };
-      const { fixed, F, total, warnings: w1, uPre, groups, torques } = buildLoads(work, data.bcs);
+      const { fixed, F, total, warnings: w1, uPre, groups, torques, bolts } = buildLoads(work, data.bcs);
+      // 體積力（重力／加速度、離心力）
+      let body = null;
+      if (data.body && data.body.length) {
+        const rho = data.setup.materials.map((m) => m.rho || 0);
+        if (rho.some((v) => !(v > 0))) w1.push('部分零件沒有密度 ρ，不產生重力／離心力');
+        body = bodyForces(work, rho, data.body);
+        for (let i = 0; i < F.length; i++) F[i] += body.F[i];
+        for (let d = 0; d < 3; d++) total[d] += body.total[d];
+      }
       if (!F.some((v) => v) && !uPre.some((v) => v)) w1.push('沒有任何負載或強制位移，結果將為零');
       const r = solveStatic(work, { ...data.setup, fixed, F, springs: split.springs, uPre, reactionGroups: groups.length ? groups : null, torques, h: mesh.info?.size || 1 }, progress);
+      if (body) r.body = { total: body.total, mass: body.mass };
+      if (bolts.length) r.bolts = bolts;
       if (torques.length) r.torques = torques.map(({ name, T, axis, center, kind, J }) => ({ name, T, axis, center, kind, J }));
       if (split.nodes !== mesh.nodes) {
         r.split = { nodes: Float32Array.from(split.nodes), elems: split.elems, copies: split.copies };

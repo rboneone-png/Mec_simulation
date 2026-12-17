@@ -14,6 +14,7 @@ import { meshSeparately } from '../src/fea/mesh-separate.js';
 import { createNTS } from '../src/fea/nts.js';
 import { MATERIALS } from '../src/materials.js';
 import { packData, unpackData } from '../src/project.js';
+import { bodyForces, G0 } from '../src/fea/bodyload.js';
 
 const require = createRequire(import.meta.url);
 const occt = await require('occt-import-js')();
@@ -156,6 +157,55 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   const okCyl = t2.kind === 'cylinder' && Math.abs(t2.axis[0] - 1) < 1e-3;
   if (!okCyl) failed++;
   console.log(`${okCyl ? '✔' : '✘'}   圓柱側面自動軸向 = 圓柱軸 (${t2.axis.map((v) => v.toFixed(4)).join(', ')})`);
+}
+
+// ---------- 1d. 體積力、軸承負載、螺栓預緊力 ----------
+{
+  console.log('\n[體積力／軸承／螺栓] 懸臂樑 20×20×200、鋼 ρ = 7850 kg/m³');
+  const mesh = hexMesh(beam, { size: 5, order: 2 });
+  const rhoS = 7850, A0 = b * t, V0 = A0 * L;
+  const fix = { name: '根部', type: 'fixed', faces: [faceAt(beam[0], 0, -1)] };
+  const X = mesh.nodes, nN = X.length / 3;
+  const tipUz = (u) => { let s2 = 0, c = 0; for (let n = 0; n < nN; n++) if (X[3 * n] > L - 1e-6) { s2 += u[3 * n + 2]; c++; } return s2 / c; };
+  // 重力 100 g（−Z）：總重 = ρ·V·a、端點撓度 wL⁴/(8EI)
+  const acc = [0, 0, -100 * G0];
+  const bf = bodyForces(mesh, [rhoS], [{ type: 'gravity', acc }]);
+  check('  重力：總力 = ρ·V·a [N]', -bf.total[2], rhoS * 1e-12 * V0 * 100 * G0, 1e-6);
+  check('  重力：質量 [kg]', bf.mass, rhoS * V0 * 1e-9, 1e-6);
+  const L1 = buildLoads(mesh, [fix]);
+  for (let i = 0; i < bf.F.length; i++) L1.F[i] += bf.F[i];
+  const rg = solveStatic(mesh, { materials: [steel], fixed: L1.fixed, F: L1.F, reactionGroups: L1.groups, tol: 1e-9 });
+  const w = rhoS * 1e-12 * A0 * 100 * G0;
+  check('  重力：端點撓度 wL⁴/(8EI)', -tipUz(rg.steps[0].u), (w * L ** 4) / (8 * steel.E * I), 0.02);
+  check('  重力：根部反力 = 總重', rg.steps[0].reactions[0].F[2], -bf.total[2], 1e-4);
+  // 離心力：繞根部 Z 軸 3000 rpm → 根部反力 ρAω²L²/2
+  const om = (3000 * 2 * Math.PI) / 60;
+  const bc2 = bodyForces(mesh, [rhoS], [{ type: 'centrifugal', omega: om, axis: [0, 0, 1], center: [0, 0, 0] }]);
+  const xmin = Math.min(...Array.from({ length: nN }, (_, n) => X[3 * n]));
+  check('  離心力：合力 ρAω²(L²/2)（自根部起）', bc2.total[0], rhoS * 1e-12 * A0 * om * om * ((xmin + L) ** 2 - xmin ** 2) / 2, 1e-3);
+  // 軸承負載：圓棒側面（圓柱）施加徑向 1000 N（−Z），合力 = 指定值
+  const side = rod[0].faces.map((f, i) => i).filter((i) => i !== faceAt(rod[0], 0, -1).faceId && i !== faceAt(rod[0], 0, 1).faceId).map((i) => ({ part: 0, faceId: i, soup: rod[0].faces[i] }));
+  const rmesh = hexMesh(rod, { size: 4, order: 2 });
+  const Lb = buildLoads(rmesh, [{ name: '軸承', type: 'bearing', vector: [0, 0, -1000], faces: side }]);
+  const okB = Math.abs(Lb.total[2] + 1000) < 1e-6 * 1000 && Math.hypot(Lb.total[0], Lb.total[1]) < 1e-3 * 1000;
+  if (!okB) failed++;
+  console.log(`${okB ? '✔' : '✘'}   軸承負載：合力 (${Lb.total.map((v) => v.toFixed(3)).join(', ')}) N = (0, 0, −1000)`);
+  // 上半圓（背離負載方向）不受力
+  let fUp = 0;
+  const zc = rod[0].com[2];
+  for (let n = 0; n < rmesh.nodes.length / 3; n++) if (rmesh.nodes[3 * n + 2] > zc + 1e-6 && Math.hypot(Lb.F[3 * n], Lb.F[3 * n + 1], Lb.F[3 * n + 2]) > 1e-9) fUp++;
+  if (fUp) failed++;
+  console.log(`${fUp ? '✘' : '✔'}   軸承負載：只作用在受壓半圓（上半圓 ${fUp} 個受力節點）`);
+  // 螺栓預緊力：選兩端面 → 夾緊（壓縮）P，自由端縮短 PL/(EA)
+  const P = 20000;
+  const Lt = buildLoads(mesh, [fix, { name: '預緊', type: 'bolt', Fb: P, faces: [faceAt(beam[0], 0, -1), faceAt(beam[0], 0, 1)] }]);
+  const okAx = Lt.bolts.length === 1 && Math.abs(Lt.bolts[0].axis[0] - 1) < 1e-9;
+  if (!okAx) failed++;
+  console.log(`${okAx ? '✔' : '✘'}   螺栓：自動軸向 = 承壓面法向 (${Lt.bolts[0]?.axis.map((v) => v.toFixed(3)).join(', ')})，合力 ${Math.hypot(...Lt.total).toExponential(1)}`);
+  const rb = solveStatic(mesh, { materials: [steel], fixed: Lt.fixed, F: Lt.F, tol: 1e-9 });
+  let ux = 0, c = 0;
+  for (let n = 0; n < nN; n++) if (X[3 * n] > L - 1e-6) { ux += rb.steps[0].u[3 * n]; c++; }
+  check('  螺栓：夾緊後自由端縮短 PL/(EA)', -ux / c, (P * L) / (steel.E * A0), 0.01);
 }
 
 // ---------- 2. 單軸拉伸（彈塑性，TET10） ----------
