@@ -139,7 +139,11 @@
           <label class="full mech-only">分析類型<select id="anaType">
             <option value="linear">線性靜力（線彈性）</option>
             <option value="plastic">非線性靜力（彈塑性 J2，等向硬化）</option>
+            <option value="modal" class="fea-sim-only">模態分析（自然頻率、振型）</option>
+            <option value="buckling" class="fea-sim-only">線性挫屈分析（臨界負載）</option>
           </select></label>
+          <label class="eigen-only fea-sim-only">模態數<input id="nModes" type="number" step="1" min="1" max="20" value="6" /></label>
+          <div class="full note eigen-only fea-sim-only" style="color:var(--text-dim);font-size:11px" id="eigenNote"></div>
           <label class="fea-sim-only">負載倍率<input id="loadFactor" type="number" step="any" min="0" value="1" /></label>
           <label class="plastic-only fea-sim-only">負載步數<input id="nSteps" type="number" step="1" min="1" max="100" value="10" /></label>
           <label>線性求解容許誤差<select id="tol"><option value="1e-5">1e-5</option><option value="1e-6" selected>1e-6</option><option value="1e-7">1e-7</option></select></label>
@@ -170,6 +174,8 @@
             <option value="uy">位移 Uy [mm]</option>
             <option value="uz">位移 Uz [mm]</option>
             <option value="pe">等效塑性應變 PEEQ</option>
+            <option value="life">疲勞壽命 log₁₀(N)</option>
+            <option value="fsf">疲勞安全係數</option>
             <option value="cp">接觸壓力 [MPa]</option>
             <option value="temp">溫度 [°C]</option>
             <option value="hflux">熱通量 [W/m²]</option>
@@ -183,6 +189,16 @@
             <option value="0">連續漸層</option><option value="8">8 段</option><option value="12" selected>12 段</option><option value="16">16 段</option><option value="24">24 段</option>
           </select></label>
           <label class="check" style="align-self:end"><input id="showMinMax" type="checkbox" checked /> 標示最大／最小</label>
+        </div>
+
+        <div class="fatigue-box">
+        <div class="subhead">疲勞壽命（高週疲勞估算）</div>
+        <div class="grid2">
+          <label>負載比 R = σmin/σmax<select id="fatR"><option value="0">0（單向脈動）</option><option value="-1">−1（完全反覆）</option><option value="0.5">0.5</option></select></label>
+          <label>表面／尺寸修正係數<input id="fatKf" type="number" step="0.05" min="0.1" max="1" value="0.8" /></label>
+          <div class="full" id="fatInfo" style="font-size:11px;color:var(--text)"></div>
+          <div class="full note" style="color:var(--text-dim);font-size:11px">以目前結果為循環負載的最大值，Goodman 平均應力修正＋S-N 曲線（10³ 次：0.9σu；耐久限：鋼／鈦 0.5σu@10⁶、其他金屬 0.4σu@5×10⁸、塑膠 0.3σu@10⁷，乘上修正係數）。僅供初步估算。</div>
+        </div>
         </div>
 
         <div class="subhead">探針與路徑</div>

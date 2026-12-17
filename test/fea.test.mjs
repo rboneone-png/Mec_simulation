@@ -208,6 +208,27 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   check('  螺栓：夾緊後自由端縮短 PL/(EA)', -ux / c, (P * L) / (steel.E * A0), 0.01);
 }
 
+// ---------- 1e. 模態與挫屈 ----------
+{
+  console.log('\n[模態／挫屈] 懸臂樑 20×20×200（鋼 ρ = 7850）');
+  const mesh = hexMesh(beam, { size: 4, order: 2 });
+  const st = { ...steel, rho: 7850 };
+  const fix = { name: '根部', type: 'fixed', faces: [faceAt(beam[0], 0, -1)] };
+  const Lm = buildLoads(mesh, [fix]);
+  const rm = solveStatic(mesh, { materials: [st], fixed: Lm.fixed, F: Lm.F, tol: 1e-9, eigen: { kind: 'modal', n: 4 } });
+  const f = rm.steps.map((x) => x.freq);
+  console.log(`    頻率：${f.map((v) => v.toFixed(1)).join('、')} Hz（${rm.stats.seconds}s，${rm.eigen.solves} 次求解）`);
+  const f1 = (1.875 ** 2 / (2 * Math.PI)) * Math.sqrt((steel.E * I) / (7850e-12 * b * t * L ** 4));
+  check('  第 1 彎曲模態 f1 = (1.875²/2π)·√(EI/ρAL⁴) [Hz]', f[0], f1, 0.02);
+  check('  第 2 模態（正方形斷面，另一方向彎曲）= f1', f[1], f1, 0.02);
+  check('  模態質量 = ρV [kg]', rm.eigen.mass, 7850 * b * t * L * 1e-9, 1e-6);
+  // 挫屈：端面軸向壓力 1000 N → 臨界負載 π²EI/(4L²)
+  const Lb2 = buildLoads(mesh, [fix, { name: '軸壓', type: 'force', vector: [-1000, 0, 0], faces: [faceAt(beam[0], 0, 1)] }]);
+  const rbk = solveStatic(mesh, { materials: [st], fixed: Lb2.fixed, F: Lb2.F, tol: 1e-9, eigen: { kind: 'buckling', n: 2 } });
+  const Pcr = (Math.PI ** 2 * steel.E * I) / (4 * L * L);
+  check('  挫屈負載倍數 × 1000 N = π²EI/(4L²) [N]', rbk.steps[0].factor * 1000, Pcr, 0.03);
+}
+
 // ---------- 2. 單軸拉伸（彈塑性，TET10） ----------
 const bar = loadStep('test/data/bar.step');
 const mesh = hexMesh(bar, { size: 2.5, order: 2 });

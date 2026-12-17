@@ -16,9 +16,9 @@ const BC_LABEL = { fixed: '固定約束', force: '力', pressure: '壓力', disp
 const THERMAL_BC = new Set(['temp', 'heat', 'conv', 'rad', 'volt', 'curr']);
 const BC_COLOR = { fixed: new THREE.Color('#2f7bff'), force: new THREE.Color('#ff5a4f'), pressure: new THREE.Color('#ff8a3d'), push: new THREE.Color('#2fbf71'), disp: new THREE.Color('#00c2a8'), torque: new THREE.Color('#d05cff'), gravity: new THREE.Color('#9aa5b1'), centrif: new THREE.Color('#ff7eb6'), bearing: new THREE.Color('#ffb020'), bolt: new THREE.Color('#8fd14f'), temp: new THREE.Color('#e0457b'), heat: new THREE.Color('#ff9f1c'), conv: new THREE.Color('#22b8cf'), rad: new THREE.Color('#b07cff'), volt: new THREE.Color('#ffd43b'), curr: new THREE.Color('#ff6b6b') };
 const MESH_NAME = { hex20: 'HEX20 貼體六面體（二次）', hex8: 'HEX8 貼體六面體', tet: 'TET10 四面體', voxel: 'HEX8 體素', tet10: 'TET10 四面體' };
-const RES_LABEL = { vm: 'von Mises 應力 [MPa]', umag: '總位移 [mm]', ux: '位移 Ux [mm]', uy: '位移 Uy [mm]', uz: '位移 Uz [mm]', pe: '等效塑性應變 PEEQ', cp: '接觸壓力 [MPa]', temp: '溫度 [°C]', hflux: '熱通量 [W/m²]', volt: '電位 [V]', jden: '電流密度 [A/mm²]', s1: '最大主應力 σ1 [MPa]', s2: '中間主應力 σ2 [MPa]', s3: '最小主應力 σ3 [MPa]', tmax: '最大剪應力 τmax [MPa]', sx: '應力 σx [MPa]', sy: '應力 σy [MPa]', sz: '應力 σz [MPa]', txy: '剪應力 τxy [MPa]', tyz: '剪應力 τyz [MPa]', txz: '剪應力 τxz [MPa]' };
+const RES_LABEL = { vm: 'von Mises 應力 [MPa]', umag: '總位移 [mm]', ux: '位移 Ux [mm]', uy: '位移 Uy [mm]', uz: '位移 Uz [mm]', pe: '等效塑性應變 PEEQ', cp: '接觸壓力 [MPa]', temp: '溫度 [°C]', hflux: '熱通量 [W/m²]', volt: '電位 [V]', jden: '電流密度 [A/mm²]', life: '疲勞壽命 log₁₀(N)', fsf: '疲勞安全係數', s1: '最大主應力 σ1 [MPa]', s2: '中間主應力 σ2 [MPa]', s3: '最小主應力 σ3 [MPa]', tmax: '最大剪應力 τmax [MPa]', sx: '應力 σx [MPa]', sy: '應力 σy [MPa]', sz: '應力 σz [MPa]', txy: '剪應力 τxy [MPa]', tyz: '剪應力 τyz [MPa]', txz: '剪應力 τxz [MPa]' };
 const SIG_TYPES = ['s1', 's2', 's3', 'tmax', 'sx', 'sy', 'sz', 'txy', 'tyz', 'txz'];
-const RES_UNIT = { vm: ' MPa', pe: '', cp: ' MPa', temp: ' °C', hflux: ' W/m²', volt: ' V', jden: ' A/mm²', umag: ' mm', ux: ' mm', uy: ' mm', uz: ' mm', s1: ' MPa', s2: ' MPa', s3: ' MPa', tmax: ' MPa', sx: ' MPa', sy: ' MPa', sz: ' MPa', txy: ' MPa', tyz: ' MPa', txz: ' MPa' };
+const RES_UNIT = { life: '', fsf: '', vm: ' MPa', pe: '', cp: ' MPa', temp: ' °C', hflux: ' W/m²', volt: ' V', jden: ' A/mm²', umag: ' mm', ux: ' mm', uy: ' mm', uz: ' mm', s1: ' MPa', s2: ' MPa', s3: ' MPa', tmax: ' MPa', sx: ' MPa', sy: ' MPa', sz: ' MPa', txy: ' MPa', tyz: ' MPa', txz: ' MPa' };
 
 /** 對稱應力張量的主應力（三角函數解析解），回傳 [σ1 ≥ σ2 ≥ σ3] */
 function principal(sx, sy, sz, txy, tyz, txz) {
@@ -222,6 +222,8 @@ function valueAt(n) {
     case 'jden': return state.results.electric ? state.results.electric.J[n] : 0;
     case 's1': case 's2': case 's3': case 'tmax': return s.sig ? principalOf(s)[4 * n + ['s1', 's2', 's3', 'tmax'].indexOf(state.resultType)] : 0;
     case 'sx': case 'sy': case 'sz': case 'txy': case 'tyz': case 'txz': return s.sig ? s.sig[6 * n + ['sx', 'sy', 'sz', 'txy', 'tyz', 'txz'].indexOf(state.resultType)] : 0;
+    case 'life': return s.vm ? fatigueOf(s).life[n] : 0;
+    case 'fsf': return s.vm ? fatigueOf(s).fsf[n] : 0;
     case 'umag': return Math.hypot(defU(n, 0), defU(n, 1), defU(n, 2));
     case 'ux': return defU(n, 0);
     case 'uy': return defU(n, 1);
@@ -676,7 +678,7 @@ function drawInsertGlyph() {
 function updateLegend(range) {
   $('legend').hidden = !range;
   if (!range) return;
-  $('legendTitle').textContent = RES_LABEL[state.resultType] + (state.results.steps.length > 1 ? (state.results.thermal ? `｜t = ${fmt(curStep().time)} s` : `｜λ=${fmt(curStep().lambda)}`) : '');
+  $('legendTitle').textContent = RES_LABEL[state.resultType] + (state.results.eigen ? (state.results.eigen.kind === 'modal' ? `｜模態 ${state.step + 1}：${fmt(curStep().freq, 4)} Hz` : `｜挫屈模態 ${state.step + 1}：倍數 ${fmt(curStep().factor, 4)}`) : state.results.steps.length > 1 ? (state.results.thermal ? `｜t = ${fmt(curStep().time)} s` : `｜λ=${fmt(curStep().lambda)}`) : '');
   $('legendBar').style.background = colormapCss(12, +$('bands').value);
   const ticks = [];
   for (let i = 0; i <= 10; i++) ticks.push(`<div>${fmt(range[1] - ((range[1] - range[0]) * i) / 10)}</div>`);
@@ -947,8 +949,11 @@ function renderResults() {
   if (r.thermal) { renderThermalResults(r, s, multi); return; }
   $('stepSlider').max = r.steps.length - 1;
   $('stepSlider').value = state.step;
-  $('stepVal').textContent = `${state.step + 1} / ${r.steps.length}（λ = ${fmt(s.lambda)}）`;
+  $('stepVal').textContent = r.eigen ? (r.eigen.kind === 'modal' ? `模態 ${state.step + 1} / ${r.steps.length}（${fmt(s.freq, 4)} Hz）` : `挫屈模態 ${state.step + 1} / ${r.steps.length}（倍數 ${fmt(s.factor, 4)}）`) : `${state.step + 1} / ${r.steps.length}（λ = ${fmt(s.lambda)}）`;
   $('deformScale').value = fmt(state.deformScale);
+  document.body.classList.toggle('res-fatigue', !r.eigen && !r.insertion && !plasticOf(r));
+  if (r.eigen) { renderEigenResults(r, s); return; }
+  renderFatigueInfo();
   const plastic = r.stats.plastic;
   let html = `<tr><th>零件</th><th class="num">最大 σvm</th><th class="num">最大位移</th><th class="num">${plastic ? '最大 PEEQ' : '安全係數'}</th></tr>`;
   r.partElems.forEach((ne, i) => {
@@ -1006,6 +1011,81 @@ function renderResults() {
   }
   $('ldChart').hidden = !multi;
   if (multi) drawCurve($('ldChart'), pts, state.step + 1, xl, yl, tl);
+}
+
+const plasticOf = (r) => !!r.stats?.plastic;
+function renderEigenResults(r, s) {
+  const E = r.eigen, modal = E.kind === 'modal';
+  let html = `<tr><th>模態</th><th class="num">${modal ? '自然頻率 [Hz]' : '負載倍數'}</th><th class="num">${modal ? '週期 [ms]' : '臨界負載'}</th><th></th></tr>`;
+  r.steps.forEach((x, i) => {
+    html += `<tr${i === state.step ? ' style="background:var(--bg2,rgba(255,255,255,0.05))"' : ''}><td><a href="#" data-mode-i="${i}">${modal ? '' : '挫屈 '}模態 ${i + 1}</a></td><td class="num">${modal ? fmt(x.freq, 5) : fmt(x.factor, 5)}</td><td class="num">${modal ? fmt(1000 / x.freq, 4) : `${fmt(x.factor, 4)} ×`}</td><td class="num ${!modal ? (x.factor < 1 ? 'sf-bad' : x.factor < 3 ? 'sf-mid' : 'sf-ok') : ''}">${!modal ? (x.factor < 1 ? '會挫屈' : '') : ''}</td></tr>`;
+  });
+  const st = r.stats;
+  html += `<tr><td colspan="4" style="color:var(--text-dim);font-size:11px;padding-top:8px">${modal ? `總質量 ${fmt(E.mass, 4)} kg・` : `靜力最大 σvm ${fmt(E.static?.maxVM)} MPa・`}${st.type.toUpperCase()}・元素 ${st.elements.toLocaleString()}・自由度 ${st.dofs.toLocaleString()}・${E.direct ? '直接法' : 'PCG'} ${E.solves} 次求解・${st.seconds.toFixed(1)} s<br>
+    振型以最大位移 1 mm 正規化（變形放大倍率可調）；振型的應力只代表相對分布。${modal ? '' : '<br>臨界負載 = 倍數 × 目前施加的負載；倍數 < 1 代表在目前負載下就會挫屈。'}</td></tr>`;
+  $('statsTable').innerHTML = html;
+  for (const a of $('statsTable').querySelectorAll('[data-mode-i]')) a.onclick = (e) => { e.preventDefault(); state.step = +a.dataset.modeI; renderResults(); repaint(); renderProbes(); };
+  $('ldChart').hidden = true;
+}
+
+// ---------- 疲勞壽命 ----------
+/** 材料 S-N 參數：耐久限 Se、對應壽命 Ne */
+function snParams(mat) {
+  const lib = MATERIALS[mat.key] || {};
+  const su = mat.su || lib.su || 1, kf = Math.max(0.1, Math.min(1, +$('fatKf').value || 0.8));
+  const grp = lib.group || '', cat = lib.cat || (mat.E < 20000 ? 'plastic' : 'metal');
+  let Se, Ne;
+  if (cat === 'plastic') { Se = 0.3 * su; Ne = 1e7; }
+  else if (/鋼|鐵|鈦/.test(grp + (lib.name || ''))) { Se = Math.min(0.5 * su, 700); Ne = 1e6; }
+  else { Se = 0.4 * su; Ne = 5e8; }
+  return { su, Se: Se * kf, Ne, S3: 0.9 * su };
+}
+const fCache = new WeakMap();
+/** 各節點疲勞壽命 log10(N) 與安全係數（依步驟、參數快取） */
+function fatigueOf(s) {
+  const key = `${$('fatR').value}|${$('fatKf').value}|${state.parts.map((p) => p.material.key + p.material.su).join()}`;
+  const c = fCache.get(s);
+  if (c && c.key === key) return c;
+  const R = +$('fatR').value, nn = s.vm.length;
+  const life = new Float32Array(nn), fsf = new Float32Array(nn);
+  // 節點 → 零件
+  const np = nodePart();
+  const P = state.parts.map((p) => snParams(p.material));
+  const pr = s.sig ? principalOf(s) : null;
+  for (let n = 0; n < nn; n++) {
+    const sp = P[np[n]] || P[0];
+    // 帶號 von Mises：依絕對值較大的主應力決定拉／壓
+    const sg = pr ? (Math.abs(pr[4 * n]) >= Math.abs(pr[4 * n + 2]) ? Math.sign(pr[4 * n]) : Math.sign(pr[4 * n + 2])) : 1;
+    const smax = sg * s.vm[n];
+    const sa = ((1 - R) / 2) * Math.abs(smax), sm = ((1 + R) / 2) * smax;
+    let sar = sm > 0 ? sa / Math.max(1e-6, 1 - sm / sp.su) : sa;
+    if (sm >= sp.su) sar = Infinity;
+    fsf[n] = sar > 0 ? Math.min(99, sp.Se / sar) : 99;
+    if (!(sar > sp.Se)) life[n] = 9;
+    else if (sar >= sp.S3 * 1.111) life[n] = 0;
+    else {
+      const b = Math.log10(sp.Se / sp.S3) / Math.log10(sp.Ne / 1e3);
+      life[n] = Math.min(9, Math.max(0, 3 + Math.log10(sar / sp.S3) / b));
+    }
+  }
+  const out = { key, life, fsf };
+  fCache.set(s, out);
+  return out;
+}
+function nodePart() {
+  const R = state.results;
+  if (R._np) return R._np;
+  const el = RV().elems, ep = state.mesh.elemPart, nen = el.length / ep.length;
+  const np = new Int32Array(RV().nodes.length / 3);
+  for (let e = 0; e < ep.length; e++) for (let k = 0; k < nen; k++) np[el[e * nen + k]] = ep[e];
+  return (R._np = np);
+}
+function renderFatigueInfo() {
+  if (!hasResults() || state.results.eigen || state.results.thermal || state.results.insertion) { $('fatInfo').textContent = ''; return; }
+  const s = curStep(), F = fatigueOf(s), used = state.results.used;
+  let mn = 9, n0 = -1, sfMin = 99;
+  for (let n = 0; n < used.length; n++) if (used[n]) { if (F.life[n] < mn) { mn = F.life[n]; n0 = n; } sfMin = Math.min(sfMin, F.fsf[n]); }
+  $('fatInfo').innerHTML = n0 < 0 ? '' : mn >= 9 ? `→ 最小疲勞安全係數 <b>${fmt(sfMin, 3)}</b>：低於耐久限，<b>無限壽命</b>（> 10⁹ 次）` : `→ 最短壽命 <b>${fmt(10 ** mn, 3)} 次</b>（log₁₀N = ${fmt(mn, 3)}），最小疲勞安全係數 <b>${fmt(sfMin, 3)}</b>`;
 }
 
 function renderThermalResults(r, s, multi) {
@@ -1070,6 +1150,9 @@ function renderInsertResults(r, s) {
 function renderAll() {
   const plasticUI = $('anaType').value === 'plastic';
   document.body.classList.toggle('plastic', plasticUI);
+  const eig = $('anaType').value;
+  document.body.classList.toggle('eigen', eig === 'modal' || eig === 'buckling');
+  $('eigenNote').textContent = eig === 'modal' ? '求最低的幾個自然頻率與振型（需固定約束；不需負載，負載會被忽略）。振型以最大位移 1 mm 正規化，應力為相對值。' : eig === 'buckling' ? '以目前的負載求線性挫屈負載倍數：臨界負載 = 倍數 × 目前負載（倍數 < 1 表示會挫屈）。' : '';
   document.body.classList.toggle('sim-insert', isInsert());
   document.body.classList.toggle('sim-thermal', isThermal());
   document.body.classList.toggle('th-transient', $('thType').value === 'transient');
@@ -1087,8 +1170,11 @@ function renderAll() {
   const cpOpt = $('resType').querySelector('[value=cp]');
   cpOpt.disabled = !(hasResults() && state.results.insertion);
   if (cpOpt.disabled && state.resultType === 'cp') { state.resultType = 'vm'; $('resType').value = 'vm'; }
-  $('animType').querySelector('[value=steps]').disabled = !(hasResults() && state.results.steps.length > 1);
+  $('animType').querySelector('[value=steps]').disabled = !(hasResults() && state.results.steps.length > 1 && !state.results.eigen);
   if ($('animType').querySelector('[value=steps]').disabled && $('animType').value === 'steps') $('animType').value = 'deform';
+  const fatOk = hasResults() && !state.results.eigen && !state.results.thermal && !state.results.insertion && !state.results.stats.plastic;
+  for (const t of ['life', 'fsf']) $('resType').querySelector(`[value=${t}]`).disabled = !fatOk;
+  if (!fatOk && (state.resultType === 'life' || state.resultType === 'fsf')) { state.resultType = 'vm'; $('resType').value = 'vm'; }
   const peOpt = $('resType').querySelector('[value=pe]');
   peOpt.disabled = !(hasResults() && state.results.stats.plastic && !state.results.thermal);
   if (peOpt.disabled && state.resultType === 'pe') { state.resultType = 'vm'; $('resType').value = 'vm'; }
@@ -1236,7 +1322,8 @@ async function runSimulation() {
   if (isThermal()) return runThermal();
   if (!state.parts.length) return alert('請先載入模型');
   if (!state.bcs.some((b) => (b.type === 'fixed' || b.type === 'disp') && b.faces.size)) return alert('請至少設定一個「固定約束」或「強制位移」並選取面');
-  if (!state.bcs.some((b) => MECH_LOADS.has(b.type) && (b.faces.size || BODY_BC.has(b.type)))) return alert('請至少設定一個負載（力、壓力、扭矩、重力、離心力、軸承負載、螺栓預緊力或強制位移）');
+  const ana = $('anaType').value;
+  if (ana !== 'modal' && !state.bcs.some((b) => MECH_LOADS.has(b.type) && (b.faces.size || BODY_BC.has(b.type)))) return alert('請至少設定一個負載（力、壓力、扭矩、重力、離心力、軸承負載、螺栓預緊力或強制位移）');
   showProgress(true);
   try {
     if (!state.mesh || state.mesh.separate || state.mesh.restored) await generateMesh();
@@ -1245,23 +1332,30 @@ async function runSimulation() {
       name: b.name, type: b.type, dirs: b.dirs, vector: b.vector, p: b.p, dvec: b.dvec, T: (b.Tq ?? 0) * 1000, axisMode: b.axisMode || 'auto', Fb: b.Fb ?? 0,
       faces: [...b.faces].map((k) => { const [pid, fid] = k.split(':').map(Number); return { part: partIndex(pid), faceId: fid, soup: faceSoup(partById(pid), fid) }; }),
     }));
-    const plastic = $('anaType').value === 'plastic';
+    const plastic = ana === 'plastic';
+    const eigenKind = ana === 'modal' || ana === 'buckling' ? ana : null;
     const setup = {
       materials: state.parts.map((p) => ({ ...p.material, name: p.name, rho: p.material.rho ?? MATERIALS[p.material.key]?.rho })),
       plastic, steps: +$('nSteps').value || 10, loadFactor: +$('loadFactor').value || 1, tol: +$('tol').value,
+      ...(eigenKind ? { eigen: { kind: eigenKind, n: +$('nModes').value || 6 } } : {}),
     };
     const contacts = {};
     for (const I of state.mesh.interfaces || []) contacts[`${I.a}-${I.b}`] = { type: contactType(I), mu: contactMu(I) };
     const nl = Object.values(contacts).filter((c) => c.type !== 'bonded').length;
-    log(`開始求解（${plastic ? '彈塑性' : '線彈性'}${nl ? `，${nl} 組非黏合介面` : ''}）…`);
-    const r = await fea.call('solve', { bcs, setup, contacts, body }, onProgress);
+    log(`開始求解（${eigenKind === 'modal' ? '模態分析' : eigenKind === 'buckling' ? '線性挫屈分析' : plastic ? '彈塑性' : '線彈性'}${nl ? `，${nl} 組非黏合介面` : ''}）…`);
+    const r = await fea.call('solve', { bcs: eigenKind === 'modal' ? bcs.filter((b) => b.type === 'fixed') : bcs, setup, contacts, body: eigenKind === 'modal' ? [] : body }, onProgress);
     state.results = { ...r, page: 'fea', stale: false, view: buildResultView(r) };
-    state.step = r.steps.length - 1;
+    state.step = r.eigen ? 0 : r.steps.length - 1;
     const last = curStep();
     state.deformScale = last.maxU > 0 ? +((modelSize() * 0.05) / last.maxU).toPrecision(2) : 1;
     if (plastic) state.deformScale = Math.max(1, Math.min(state.deformScale, 1000));
     $('deformScale').value = state.deformScale;
     for (const w of r.warnings) log(w, 'w');
+    if (r.eigen) {
+      state.resultType = 'umag'; $('resType').value = 'umag';
+      $('animType').value = 'deform';
+      log(r.eigen.kind === 'modal' ? `完成：${r.stats.seconds.toFixed(1)} s，自然頻率 ${r.steps.map((x) => `${fmt(x.freq, 4)}`).join('、')} Hz` : `完成：${r.stats.seconds.toFixed(1)} s，挫屈負載倍數 ${r.steps.map((x) => fmt(x.factor, 4)).join('、')}（第 1 模態臨界負載 = ${fmt(r.steps[0].factor, 4)} × 目前負載）`);
+    } else
     log(`完成：${r.stats.seconds.toFixed(1)} s，最大 σvm ${fmt(last.maxVM)} MPa，最大位移 ${fmt(last.maxU)} mm${plastic ? `，最大 PEEQ ${last.maxPE.toExponential(2)}` : ''}`);
     setMode('result');
   } catch (e) {
@@ -1723,6 +1817,7 @@ $('meshMethod').onchange = () => { renderMeshInfo(); };
 $('anaType').onchange = () => { invalidateResults(); renderAll(); };
 for (const id of ['thType', 'thT0', 'thTime', 'thSteps', 'thStress', 'thTref', 'thStressAll']) $(id).onchange = () => { invalidateResults(); renderAll(); };
 $('resType').onchange = () => { state.resultType = $('resType').value; repaint(); renderProbes(); };
+for (const id of ['fatR', 'fatKf']) $(id).onchange = () => { renderFatigueInfo(); repaint(); renderProbes(); };
 $('probeClear').onclick = () => { probes().length = 0; repaint(); renderProbes(); };
 $('stepSlider').oninput = () => { state.step = +$('stepSlider').value; renderResults(); renderMaterial(); repaint(); renderProbes(); };
 $('showDeform').onchange = () => { state.showDeform = $('showDeform').checked; repaint(); };
@@ -1791,7 +1886,7 @@ async function analysisPayload() {
   const R = state.results;
   if (!R || R.stale || !state.mesh) return null;
   const { resultMeshes, wireNodes, wireParts, restored, ...mesh } = state.mesh;
-  const { view, stale, _loc, ...results } = R;
+  const { view, stale, _loc, _np, ...results } = R;
   return packData({
     mesh, results,
     ui: {
@@ -2016,6 +2111,10 @@ function reportData(name) {
       `${R.stats.type.toUpperCase()}・元素 ${R.stats.elements.toLocaleString()}・自由度 ${R.stats.dofs.toLocaleString()}・求解 ${R.stats.seconds.toFixed(1)} s`,
       ...(s.reactions ? s.reactions.map((g) => `反作用力「${g.name}」（${BC_LABEL[g.type]}）：Fx ${fmt(g.F[0])}、Fy ${fmt(g.F[1])}、Fz ${fmt(g.F[2])} N，合力 ${fmt(Math.hypot(...g.F))} N${g.M !== undefined ? `，繞扭矩軸反作用扭矩 ${fmt(g.M / 1000)} N·m` : ''}`) : []),
       ...(s.twist ? s.twist.map((t, i) => { const tf = R.torques?.[i]; return `扭矩「${t.name}」：T = ${fmt(t.T / 1000)} N·m，扭轉角 ${fmt((t.theta * 180) / Math.PI, 4)}°（${fmt(t.theta, 4)} rad）${tf ? `，旋轉軸 (${tf.axis.map((v) => fmt(v, 3)).join(', ')})` : ''}`; }) : []),
+      ...(R.eigen ? (R.eigen.kind === 'modal'
+        ? [`模態分析：總質量 ${fmt(R.eigen.mass, 4)} kg；自然頻率 ${R.steps.map((x, i) => `f${i + 1} = ${fmt(x.freq, 5)} Hz`).join('、')}`, `圖中為模態 ${state.step + 1} 的振型（最大位移正規化為 1 mm，應力為相對值）`]
+        : [`線性挫屈分析：負載倍數 ${R.steps.map((x, i) => `λ${i + 1} = ${fmt(x.factor, 5)}`).join('、')}；臨界負載 = λ × 目前負載${R.steps[0].factor < 1 ? '（λ1 < 1：目前負載下會挫屈）' : ''}`]) : []),
+      ...(!R.eigen && !R.insertion && !plastic && s.vm ? (() => { const F = fatigueOf(s); let mn = 9, sf = 99; for (let n = 0; n < R.used.length; n++) if (R.used[n]) { mn = Math.min(mn, F.life[n]); sf = Math.min(sf, F.fsf[n]); } return [`疲勞估算（R = ${$('fatR').value}、修正係數 ${$('fatKf').value}，Goodman＋S-N）：最小疲勞安全係數 ${fmt(sf, 3)}，${mn >= 9 ? '無限壽命（> 10⁹ 次）' : `最短壽命約 ${fmt(10 ** mn, 3)} 次`}`]; })() : []),
       ...(R.contact ? [`介面節點閉合 ${R.contact.closed}/${R.contact.springs}${R.contact.sliding ? `（其中摩擦滑動 ${R.contact.sliding}）` : ''}，最大穿透 ${fmt(R.contact.maxPen)} mm`] : []),
       ...(plastic ? [] : ['安全係數 = 降伏強度 / 最大 von Mises 應力（<1 紅、<1.5 橘）']),
       ...(R.insertion ? (() => {

@@ -133,6 +133,7 @@ label.small { background: rgba(27,31,38,.9); padding: 4px 8px; border-radius: 6p
 .dirs { display: flex; gap: 12px; margin-top: 6px; }
 .dirs label { display: flex; gap: 4px; align-items: center; font-size: 12px; color: var(--text); }
 body:not(.plastic) .plastic-only { display: none !important; }
+body:not(.eigen) .eigen-only { display: none !important; }
 
 .subhead { margin: 14px 0 8px; font-size: 11px; color: var(--text-dim); letter-spacing: .6px; border-top: 1px dashed var(--line); padding-top: 10px; }
 .seg-sm button { padding: 3px 12px; font-size: 12px; }
@@ -233,3 +234,4 @@ body:not(.sim-thermal) .thermal-top { display: none !important; }
 .probe-list .x { background: none; border: 0; color: var(--text-dim); cursor: pointer; font-size: 13px; padding: 0 2px; }
 .probe-list .empty { font-size: 11px; color: var(--text-dim); padding: 4px 0; }
 #pathChart { margin-top: 6px; }
+body:not(.res-fatigue) .fatigue-box { display: none; }

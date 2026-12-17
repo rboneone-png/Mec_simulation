@@ -81,7 +81,7 @@ self.onmessage = async (e) => {
         for (let i = 0; i < F.length; i++) F[i] += body.F[i];
         for (let d = 0; d < 3; d++) total[d] += body.total[d];
       }
-      if (!F.some((v) => v) && !uPre.some((v) => v)) w1.push('沒有任何負載或強制位移，結果將為零');
+      if (!data.setup.eigen && !F.some((v) => v) && !uPre.some((v) => v)) w1.push('沒有任何負載或強制位移，結果將為零');
       const r = solveStatic(work, { ...data.setup, fixed, F, springs: split.springs, uPre, reactionGroups: groups.length ? groups : null, torques, h: mesh.info?.size || 1 }, progress);
       if (body) r.body = { total: body.total, mass: body.mass };
       if (bolts.length) r.bolts = bolts;
