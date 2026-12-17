@@ -23,7 +23,7 @@ self.onmessage = async (e) => {
       const t0 = Date.now();
       mesh = null;
       const one = (parts, prog) => {
-        if (data.method === 'tet') return tetwildMesh(parts, { size: data.size, refine: data.refine }, prog);
+        if (data.method === 'tet') return tetwildMesh(parts, { size: data.size, refine: data.refine, auto: data.auto }, prog);
         if (data.method === 'hex20' || data.method === 'hex8') return hexMesh(parts, { size: data.size, order: data.method === 'hex20' ? 2 : 1 }, prog);
         prog({ stage: '體素化', frac: 0.2 });
         return voxelMesh(parts, data.size);
@@ -143,7 +143,7 @@ function solveInsertion(data, progress) {
   const S = I.stroke;
   const d0 = !pull && I.start === 'final' ? dir.map((v) => -v * S) : [0, 0, 0];
   const d1 = d0.map((v, i) => v + dir[i] * S);
-  const nts = createNTS(mesh, { moving: mv, h, E: data.setup.materials.map((m) => m.E), mu: I.mu });
+  const nts = createNTS(mesh, { moving: mv, h, E: data.setup.materials.map((m) => m.E), mu: I.mu, tetMod: !!data.setup.tetMod });
   const F = new Float64Array(nNode * 3);
   const r = solveStatic(work, {
     ...data.setup, loadFactor: 1, steps: I.steps, fixed, F, h,
@@ -179,7 +179,7 @@ function solveThermalJob(data, progress) {
     const sw = splitWork(C.contacts || {}, mats, false);
     const ldm = buildLoads(sw.work, C.bcs);
     if (C.body?.length) { const bf = bodyForces(sw.work, mats.map((m) => m.rho || 0), C.body); for (let i = 0; i < ldm.F.length; i++) ldm.F[i] += bf.F[i]; }
-    const rm = solveStatic(sw.work, { materials: mats, plastic: !!C.plastic, steps: C.steps || 8, loadFactor: 1, tol: 1e-8, fixed: ldm.fixed, F: ldm.F, uPre: ldm.uPre, springs: sw.split.springs, h: mesh.info?.size || 1 },
+    const rm = solveStatic(sw.work, { materials: mats, plastic: !!C.plastic, bbar: !!data.setup.bbar, steps: C.steps || 8, loadFactor: 1, tol: 1e-8, fixed: ldm.fixed, F: ldm.F, uPre: ldm.uPre, springs: sw.split.springs, h: mesh.info?.size || 1 },
       (p) => progress({ ...p, stage: `結構分析（耦合）：${p.stage}`, frac: 0.02 + 0.3 * (p.frac || 0) }));
     mech = { r: rm, split: sw.split };
     coupInfo = { maxVM: rm.steps[rm.steps.length - 1].maxVM, warnings: [...ldm.warnings, ...rm.warnings] };
@@ -372,7 +372,7 @@ function solveThermalJob(data, progress) {
       const dT = new Float64Array(nSt);
       for (let n = 0; n < nSt; n++) dT[n] = st2th[n] >= 0 ? Tn[st2th[n]] - S.Tref : 0;
       const sr = solveStatic(st.work, {
-        materials: mats, plastic: false, steps: 1, loadFactor: 1, tol: 1e-8, fixed, F: new Float64Array(nSt * 3),
+        materials: mats, plastic: false, steps: 1, loadFactor: 1, tol: 1e-8, fixed, F: new Float64Array(nSt * 3), bbar: !!data.setup.bbar,
         springs: st.split.springs, thermalLoad: { dT, alpha },
       }, (p) => progress({ ...p, stage: `熱應力 ${j + 1}/${steps.length}：${p.stage}`, frac: 0.6 + (0.4 * (j + (p.frac || 0))) / steps.length }));
       if (j === 0) r.warnings.push(...sr.warnings.map((w) => `熱應力：${w}`));

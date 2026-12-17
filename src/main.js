@@ -5,6 +5,7 @@ import { MATERIALS, CATEGORIES, cloneMaterial } from './materials.js';
 import { CONTACT_TYPES, DEFAULT_MU, MU_PRESETS } from './fea/contact.js';
 import { elecPower } from './fea/thermal.js';
 import { torqueAxis } from './fea/bc.js';
+import { autoSizing } from './fea/autosize.js';
 import { serializeProject, parseProject, packData, unpackData, safeFileName, saveBlob, PROJECT_EXT, hasSavePicker, saveWithPicker } from './project.js';
 import { colormap, colormapCss, drawStressStrain, drawCurve, drawXY, fmt } from './plots.js';
 import { initInsertion, draw as drawInsertion, getInsertionState, setInsertionState, insertionReportData } from './insertion-ui.js';
@@ -167,6 +168,7 @@ function addFile(name, bytes, parts) {
 function clearAll() {
   fea.reset(new Error('已清除'));
   Object.assign(state, { files: [], parts: [], bcs: [], activeBcId: null, selectedPartId: null, results: null, contacts: {}, contactMu: {}, thContacts: {} });
+  cases.length = 0;
   viewer.setParts([]);
   setMode('model');
   renderAll();
@@ -988,6 +990,8 @@ function changedBc() { invalidateResults(); refreshBcMeta(); repaint(); }
 
 function renderMeshInfo() {
   const m = state.mesh;
+  // 修正型 TET10 選項：只在會用到四面體網格時顯示
+  document.querySelector('.tetmod-row').style.display = (isInsert() || $('meshMethod').value === 'tet' || state.bcs.some((b) => b.type === 'refine' && b.faces.size) || m?.type === 'tet10') ? '' : 'none';
   $('meshSize').placeholder = `自動 ≈ ${fmt(autoMeshSize(), 2)}`;
   if (!m) { $('meshInfo').textContent = state.parts.length ? '尚未產生網格（執行模擬時會自動產生）' : '尚未產生網格'; return; }
   $('meshInfo').innerHTML = `<b>${MESH_NAME[m.type]}</b>・元素 <b>${m.elemCount.toLocaleString()}</b>・節點 <b>${m.nodeCount.toLocaleString()}</b>・尺寸 ${fmt(m.size)} mm・${m.seconds.toFixed(1)} s`;
@@ -1364,8 +1368,15 @@ async function generateMesh() {
     return { soup, size: +b.hr, ...(b.hrr > 0 ? { radius: +b.hrr } : {}) };
   });
   // 插入／拔出模擬固定用 TET10：表面貼合 CAD（< 0.001 mm），貼體六面體的品質鬆弛會造成大於干涉量的表面誤差
-  const method = separate || refine.length ? 'tet' : $('meshMethod').value;
+  // 依特徵自動調整網格密度：先在主執行緒偵測需要加密的特徵
+  const size0 = +$('meshSize').value || autoMeshSize();
+  const autoOn = $('autoMesh').checked;
+  // 熱流只依曲率加密（薄壁、小面對溫度場影響小）；結構另加薄壁（彎曲需厚度方向 2 層）與小特徵
+  const autoOpts = isThermal() ? { thickness: false, small: false } : {};
+  const autoZones = autoOn ? autoSizing(state.parts.map((p) => ({ positions: p.basePositions, faceOfTri: p.faceOfTri, bbox: p.bbox })), size0, autoOpts) : [];
+  const method = separate || refine.length || autoZones.length ? 'tet' : $('meshMethod').value;
   if (refine.length && !separate && $('meshMethod').value !== 'tet') log('有局部加密：改用 TET10 四面體網格', 'w');
+  else if (autoZones.length && !separate && $('meshMethod').value !== 'tet') log(`偵測到需要加密的特徵（${[...new Set(autoZones.flatMap((z) => z.label.split('、')))].join('、')}）：改用 TET10 四面體網格並自動加密（可取消勾選「依產品特徵自動調整網格密度」）`, 'w');
   const size = +$('meshSize').value || autoMeshSize();
   let parts = state.parts.map((p) => ({ name: p.name, bbox: p.bbox, positions: p.basePositions, faceOfTri: p.faceOfTri }));
   if (separate) {
@@ -1375,7 +1386,7 @@ async function generateMesh() {
     for (const fi of new Set(state.parts.map((p) => p.fileIdx))) fine.set(fi, await tessellateFine(state.files[fi].bytes));
     parts = state.parts.map((p, i) => { const t = fine.get(p.fileIdx)?.[p.meshIdx]; return t ? { name: p.name, ...t } : parts[i]; });
   }
-  const data = { method, size, separate, parts, refine };
+  const data = { method, size, separate, parts, refine, auto: autoOn && method === 'tet' ? autoOpts : false };
   log(`產生網格（${MESH_NAME[method]}，尺寸 ${fmt(size)} mm${separate ? '，各零件獨立網格' : ''}）…`);
   const res = await fea.call('mesh', data, onProgress);
   installMesh({ ...res, size, refineKey: refineKey() });
@@ -1422,7 +1433,7 @@ async function runSimulation() {
     const eigenKind = ana === 'modal' || ana === 'buckling' ? ana : null;
     const setup = {
       materials: state.parts.map((p) => ({ ...p.material, name: p.name, rho: p.material.rho ?? MATERIALS[p.material.key]?.rho })),
-      plastic, steps: +$('nSteps').value || 10, loadFactor: +$('loadFactor').value || 1, tol: +$('tol').value,
+      plastic, steps: +$('nSteps').value || 10, loadFactor: +$('loadFactor').value || 1, tol: +$('tol').value, tetMod: $('tetMod').checked, bbar: $('tetMod').checked,
       ...(eigenKind ? { eigen: { kind: eigenKind, n: +$('nModes').value || 6 } } : {}),
     };
     const contacts = {};
@@ -1478,7 +1489,7 @@ async function runThermal() {
     const transient = $('thType').value === 'transient';
     const setup = {
       materials: state.parts.map((p) => { const lib = MATERIALS[p.material.key] || {}; return { ...p.material, name: p.name, k: p.material.k ?? lib.k, cp: p.material.cp ?? lib.cp, rho: p.material.rho ?? lib.rho, alpha: p.material.alpha ?? lib.alpha, re: 're' in p.material ? p.material.re : lib.re, are: p.material.are ?? defaultAre(p.material), bk: p.material.bk || 0, bc: p.material.bc || 0 }; }),
-      transient, T0: +$('thT0').value || 0, time: +$('thTime').value || 0, steps: +$('thSteps').value || 1, tol: 1e-8,
+      transient, T0: +$('thT0').value || 0, time: +$('thTime').value || 0, steps: +$('thSteps').value || 1, tol: 1e-8, bbar: $('tetMod').checked,
     };
     log(`開始熱流模擬（${transient ? `暫態，${setup.time} s／${setup.steps} 步` : '穩態'}）…`);
     // 接觸熱阻（依網格偵測到的介面）與熱應力用的結構零件結合設定
@@ -1538,7 +1549,7 @@ async function runInsertion() {
     if (!state.mesh || !state.mesh.separate || state.mesh.restored || refineKey() !== state.mesh.refineKey) await generateMesh();
     const bcs = state.bcs.filter((b) => b.faces.size && (b.type === 'fixed' || b.type === 'push')).map(bcPayload);
     const plastic = $('anaType').value === 'plastic';
-    const setup = { materials: state.parts.map((p) => ({ ...p.material, name: p.name })), plastic, tol: +$('tol').value };
+    const setup = { materials: state.parts.map((p) => ({ ...p.material, name: p.name })), plastic, tol: +$('tol').value, tetMod: $('tetMod').checked, bbar: $('tetMod').checked };
     const insertion = { mode: I.mode, moving: partIndex(I.partId), dir: I.dir, stroke: +I.stroke, steps: Math.max(4, +I.steps | 0), start: I.start, mu: +I.mu };
     log(`開始${I.mode === 'pull' ? '拔出' : '插入'}模擬（${plastic ? '彈塑性' : '線彈性'}，行程 ${fmt(insertion.stroke)} mm／${insertion.steps} 段，μ = ${insertion.mu}）…`);
     const r = await fea.call('insert', { bcs, setup, insertion }, onProgress);
@@ -1922,7 +1933,8 @@ $('matRe').onchange = (e) => {
 
 $('btnMesh').onclick = meshOnly;
 $('btnRun').onclick = runSimulation;
-for (const id of ['cpOn', 'phOn', 'cpRa', 'phTime', 'phBeta']) $(id).addEventListener('change', () => { invalidateResults(); renderAll(); });
+$('autoMesh').addEventListener('change', () => { clearMesh(); renderAll(); });
+for (const id of ['cpOn', 'phOn', 'cpRa', 'phTime', 'phBeta', 'tetMod']) $(id).addEventListener('change', () => { invalidateResults(); renderAll(); });
 
 // ---------- 工況比較 ----------
 /** 結果摘要：[[標籤, 數值, 單位]] */
@@ -1963,7 +1975,7 @@ function renderCases() {
   for (const c of list) {
     const i = cases.indexOf(c), cur = c.R === state.results;
     html += `<tr${cur ? ' style="background:rgba(255,255,255,0.06)"' : ''}><td title="${c.desc.replace(/"/g, '&quot;')}"><input class="case-name" data-cn="${i}" value="${c.name.replace(/"/g, '&quot;')}"></td>${labels.map((l) => { const m = c.sum.find((x) => x[0] === l); return `<td class="num">${m && Number.isFinite(m[1]) ? fmt(m[1], 4) : '—'}</td>`; }).join('')}
-      <td style="white-space:nowrap"><button class="btn sm ghost" data-cv="${i}" ${c.mesh === state.mesh ? '' : 'disabled title="網格已變更，無法顯示（數值仍可比較）"'}>檢視</button><button class="x" data-cx="${i}" title="刪除">✕</button></td></tr>`;
+      <td style="white-space:nowrap"><button class="btn sm ghost" data-cv="${i}" ${c.R && c.mesh === state.mesh ? '' : 'disabled title="網格已變更或只有摘要，無法顯示結果圖（數值仍可比較）"'}>檢視</button><button class="x" data-cx="${i}" title="刪除">✕</button></td></tr>`;
   }
   box.innerHTML = html + '</table></div>';
   for (const b of box.querySelectorAll('[data-cv]')) b.onclick = () => {
@@ -2128,7 +2140,7 @@ async function saveNamed({ title, def, ext, mime, desc, hint, makeBlob }) {
 const projName = () => $('projName').value.trim() || '未命名專案';
 function currentSettings() {
   return {
-    meshMethod: $('meshMethod').value, meshSize: $('meshSize').value, anaType: $('anaType').value,
+    meshMethod: $('meshMethod').value, meshSize: $('meshSize').value, anaType: $('anaType').value, tetMod: $('tetMod').checked, autoMesh: $('autoMesh').checked,
     loadFactor: $('loadFactor').value, nSteps: $('nSteps').value, tol: $('tol').value, bands: $('bands').value,
     page: state.page, insertion: getInsertionState(),
     ins3: { ...state.ins3, part: partIndex(state.ins3.partId) },
@@ -2137,13 +2149,19 @@ function currentSettings() {
 }
 
 /** 目前有效的分析結果（網格＋結果＋顯示設定），沒有則回傳 null */
+const stripRes = (R) => { const { view, stale, _loc, _np, ...results } = R; return results; };
 async function analysisPayload() {
   const R = state.results;
-  if (!R || R.stale || !state.mesh) return null;
+  const valid = !!R && !R.stale;
+  // 工況：與目前網格相同者連同結果一起儲存；網格已變更者只存摘要
+  const caseList = cases.map((c) => ({
+    name: c.name, page: c.page, step: c.step, sum: c.sum, desc: c.desc,
+    ...(c.mesh === state.mesh && c.R ? (valid && c.R === R ? { cur: true } : { results: stripRes(c.R) }) : {}),
+  }));
+  if (!state.mesh || (!valid && !caseList.some((c) => c.cur || c.results))) return caseList.length ? packData({ cases: caseList }) : null;
   const { resultMeshes, wireNodes, wireParts, restored, ...mesh } = state.mesh;
-  const { view, stale, _loc, _np, ...results } = R;
   return packData({
-    mesh, results,
+    mesh, results: valid ? stripRes(R) : null, cases: caseList,
     ui: {
       step: state.step, resultType: state.resultType, deformScale: state.deformScale, animType: $('animType').value,
       secOn: $('secOn').checked, secAxis: state.secAxis, secPos: $('secPos').value, secFlip: $('secFlip').checked,
@@ -2156,13 +2174,13 @@ async function saveProject() {
   let size = 0, withRes = false;
   const name = await saveNamed({
     title: '儲存專案', def: projName(), ext: PROJECT_EXT, mime: 'application/json', desc: 'MecSim 專案檔',
-    hint: state.results && !state.results.stale
-      ? '包含 STEP 幾何、材料、邊界條件、零件結合、分析設定，以及網格與模擬結果（開啟後可直接查看）。'
-      : '包含 STEP 幾何、材料、邊界條件、零件結合與分析設定（目前沒有模擬結果）。',
+    hint: (state.results && !state.results.stale
+      ? '包含 STEP 幾何、材料、邊界條件、零件結合、分析設定，以及網格與模擬結果（開啟後可直接查看）'
+      : '包含 STEP 幾何、材料、邊界條件、零件結合與分析設定（目前沒有模擬結果）') + (cases.length ? `，以及 ${cases.length} 個工況。` : '。'),
     makeBlob: async (n) => {
       const P = serializeProject(state, n, currentSettings());
       const A = await analysisPayload();
-      if (A) { P.analysis = A; withRes = true; }
+      if (A) { P.analysis = A; withRes = !!(state.results && !state.results.stale) || cases.length > 0; }
       const json = JSON.stringify(P);
       size = json.length;
       return new Blob([json], { type: 'application/json' });
@@ -2170,16 +2188,25 @@ async function saveProject() {
   });
   if (!name) return;
   $('projName').value = name;
-  log(`已儲存專案：${safeFileName(name)}${PROJECT_EXT}（${size > 1048576 ? `${(size / 1048576).toFixed(1)} MB` : `${(size / 1024).toFixed(0)} KB`}${withRes ? '，含模擬結果' : ''}）`);
+  log(`已儲存專案：${safeFileName(name)}${PROJECT_EXT}（${size > 1048576 ? `${(size / 1048576).toFixed(1)} MB` : `${(size / 1024).toFixed(0)} KB`}${withRes ? `，含${[state.results && !state.results.stale ? '模擬結果' : '', cases.length ? `${cases.length} 個工況` : ''].filter(Boolean).join('與')}` : ''}）`);
 }
 
 /** 由專案檔還原網格與結果，回傳是否成功 */
 async function restoreAnalysis(pk) {
   const A = await unpackData(pk);
+  if (A.mesh && A.mesh.display.length !== state.parts.length) throw new Error('零件數與結果不符');
+  if (A.mesh) installMesh({ ...A.mesh, restored: true });
+  if (A.results) state.results = { ...A.results, page: A.results.page || 'fea', stale: false, view: buildResultView(A.results) };
+  // 工況
+  cases.length = 0;
+  for (const c of A.cases || []) {
+    let R = null;
+    if (c.cur && state.results) R = state.results;
+    else if (c.results && A.mesh) R = { ...c.results, page: c.page, stale: false, view: buildResultView(c.results) };
+    cases.push({ name: c.name, page: c.page, step: c.step || 0, sum: c.sum || [], desc: c.desc || '', R, mesh: R ? state.mesh : null });
+  }
+  if (!A.results) return null;
   const pg = A.results.page || 'fea';
-  if (A.mesh.display.length !== state.parts.length) throw new Error('零件數與結果不符');
-  installMesh({ ...A.mesh, restored: true });
-  state.results = { ...A.results, page: pg, stale: false, view: buildResultView(A.results) };
   const U = A.ui || {};
   state.step = Math.min(Math.max(0, U.step ?? A.results.steps.length - 1), A.results.steps.length - 1);
   if (U.resultType) { state.resultType = U.resultType; $('resType').value = U.resultType; }
@@ -2234,6 +2261,8 @@ async function openProject(file) {
   for (const [k, el] of [['meshMethod', 'meshMethod'], ['meshSize', 'meshSize'], ['anaType', 'anaType'], ['loadFactor', 'loadFactor'], ['nSteps', 'nSteps'], ['tol', 'tol'], ['bands', 'bands']])
     if (S[k] !== undefined) $(el).value = S[k];
   viewer.setColormap(colormap, +$('bands').value);
+  if (S.tetMod !== undefined) $('tetMod').checked = !!S.tetMod;
+  if (S.autoMesh !== undefined) $('autoMesh').checked = !!S.autoMesh;
   if (S.insertion) setInsertionState(S.insertion);
   if (S.thermal) { $('thType').value = S.thermal.type || 'steady'; $('thT0').value = S.thermal.T0 ?? 25; $('thTime').value = S.thermal.time ?? 600; $('thSteps').value = S.thermal.steps ?? 30; $('thStress').checked = !!S.thermal.stress; $('thTref').value = S.thermal.Tref ?? 25; $('thStressAll').checked = !!S.thermal.stressAll; $('cpOn').checked = !!S.thermal.cpOn; $('cpRa').value = S.thermal.cpRa ?? 1.6; $('phOn').checked = !!S.thermal.phOn; $('phTime').value = S.thermal.phTime ?? 1; $('phBeta').value = S.thermal.phBeta ?? 0.9; }
   if (S.ins3) { const { part, ...rest } = S.ins3; Object.assign(state.ins3, rest, { partId: ordered[part]?.id ?? null }); }
@@ -2242,10 +2271,12 @@ async function openProject(file) {
   state.selectedPartId = ordered[0]?.id ?? null;
   viewer.setParts(state.parts);
   let resPage = null;
+  cases.length = 0;
   if (P.analysis) {
     try { resPage = await restoreAnalysis(P.analysis); }
-    catch (e) { state.mesh = null; state.results = null; viewer.clearResultMeshes(); log(`無法還原模擬結果（${e.message}），請重新執行模擬`, 'w'); console.error(e); }
+    catch (e) { state.mesh = null; state.results = null; cases.length = 0; viewer.clearResultMeshes(); log(`無法還原模擬結果（${e.message}），請重新執行模擬`, 'w'); console.error(e); }
   }
+  if (cases.length) log(`已還原 ${cases.length} 個工況${cases.some((c) => !c.R) ? '（部分工況只有摘要數值，無法檢視結果圖）' : ''}`);
   if (resPage && resPage !== state.page) setPage(resPage);
   if (resPage) setMode('result');
   renderAll();

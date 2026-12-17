@@ -352,6 +352,24 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   let sprChanges = 0, sprFrozen = false;
   const STAB = 1e-6; // 穩定化勁度比例（僅防止剛體模態，不應承受實質負載）
   let ntsChanges = 0;
+  // 修正型 TET10（B-bar，元素常數體積應變 = P2/P0 混合）：避免塑性流動（近不可壓縮）時的體積鎖死
+  // 只用在塑性分析或近不可壓縮材料（ν ≥ 0.45）：一般可壓縮彈性用 B-bar 會稍微偏軟
+  const bbarOn = !!setup.bbar && mesh.type === 'tet10' && (plastic || materials.some((m) => m.nu >= 0.45));
+  const bbPart = materials.map((m) => plastic || m.nu >= 0.45);
+  let bbArr = null;
+  if (bbarOn) {
+    bbArr = new Float64Array(nA * nen * 3);
+    for (let ai = 0; ai < nA; ai++) {
+      let V = 0;
+      for (let g = 0; g < ng; g++) {
+        const gi = ai * ng + g, w = geo.wdet[gi];
+        V += w;
+        for (let q = 0; q < nen * 3; q++) bbArr[ai * nen * 3 + q] += w * geo.dNdx[gi * nen * 3 + q];
+      }
+      for (let q = 0; q < nen * 3; q++) bbArr[ai * nen * 3 + q] /= V;
+    }
+  }
+  const Bm = bbarOn ? new Float64Array(6 * 3 * nen) : null;
   const assemble = (u, wantK, updateContact = false) => {
     if (updateContact) sprChanges = 0;
     const fint = new Float64Array(nDof);
@@ -360,6 +378,10 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       const mat = mats[elemPart[act[ai]]];
       const on = ai * nen;
       if (wantK) Ke.fill(0);
+      let thBar = 0;
+      const bbE = bbarOn && bbPart[elemPart[act[ai]]];
+      const bb = bbE ? bbArr.subarray(ai * nen * 3, ai * nen * 3 + nen * 3) : null;
+      if (bbE) for (let a = 0; a < nen; a++) { const p = 3 * actElems[on + a]; thBar += bb[3 * a] * u[p] + bb[3 * a + 1] * u[p + 1] + bb[3 * a + 2] * u[p + 2]; }
       for (let g = 0; g < ng; g++) {
         const gi = ai * ng + g;
         const dn = geo.dNdx.subarray(gi * nen * 3, gi * nen * 3 + nen * 3);
@@ -372,6 +394,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
           eps[0] += dx * ux; eps[1] += dy * uy; eps[2] += dz * uz;
           eps[3] += dy * ux + dx * uy; eps[4] += dz * uy + dy * uz; eps[5] += dz * ux + dx * uz;
         }
+        if (bbE) { const corr = (thBar - eps[0] - eps[1] - eps[2]) / 3; eps[0] += corr; eps[1] += corr; eps[2] += corr; }
         if (thermal) {
           const al = thermal.alpha[elemPart[act[ai]]] || 0;
           if (al) {
@@ -391,8 +414,27 @@ export function solveStatic(mesh, setup, progress = () => {}) {
           fint[p] += w * (dx * sig[0] + dy * sig[3] + dz * sig[5]);
           fint[p + 1] += w * (dy * sig[1] + dx * sig[3] + dz * sig[4]);
           fint[p + 2] += w * (dz * sig[2] + dy * sig[4] + dx * sig[5]);
+          if (bbE) { const tr3 = (w * (sig[0] + sig[1] + sig[2])) / 3; fint[p] += tr3 * (bb[3 * a] - dx); fint[p + 1] += tr3 * (bb[3 * a + 1] - dy); fint[p + 2] += tr3 * (bb[3 * a + 2] - dz); }
         }
         if (!wantK) continue;
+        if (bbE) {
+          // 明確組出 B̄（6 × 3nen），Ke += B̄ᵀ·Dt·B̄·w
+          const C = 3 * nen;
+          Bm.fill(0);
+          for (let a = 0; a < nen; a++) {
+            const dx = dn[3 * a], dy = dn[3 * a + 1], dz = dn[3 * a + 2];
+            const c0 = (bb[3 * a] - dx) / 3, c1 = (bb[3 * a + 1] - dy) / 3, c2 = (bb[3 * a + 2] - dz) / 3, j = 3 * a;
+            Bm[j] = dx + c0; Bm[j + 1] = c1; Bm[j + 2] = c2;
+            Bm[C + j] = c0; Bm[C + j + 1] = dy + c1; Bm[C + j + 2] = c2;
+            Bm[2 * C + j] = c0; Bm[2 * C + j + 1] = c1; Bm[2 * C + j + 2] = dz + c2;
+            Bm[3 * C + j] = dy; Bm[3 * C + j + 1] = dx;
+            Bm[4 * C + j + 1] = dz; Bm[4 * C + j + 2] = dy;
+            Bm[5 * C + j] = dz; Bm[5 * C + j + 2] = dx;
+          }
+          for (let k = 0; k < 6; k++) for (let j = 0; j < C; j++) { let v = 0; for (let m = 0; m < 6; m++) v += Dt[6 * k + m] * Bm[m * C + j]; DB[k * C + j] = v; }
+          for (let i = 0; i < C; i++) for (let j = 0; j < C; j++) { let v = 0; for (let k = 0; k < 6; k++) v += Bm[k * C + i] * DB[k * C + j]; Ke[i * C + j] += w * v; }
+          continue;
+        }
         // DB = Dt · B
         for (let a = 0; a < nen; a++) {
           const dx = dn[3 * a], dy = dn[3 * a + 1], dz = dn[3 * a + 2];
