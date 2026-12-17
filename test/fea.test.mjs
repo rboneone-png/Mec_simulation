@@ -9,7 +9,7 @@ import { buildLoads } from '../src/fea/bc.js';
 import { solveStatic } from '../src/fea/solver.js';
 import { hardeningTable } from '../src/fea/plasticity.js';
 import { pressFit, snapFit } from '../src/insertion.js';
-import { solveThermal, buildThermalLoads, interfaceConductance, elecPower, solveElectric, jouleHeat } from '../src/fea/thermal.js';
+import { solveThermal, buildThermalLoads, interfaceConductance, elecPower, solveElectric, jouleHeat, volumeHeat, natConvCoef } from '../src/fea/thermal.js';
 import { meshSeparately } from '../src/fea/mesh-separate.js';
 import { createNTS } from '../src/fea/nts.js';
 import { MATERIALS } from '../src/materials.js';
@@ -227,6 +227,43 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   const rbk = solveStatic(mesh, { materials: [st], fixed: Lb2.fixed, F: Lb2.F, tol: 1e-9, eigen: { kind: 'buckling', n: 2 } });
   const Pcr = (Math.PI ** 2 * steel.E * I) / (4 * L * L);
   check('  挫屈負載倍數 × 1000 N = π²EI/(4L²) [N]', rbk.steps[0].factor * 1000, Pcr, 0.03);
+}
+
+// ---------- 1f. 熱流補強：體積發熱、溫度相關 k、時變熱源、自然對流 ----------
+{
+  console.log('\n[熱流補強] 鋼棒 200×20×20：一端 20 °C 定溫，其餘絕熱，體積發熱 10 W');
+  const mesh = hexMesh(beam, { size: 5, order: 2 });
+  const X = mesh.nodes, nN = X.length / 3;
+  const mat = { name: 'steel', k: 50, cp: 486, rho: 7850 };
+  const base = buildThermalLoads(mesh, [{ name: 'cold', type: 'temp', T: 20, faces: [faceAt(beam[0], 0, -1)] }]);
+  const vh = volumeHeat(mesh, [0], 10);
+  check('  體積發熱：總功率 [W]', vh.Q.reduce((a, v) => a + v, 0), 10, 1e-9);
+  const tipT = (r) => { let s2 = 0, c = 0; const T = r.steps[r.steps.length - 1].T; for (let n = 0; n < nN; n++) if (X[3 * n] > 200 - 1e-6) { s2 += T[n]; c++; } return s2 / c; };
+  const ldv = { ...base, Q: vh.Q };
+  const dT0 = (10 / 80000) * 200 ** 2 / (2 * 0.05); // q'''L²/(2k) = 50 °C
+  check('  體積發熱：自由端溫升 q‴L²/(2k)', tipT(solveThermal(mesh, { materials: [mat], ...ldv })) - 20, dT0, 2e-3);
+  // 溫度相關 k(T) = k₀(1 + β(T − 20))：Kirchhoff 轉換 ΔT + β/2·ΔT² = 50
+  const beta = 0.005, dTk = (-1 + Math.sqrt(1 + 2 * beta * dT0)) / beta;
+  const rk = solveThermal(mesh, { materials: [{ ...mat, bk: beta }], ...ldv });
+  check('  溫度相關 k：自由端溫升（Kirchhoff 解）', tipT(rk) - 20, dTk, 2e-3);
+  // 時變熱源：開關 50% 的穩態 = 平均功率
+  const ldo = { ...base, Q: new Float64Array(nN), Qvar: [{ Q: vh.Q, prof: { type: 'onoff', period: 10, ton: 5 } }] };
+  check('  時變熱源（50% 開關）穩態 = 平均功率', tipT(solveThermal(mesh, { materials: [mat], ...ldo })) - 20, dT0 / 2, 2e-3);
+  // 暫態斜坡：t ≤ tr 時總熱量 = ∫P dt（絕熱棒、無定溫：以極小對流避免奇異）
+  const ldr = buildThermalLoads(mesh, [{ name: 'c', type: 'conv', h: 1e-9, Tinf: 0, faces: [faceAt(beam[0], 0, -1)] }]);
+  const rr = solveThermal(mesh, { materials: [mat], ...ldr, Q: new Float64Array(nN), Qvar: [{ Q: vh.Q, prof: { type: 'ramp', tr: 100 } }], transient: true, T0: 0, time: 100, steps: 50 });
+  const mcp = 7850e-9 * 486 * 80000; // J/K
+  const Tm = rr.steps[50].T.reduce((a, v) => a + v, 0) / nN;
+  check('  斜坡熱源暫態：平均溫升 = ∫P dt /(m·cp)（backward Euler）', Tm, (10 * 100) / 2 / mcp, 0.03);
+  // 自然對流係數：垂直板 L = 100 mm、ΔT = 50 K
+  const soup = Float32Array.from([0, 0, 0, 100, 0, 0, 100, 0, 100, 0, 0, 0, 100, 0, 100, 0, 0, 100]);
+  const hRef = (0.59 * 0.0262 / 0.1) * Math.pow((9.81 / 298.15) * 1e-3 * 50 / (1.57e-5 * 2.22e-5), 0.25);
+  check('  自然對流（垂直板 100 mm、ΔT 50 K）h [W/m²K]', natConvCoef(soup, [0, 0, -1], 25) * Math.pow(50, 0.25), hRef, 1e-9);
+  // 全部外表面自然對流 + 體積發熱：熱平衡（散熱 = 發熱）
+  const all = beam[0].faces.map((f, i) => ({ part: 0, faceId: i, soup: f }));
+  const lda = buildThermalLoads(mesh, [{ name: 'nc', type: 'conv', auto: true, gdir: [0, 0, -1], Tinf: 25, faces: all }]);
+  const ra = solveThermal(mesh, { materials: [mat], ...lda, Q: vh.Q });
+  check('  自然對流：散熱量 = 發熱量 [W]', -ra.steps[0].qconv, 10, 2e-3);
 }
 
 // ---------- 2. 單軸拉伸（彈塑性，TET10） ----------

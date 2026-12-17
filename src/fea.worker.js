@@ -8,7 +8,7 @@ import { solveStatic } from './fea/solver.js';
 import { detectInterfaces, applyInterfaces } from './fea/contact.js';
 import { meshSeparately } from './fea/mesh-separate.js';
 import { createNTS } from './fea/nts.js';
-import { solveThermal, buildThermalLoads, interfaceConductance, solveElectric, jouleHeat } from './fea/thermal.js';
+import { solveThermal, buildThermalLoads, interfaceConductance, solveElectric, jouleHeat, volumeHeat } from './fea/thermal.js';
 
 let mesh = null;
 
@@ -180,16 +180,45 @@ function solveThermalJob(data, progress) {
     ? interfaceConductance(mesh, mesh.interfaces, split.copies, (a, b) => settings[`${Math.min(a, b)}-${Math.max(a, b)}`]?.hc || 0)
     : null;
   progress({ stage: '套用熱邊界條件', frac: 0.01 });
-  const ld = buildThermalLoads(work, data.bcs.filter((b) => !['fixed', 'volt', 'curr'].includes(b.type)));
+  const ld = buildThermalLoads(work, data.bcs.filter((b) => !['fixed', 'volt', 'curr', 'vheat'].includes(b.type)));
+  const nTh = split.nodes.length / 3, nenT = split.elems.length / mesh.elemPart.length;
+  // 熱源清單（熱阻報告用）：名稱、功率、節點
+  const sources = [];
+  for (const b of data.bcs.filter((x) => x.type === 'heat')) {
+    const nodes = new Set();
+    for (const f of b.faces) work.mapFace(f, (nw) => { for (const [n] of nw) nodes.add(n); });
+    sources.push({ name: b.name, P: b.Pw, nodes });
+  }
+  // 體積發熱（依零件體積分配）
+  for (const b of data.bcs.filter((x) => x.type === 'vheat')) {
+    const vh = volumeHeat(work, b.parts, b.P || 0);
+    if (!(vh.V > 0)) { ld.warnings.push(`體積發熱「${b.name}」：找不到所選零件的元素`); continue; }
+    if (b.prof && b.prof.type !== 'const') ld.Qvar.push({ Q: vh.Q, prof: b.prof, name: b.name });
+    else for (let n = 0; n < nTh; n++) ld.Q[n] += vh.Q[n];
+    ld.totalPower += b.P || 0;
+    const set = new Set(b.parts), nodes = new Set();
+    for (let e = 0; e < mesh.elemPart.length; e++) if (set.has(mesh.elemPart[e])) for (let k = 0; k < nenT; k++) nodes.add(split.elems[e * nenT + k]);
+    sources.push({ name: b.name, P: b.P || 0, nodes });
+  }
   // 通電：先解電位場（原網格、導體元素），焦耳熱依元素對應加到熱網格節點
   const ebcs = data.bcs.filter((b) => b.type === 'volt' || b.type === 'curr');
   let electric = null;
-  if (ebcs.length) {
-    const el = solveElectric(mesh, mats.map((m) => m.re), ebcs, (p) => progress({ ...p, stage: `電位場：${p.stage}`, frac: 0.02 }));
-    const jh = jouleHeat(mesh, el.phi, el.sigma, el.cond);
+  const Qbase = Float64Array.from(ld.Q);
+  const are = mats.map((m) => Number(m.are) || 0);
+  const tcoup = ebcs.length && are.some((v) => v);
+  // 電阻率隨溫度：ρ(T) = ρ₀·(1 + α_R·(T − 20)) → 元素電導倍率
+  const eFacOf = (Tn) => {
+    if (!tcoup || !Tn) return null;
+    const f = new Float64Array(mesh.elemPart.length);
+    for (let e = 0; e < f.length; e++) { let t = 0; for (let k = 0; k < nenT; k++) t += Tn[split.elems[e * nenT + k]]; t /= nenT; f[e] = 1 / Math.max(0.05, 1 + are[mesh.elemPart[e]] * (t - 20)); }
+    return f;
+  };
+  const runElectric = (Tn) => {
+    const eFac = eFacOf(Tn);
+    const el = solveElectric(mesh, mats.map((m) => m.re), ebcs, (p) => progress({ ...p, stage: `電位場：${p.stage}`, frac: 0.02 }), eFac);
+    const jh = jouleHeat(mesh, el.phi, el.sigma, el.cond, eFac);
+    ld.Q.set(Qbase);
     for (let i = 0; i < jh.load.length; i++) ld.Q[split.elems[i]] += jh.load[i];
-    ld.totalPower += jh.P;
-    const nTh = split.nodes.length / 3;
     const phi = new Float32Array(nTh), J = new Float32Array(nTh);
     for (let i = 0; i < split.elems.length; i++) { phi[split.elems[i]] = el.phi[mesh.elems[i]]; J[split.elems[i]] = jh.J[mesh.elems[i]]; }
     const dV = el.Vfix[1] - el.Vfix[0];
@@ -197,10 +226,40 @@ function solveThermalJob(data, progress) {
     for (let n = 0; n < el.phi.length; n++) { vmax = Math.max(vmax, el.phi[n]); vmin = Math.min(vmin, el.phi[n]); }
     const span = dV > 0 ? dV : vmax - vmin;
     const I = el.Iin > 0 ? el.Iin : span > 0 ? jh.P / span : 0;
-    electric = { phi, J, P: jh.P, I, dV: span, R: I > 0 ? span / I : 0, conductors: el.cond.reduce((a, b) => a + b, 0) };
+    electric = { phi, J, P: jh.P, I, dV: span, R: I > 0 ? span / I : 0, conductors: el.cond.reduce((a, b) => a + b, 0), tcoupled: !!tcoup };
+    return { el, jh };
+  };
+  if (ebcs.length) {
+    const { el, jh } = runElectric(null);
     ld.warnings.push(...el.warnings);
+    const nodes = new Set();
+    for (let e = 0; e < mesh.elemPart.length; e++) if (el.cond[mesh.elemPart[e]]) for (let k = 0; k < nenT; k++) nodes.add(split.elems[e * nenT + k]);
+    sources.push({ name: '焦耳熱（通電）', P: jh.P, nodes, joule: true });
   }
-  const r = solveThermal(work, { ...data.setup, ...ld, iface }, (p) => progress({ ...p, frac: (p.frac || 0) * (data.stress ? 0.6 : 1) }));
+  const thSetup = { ...data.setup, ...ld, iface };
+  let r;
+  if (tcoup && !data.setup.transient) {
+    // 穩態電熱耦合：電位場 ⇄ 溫度場 反覆計算到溫度收斂
+    let Tprev = null, it = 0;
+    for (; it < 12; it++) {
+      r = solveThermal(work, thSetup, (p) => progress({ ...p, stage: `電熱耦合 ${it + 1}：${p.stage}`, frac: (p.frac || 0) * (data.stress ? 0.6 : 1) }));
+      const Tn = r.steps[r.steps.length - 1].T;
+      let d = 0, rng = 1;
+      if (Tprev) for (let n = 0; n < nTh; n++) { d = Math.max(d, Math.abs(Tn[n] - Tprev[n])); rng = Math.max(rng, Math.abs(Tn[n])); }
+      if (Tprev && d < 1e-4 * rng) break;
+      Tprev = Tn;
+      runElectric(Tn);
+    }
+    electric.iterations = it + 1;
+  } else if (tcoup) {
+    // 暫態：每個時間步以前一步溫度更新電阻率與焦耳熱
+    thSetup.onStep = (Tc) => { runElectric(Tc); };
+    r = solveThermal(work, thSetup, (p) => progress({ ...p, frac: (p.frac || 0) * (data.stress ? 0.6 : 1) }));
+  } else r = solveThermal(work, thSetup, (p) => progress({ ...p, frac: (p.frac || 0) * (data.stress ? 0.6 : 1) }));
+  if (electric) { const src = sources.find((x) => x.joule); if (src) src.P = electric.P; ld.totalPower += electric.P; }
+  // 熱源溫度（熱阻報告）
+  const Tlast = r.steps[r.steps.length - 1].T;
+  r.sources = sources.map((x) => { let mx = -Infinity, sum = 0, c = 0; for (const n of x.nodes) { mx = Math.max(mx, Tlast[n]); sum += Tlast[n]; c++; } return { name: x.name, P: x.P, Tmax: mx, Tavg: c ? sum / c : 0 }; });
   r.warnings = [...ld.warnings, ...r.warnings];
   r.totalPower = ld.totalPower;
   if (electric) r.electric = electric;

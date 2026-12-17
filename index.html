@@ -47,6 +47,9 @@
           <label class="thermal-only">cp 比熱 [J/kg·K]<input id="matCp" type="number" step="any" /></label>
           <label class="thermal-only">α 線膨脹係數 [10⁻⁶/K]<input id="matAlpha" type="number" step="any" /></label>
           <label class="thermal-only">電阻率 [µΩ·cm]（空白＝絕緣）<input id="matRe" type="number" step="any" min="0" placeholder="絕緣體" /></label>
+          <label class="thermal-only" title="電阻率隨溫度：ρ(T) = ρ₀·(1 + α_R·(T − 20 °C))；銅約 0.0039、鋁 0.0039、碳鋼 0.005、不鏽鋼 0.001">電阻溫度係數 α_R [1/K]<input id="matAre" type="number" step="any" /></label>
+          <label class="thermal-only" title="k(T) = k₀·(1 + βk·(T − 20 °C))；填每升高 100 °C 的變化百分比，例如 −10 表示 100 °C 時 k 降 10%">k 溫度變化 [%/100 °C]<input id="matBk" type="number" step="any" placeholder="0（定值）" /></label>
+          <label class="thermal-only" title="cp(T) = cp₀·(1 + βc·(T − 20 °C))；填每升高 100 °C 的變化百分比">cp 溫度變化 [%/100 °C]<input id="matBc" type="number" step="any" placeholder="0（定值）" /></label>
           <label>零件質量<span class="readout" id="matMass">—</span></label>
         </div>
         <div class="note" id="matNote" hidden></div>
@@ -89,6 +92,7 @@
           <button class="btn sm mech-only th-stress-show" data-add="fixed">＋ 固定約束</button>
           <button class="btn sm thermal-only" data-add="temp">＋ 固定溫度</button>
           <button class="btn sm thermal-only" data-add="heat">＋ 熱流入</button>
+          <button class="btn sm thermal-only" data-add="vheat" title="零件內部均勻發熱（晶片、電阻、線圈），選取該零件任一面即可">＋ 體積發熱</button>
           <button class="btn sm thermal-only" data-add="conv">＋ 對流</button>
           <button class="btn sm thermal-only" data-add="rad">＋ 熱輻射</button>
           <button class="btn sm thermal-only" data-add="volt" title="通電：指定面的電位（例如接地 0 V）">＋ 電位</button>
@@ -207,6 +211,7 @@
           <button class="btn sm ghost" id="probeClear">清除探針</button>
         </div>
         <div id="probeList" class="probe-list"></div>
+        <canvas id="probeTChart" class="chart" hidden></canvas>
         <canvas id="pathChart" class="chart" hidden></canvas>
         <div class="note" style="color:var(--text-dim);font-size:11px">有 2 個以上探針時，畫出 P1 → P2 直線上的分布（取最近節點；穿過空隙處自動略過）。</div>
 
