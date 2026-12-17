@@ -157,6 +157,14 @@
         <div class="grid2">
           <label class="full">顯示量<select id="resType">
             <option value="vm">von Mises 應力 [MPa]</option>
+            <optgroup label="應力">
+            <option value="s1">最大主應力 σ1 [MPa]</option>
+            <option value="s2">中間主應力 σ2 [MPa]</option>
+            <option value="s3">最小主應力 σ3 [MPa]</option>
+            <option value="tmax">最大剪應力 τmax [MPa]</option>
+            <option value="sx">應力 σx [MPa]</option><option value="sy">應力 σy [MPa]</option><option value="sz">應力 σz [MPa]</option>
+            <option value="txy">剪應力 τxy [MPa]</option><option value="tyz">剪應力 τyz [MPa]</option><option value="txz">剪應力 τxz [MPa]</option>
+            </optgroup>
             <option value="umag">總位移 [mm]</option>
             <option value="ux">位移 Ux [mm]</option>
             <option value="uy">位移 Uy [mm]</option>
@@ -176,6 +184,15 @@
           </select></label>
           <label class="check" style="align-self:end"><input id="showMinMax" type="checkbox" checked /> 標示最大／最小</label>
         </div>
+
+        <div class="subhead">探針與路徑</div>
+        <div class="grid2">
+          <label class="check"><input id="probeOn" type="checkbox" /> 探針模式（點擊結果加入）</label>
+          <button class="btn sm ghost" id="probeClear">清除探針</button>
+        </div>
+        <div id="probeList" class="probe-list"></div>
+        <canvas id="pathChart" class="chart" hidden></canvas>
+        <div class="note" style="color:var(--text-dim);font-size:11px">有 2 個以上探針時，畫出 P1 → P2 直線上的分布（取最近節點；穿過空隙處自動略過）。</div>
 
         <div class="subhead">剖面</div>
         <div class="grid2">

@@ -16,7 +16,36 @@ const BC_LABEL = { fixed: '固定約束', force: '力', pressure: '壓力', disp
 const THERMAL_BC = new Set(['temp', 'heat', 'conv', 'rad', 'volt', 'curr']);
 const BC_COLOR = { fixed: new THREE.Color('#2f7bff'), force: new THREE.Color('#ff5a4f'), pressure: new THREE.Color('#ff8a3d'), push: new THREE.Color('#2fbf71'), disp: new THREE.Color('#00c2a8'), torque: new THREE.Color('#d05cff'), gravity: new THREE.Color('#9aa5b1'), centrif: new THREE.Color('#ff7eb6'), bearing: new THREE.Color('#ffb020'), bolt: new THREE.Color('#8fd14f'), temp: new THREE.Color('#e0457b'), heat: new THREE.Color('#ff9f1c'), conv: new THREE.Color('#22b8cf'), rad: new THREE.Color('#b07cff'), volt: new THREE.Color('#ffd43b'), curr: new THREE.Color('#ff6b6b') };
 const MESH_NAME = { hex20: 'HEX20 貼體六面體（二次）', hex8: 'HEX8 貼體六面體', tet: 'TET10 四面體', voxel: 'HEX8 體素', tet10: 'TET10 四面體' };
-const RES_LABEL = { vm: 'von Mises 應力 [MPa]', umag: '總位移 [mm]', ux: '位移 Ux [mm]', uy: '位移 Uy [mm]', uz: '位移 Uz [mm]', pe: '等效塑性應變 PEEQ', cp: '接觸壓力 [MPa]', temp: '溫度 [°C]', hflux: '熱通量 [W/m²]', volt: '電位 [V]', jden: '電流密度 [A/mm²]' };
+const RES_LABEL = { vm: 'von Mises 應力 [MPa]', umag: '總位移 [mm]', ux: '位移 Ux [mm]', uy: '位移 Uy [mm]', uz: '位移 Uz [mm]', pe: '等效塑性應變 PEEQ', cp: '接觸壓力 [MPa]', temp: '溫度 [°C]', hflux: '熱通量 [W/m²]', volt: '電位 [V]', jden: '電流密度 [A/mm²]', s1: '最大主應力 σ1 [MPa]', s2: '中間主應力 σ2 [MPa]', s3: '最小主應力 σ3 [MPa]', tmax: '最大剪應力 τmax [MPa]', sx: '應力 σx [MPa]', sy: '應力 σy [MPa]', sz: '應力 σz [MPa]', txy: '剪應力 τxy [MPa]', tyz: '剪應力 τyz [MPa]', txz: '剪應力 τxz [MPa]' };
+const SIG_TYPES = ['s1', 's2', 's3', 'tmax', 'sx', 'sy', 'sz', 'txy', 'tyz', 'txz'];
+const RES_UNIT = { vm: ' MPa', pe: '', cp: ' MPa', temp: ' °C', hflux: ' W/m²', volt: ' V', jden: ' A/mm²', umag: ' mm', ux: ' mm', uy: ' mm', uz: ' mm', s1: ' MPa', s2: ' MPa', s3: ' MPa', tmax: ' MPa', sx: ' MPa', sy: ' MPa', sz: ' MPa', txy: ' MPa', tyz: ' MPa', txz: ' MPa' };
+
+/** 對稱應力張量的主應力（三角函數解析解），回傳 [σ1 ≥ σ2 ≥ σ3] */
+function principal(sx, sy, sz, txy, tyz, txz) {
+  const I1 = sx + sy + sz;
+  const p = I1 / 3, a = sx - p, b = sy - p, c = sz - p;
+  const J2 = (a * a + b * b + c * c) / 2 + txy * txy + tyz * tyz + txz * txz;
+  if (J2 < 1e-30) return [p, p, p];
+  const J3 = a * b * c + 2 * txy * tyz * txz - a * tyz * tyz - b * txz * txz - c * txy * txy;
+  const r = Math.max(-1, Math.min(1, (J3 / 2) * Math.pow(3 / J2, 1.5)));
+  const th = Math.acos(r) / 3, R = 2 * Math.sqrt(J2 / 3);
+  return [p + R * Math.cos(th), p + R * Math.cos(th - (2 * Math.PI) / 3), p + R * Math.cos(th + (2 * Math.PI) / 3)].sort((x, y) => y - x);
+}
+const pCache = new WeakMap();
+/** 各節點主應力（依步驟快取）：Float32Array(n*4) = σ1, σ2, σ3, τmax */
+function principalOf(s) {
+  let P = pCache.get(s);
+  if (P) return P;
+  const S = s.sig, nn = S.length / 6;
+  P = new Float32Array(nn * 4);
+  for (let n = 0; n < nn; n++) {
+    const o = 6 * n;
+    const [a, b, c] = principal(S[o], S[o + 1], S[o + 2], S[o + 3], S[o + 4], S[o + 5]);
+    P[4 * n] = a; P[4 * n + 1] = b; P[4 * n + 2] = c; P[4 * n + 3] = (a - c) / 2;
+  }
+  pCache.set(s, P);
+  return P;
+}
 
 const state = {
   files: [], // { name, bytes }
@@ -191,6 +220,8 @@ function valueAt(n) {
     case 'hflux': return s.q ? s.q[n] : 0;
     case 'volt': return state.results.electric ? state.results.electric.phi[n] : 0;
     case 'jden': return state.results.electric ? state.results.electric.J[n] : 0;
+    case 's1': case 's2': case 's3': case 'tmax': return s.sig ? principalOf(s)[4 * n + ['s1', 's2', 's3', 'tmax'].indexOf(state.resultType)] : 0;
+    case 'sx': case 'sy': case 'sz': case 'txy': case 'tyz': case 'txz': return s.sig ? s.sig[6 * n + ['sx', 'sy', 'sz', 'txy', 'tyz', 'txz'].indexOf(state.resultType)] : 0;
     case 'umag': return Math.hypot(defU(n, 0), defU(n, 1), defU(n, 2));
     case 'ux': return defU(n, 0);
     case 'uy': return defU(n, 1);
@@ -418,14 +449,142 @@ function updateLabels() {
       if (v < vMin) { vMin = v; nMin = n; }
     }
   }
-  if (nMax < 0) { viewer.setLabels(null); return; }
-  const unit = { vm: ' MPa', pe: '', cp: ' MPa', temp: ' °C', hflux: ' W/m²', volt: ' V', jden: ' A/mm²', umag: ' mm', ux: ' mm', uy: ' mm', uz: ' mm' }[state.resultType];
+  if (nMax < 0) { setProbeLabels([], []); return; }
+  const unit = RES_UNIT[state.resultType];
   const N = RV().nodes, P = (n) => { const rg = rigidOf(n); return [0, 1, 2].map((d) => N[3 * n + d] + (rg ? rg[d] : 0)); };
-  viewer.setLabels([
+  setProbeLabels([
     { pos: P(nMax), text: `MAX ${fmt(vMax, 4)}${unit}`, color: '#ff4d4d' },
     { pos: P(nMin), text: `MIN ${fmt(vMin, 4)}${unit}`, color: '#3d7bff' },
-  ]);
-  state.labelNodes = [nMax, nMax, nMin, nMin]; // sprite 與圓點各一
+  ], [nMax, nMax, nMin, nMin]); // sprite 與圓點各一
+}
+
+/** 合併最大／最小與探針標籤 */
+function setProbeLabels(list, nodes) {
+  const N = RV().nodes, unit = RES_UNIT[state.resultType];
+  const P = (n) => { const rg = rigidOf(n); return [0, 1, 2].map((d) => N[3 * n + d] + (rg ? rg[d] : 0)); };
+  for (const [i, pr] of probes().entries()) {
+    if (!state.results.used[pr.n]) continue;
+    list.push({ pos: P(pr.n), text: `P${i + 1}  ${fmt(valueAt(pr.n), 4)}${unit}`, color: '#ffd43b' });
+    nodes.push(pr.n, pr.n);
+  }
+  viewer.setLabels(list.length ? list : null);
+  state.labelNodes = nodes.length ? nodes : null;
+}
+
+// ---------- 探針與路徑 ----------
+/** 目前結果的探針（換新結果時清空） */
+function probes() {
+  if (state.probeFor !== state.results) { state.probeFor = state.results; state.probeList = []; }
+  return state.probeList;
+}
+function addProbe(n) {
+  const L = probes();
+  if (L.some((p) => p.n === n)) return;
+  if (L.length >= 8) L.shift();
+  L.push({ n });
+  repaint(); renderProbes();
+}
+/** 點位內插：找出包含該點的元素（角節點線性形狀函數），回傳目前顯示量的內插值；不在材料內回傳 null */
+function elemLocator() {
+  const R = state.results, m = { nodes: RV().nodes, elems: RV().elems, ep: state.mesh.elemPart, type: state.mesh.type };
+  const nen = m.elems.length / m.ep.length, isTet = m.type === 'tet10', nc = isTet ? 4 : 8;
+  if (R._loc?.key === m.elems) return R._loc.fn;
+  const N = m.nodes, ne = m.ep.length;
+  // 元素包圍盒的均勻格網
+  const bb = new Float32Array(ne * 6);
+  const G = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  for (let e = 0; e < ne; e++) {
+    const o = e * 6;
+    bb[o] = bb[o + 1] = bb[o + 2] = Infinity; bb[o + 3] = bb[o + 4] = bb[o + 5] = -Infinity;
+    for (let k = 0; k < nc; k++) { const n = m.elems[e * nen + k]; for (let d = 0; d < 3; d++) { const v = N[3 * n + d]; if (v < bb[o + d]) bb[o + d] = v; if (v > bb[o + 3 + d]) bb[o + 3 + d] = v; } }
+    for (let d = 0; d < 3; d++) { G[d] = Math.min(G[d], bb[o + d]); G[3 + d] = Math.max(G[3 + d], bb[o + 3 + d]); }
+  }
+  const res = Math.max(1, Math.round(Math.cbrt(ne / 2)));
+  const cs = [0, 1, 2].map((d) => (G[3 + d] - G[d]) / res || 1);
+  const cell = new Map();
+  const ci = (v, d) => Math.min(res - 1, Math.max(0, Math.floor((v - G[d]) / cs[d])));
+  for (let e = 0; e < ne; e++) {
+    const o = e * 6;
+    for (let i = ci(bb[o], 0); i <= ci(bb[o + 3], 0); i++) for (let j = ci(bb[o + 1], 1); j <= ci(bb[o + 4], 1); j++) for (let k = ci(bb[o + 2], 2); k <= ci(bb[o + 5], 2); k++) {
+      const key = (i * res + j) * res + k;
+      let L = cell.get(key); if (!L) cell.set(key, (L = [])); L.push(e);
+    }
+  }
+  const HS = [[-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1], [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]];
+  const P = (n, d) => N[3 * n + d];
+  const fn = (x) => {
+    for (let d = 0; d < 3; d++) if (x[d] < G[d] - 1e-9 || x[d] > G[3 + d] + 1e-9) return null;
+    const L = cell.get((ci(x[0], 0) * res + ci(x[1], 1)) * res + ci(x[2], 2)) || [];
+    for (const e of L) {
+      const o = e * 6;
+      if (x[0] < bb[o] - 1e-6 || x[0] > bb[o + 3] + 1e-6 || x[1] < bb[o + 1] - 1e-6 || x[1] > bb[o + 4] + 1e-6 || x[2] < bb[o + 2] - 1e-6 || x[2] > bb[o + 5] + 1e-6) continue;
+      if (!state.results.used[m.elems[e * nen]]) continue;
+      const c = Array.from({ length: nc }, (_, k) => m.elems[e * nen + k]);
+      let w;
+      if (isTet) {
+        // 重心座標
+        const [a, b, cc, dd] = c;
+        const v = (p0, p1, p2, p3) => { const A = [0, 1, 2].map((i) => p1[i] - p0[i]), B = [0, 1, 2].map((i) => p2[i] - p0[i]), C = [0, 1, 2].map((i) => p3[i] - p0[i]); return A[0] * (B[1] * C[2] - B[2] * C[1]) - A[1] * (B[0] * C[2] - B[2] * C[0]) + A[2] * (B[0] * C[1] - B[1] * C[0]); };
+        const X = (n) => [P(n, 0), P(n, 1), P(n, 2)];
+        const V = v(X(a), X(b), X(cc), X(dd));
+        if (!V) continue;
+        w = [v(x, X(b), X(cc), X(dd)) / V, v(X(a), x, X(cc), X(dd)) / V, v(X(a), X(b), x, X(dd)) / V, v(X(a), X(b), X(cc), x) / V];
+        if (w.some((q) => q < -1e-6)) continue;
+      } else {
+        // 三線性反映射（Newton）
+        const xi = [0, 0, 0];
+        let ok = false;
+        for (let it = 0; it < 12; it++) {
+          const f = [-x[0], -x[1], -x[2]], J = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+          for (let k = 0; k < 8; k++) {
+            const [sx, sy, sz] = HS[k], a1 = 1 + sx * xi[0], a2 = 1 + sy * xi[1], a3 = 1 + sz * xi[2];
+            const Nk = (a1 * a2 * a3) / 8, d0 = (sx * a2 * a3) / 8, d1 = (sy * a1 * a3) / 8, d2 = (sz * a1 * a2) / 8;
+            for (let d = 0; d < 3; d++) { const p = P(c[k], d); f[d] += Nk * p; J[d][0] += d0 * p; J[d][1] += d1 * p; J[d][2] += d2 * p; }
+          }
+          const det = J[0][0] * (J[1][1] * J[2][2] - J[1][2] * J[2][1]) - J[0][1] * (J[1][0] * J[2][2] - J[1][2] * J[2][0]) + J[0][2] * (J[1][0] * J[2][1] - J[1][1] * J[2][0]);
+          if (!det) break;
+          const inv = [[J[1][1] * J[2][2] - J[1][2] * J[2][1], J[0][2] * J[2][1] - J[0][1] * J[2][2], J[0][1] * J[1][2] - J[0][2] * J[1][1]], [J[1][2] * J[2][0] - J[1][0] * J[2][2], J[0][0] * J[2][2] - J[0][2] * J[2][0], J[0][2] * J[1][0] - J[0][0] * J[1][2]], [J[1][0] * J[2][1] - J[1][1] * J[2][0], J[0][1] * J[2][0] - J[0][0] * J[2][1], J[0][0] * J[1][1] - J[0][1] * J[1][0]]];
+          let dm = 0;
+          for (let i = 0; i < 3; i++) { const dxi = (inv[i][0] * f[0] + inv[i][1] * f[1] + inv[i][2] * f[2]) / det; xi[i] -= dxi; dm = Math.max(dm, Math.abs(dxi)); }
+          if (dm < 1e-9) { ok = true; break; }
+        }
+        if (!ok || xi.some((q) => Math.abs(q) > 1 + 1e-5)) continue;
+        w = HS.map(([sx, sy, sz]) => ((1 + sx * xi[0]) * (1 + sy * xi[1]) * (1 + sz * xi[2])) / 8);
+      }
+      let val = 0;
+      for (let k = 0; k < nc; k++) val += w[k] * valueAt(c[k]);
+      return val;
+    }
+    return null;
+  };
+  R._loc = { key: m.elems, fn };
+  return fn;
+}
+
+function renderProbes() {
+  const box = $('probeList');
+  if (!box || !hasResults()) return;
+  const L = probes(), unit = RES_UNIT[state.resultType], N = RV().nodes;
+  box.innerHTML = L.length ? `<table class="stats"><tr><th>探針</th><th class="num">座標 [mm]</th><th class="num">${RES_LABEL[state.resultType].replace(/ \[.*\]$/, '')}</th><th></th></tr>` + L.map((p, i) =>
+    `<tr><td>P${i + 1}</td><td class="num" style="font-size:11px">${[0, 1, 2].map((d) => fmt(N[3 * p.n + d], 4)).join(', ')}</td><td class="num">${fmt(valueAt(p.n), 4)}${unit}</td><td><button class="x" data-rmp="${i}" title="移除">✕</button></td></tr>`).join('') + '</table>'
+    : '<div class="empty">勾選「探針模式」後，在結果上點擊即可加入探針（最多 8 個）。</div>';
+  for (const b of box.querySelectorAll('[data-rmp]')) b.onclick = () => { L.splice(+b.dataset.rmp, 1); repaint(); renderProbes(); };
+  // 路徑圖：P1 → P2 直線上的分布
+  const cv = $('pathChart');
+  cv.hidden = L.length < 2;
+  if (L.length < 2) return;
+  const a = [0, 1, 2].map((d) => N[3 * L[0].n + d]), b = [0, 1, 2].map((d) => N[3 * L[1].n + d]);
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+  const loc = elemLocator();
+  const pts = [];
+  const NS = 100;
+  for (let k = 0; k <= NS; k++) {
+    const t = k / NS, x = [0, 1, 2].map((d) => a[d] + t * (b[d] - a[d]));
+    const v = loc(x);
+    if (v !== null) pts.push([t * len, v]);
+  }
+  if (pts.length >= 2) drawCurve(cv, pts, -1, 'P1 → P2 距離 [mm]', RES_LABEL[state.resultType], `路徑分布（長 ${fmt(len, 4)} mm）`);
+  else cv.hidden = true;
 }
 
 /** 扭矩的軸向與中心（與求解相同的判斷：平面取法向、圓柱面取圓柱軸） */
@@ -922,6 +1081,9 @@ function renderAll() {
   for (const o of $('resType').options) if (!['cp', 'pe'].includes(o.value)) o.disabled = ['volt', 'jden'].includes(o.value) ? !elRes : ['temp', 'hflux'].includes(o.value) ? !thRes : thRes && !thSt;
   document.body.classList.toggle('th-stress', isThermal() && $('thStress').checked);
   if ($('resType').querySelector(`[value=${state.resultType}]`).disabled) { state.resultType = thRes ? 'temp' : 'vm'; $('resType').value = state.resultType; }
+  const sigOk = hasResults() && !!curStep().sig;
+  for (const t of SIG_TYPES) $('resType').querySelector(`[value=${t}]`).disabled = !sigOk;
+  if (!sigOk && SIG_TYPES.includes(state.resultType)) { state.resultType = thRes ? 'temp' : 'vm'; $('resType').value = state.resultType; }
   const cpOpt = $('resType').querySelector('[value=cp]');
   cpOpt.disabled = !(hasResults() && state.results.insertion);
   if (cpOpt.disabled && state.resultType === 'cp') { state.resultType = 'vm'; $('resType').value = 'vm'; }
@@ -938,6 +1100,7 @@ function renderAll() {
   renderThContacts();
   renderResults();
   repaint();
+  renderProbes();
 }
 
 function setMode(mode) {
@@ -958,6 +1121,17 @@ function log(msg, cls = '') {
 
 // ---------- 3D 互動 ----------
 viewer.onPick = (hit) => {
+  if (hit && hit.result && $('probeOn').checked && hasResults()) {
+    const rm = state.mesh.resultMeshes.find((r) => r.partId === hit.partId);
+    const vn = vnOf(rm), pos = rm.mesh.geometry.attributes.position;
+    let best = -1, bd = Infinity;
+    for (const k of [hit.face.a, hit.face.b, hit.face.c]) {
+      const d = new THREE.Vector3().fromBufferAttribute(pos, k).applyMatrix4(rm.mesh.matrixWorld).distanceTo(hit.point);
+      if (vn[k] >= 0 && d < bd) { bd = d; best = vn[k]; }
+    }
+    if (best >= 0) addProbe(best);
+    return;
+  }
   if (!hit || hit.result) return;
   const bc = state.bcs.find((b) => b.id === state.activeBcId);
   const part = partById(hit.partId);
@@ -1548,8 +1722,9 @@ $('btnCancel').onclick = () => { fea.reset(new Error('已取消')); log('已取�
 $('meshMethod').onchange = () => { renderMeshInfo(); };
 $('anaType').onchange = () => { invalidateResults(); renderAll(); };
 for (const id of ['thType', 'thT0', 'thTime', 'thSteps', 'thStress', 'thTref', 'thStressAll']) $(id).onchange = () => { invalidateResults(); renderAll(); };
-$('resType').onchange = () => { state.resultType = $('resType').value; repaint(); };
-$('stepSlider').oninput = () => { state.step = +$('stepSlider').value; renderResults(); renderMaterial(); repaint(); };
+$('resType').onchange = () => { state.resultType = $('resType').value; repaint(); renderProbes(); };
+$('probeClear').onclick = () => { probes().length = 0; repaint(); renderProbes(); };
+$('stepSlider').oninput = () => { state.step = +$('stepSlider').value; renderResults(); renderMaterial(); repaint(); renderProbes(); };
 $('showDeform').onchange = () => { state.showDeform = $('showDeform').checked; repaint(); };
 $('deformScale').onchange = () => { state.deformScale = +$('deformScale').value || 0; repaint(); };
 $('showEdges').onchange = repaint;
@@ -1616,7 +1791,7 @@ async function analysisPayload() {
   const R = state.results;
   if (!R || R.stale || !state.mesh) return null;
   const { resultMeshes, wireNodes, wireParts, restored, ...mesh } = state.mesh;
-  const { view, stale, ...results } = R;
+  const { view, stale, _loc, ...results } = R;
   return packData({
     mesh, results,
     ui: {

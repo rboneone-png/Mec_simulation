@@ -496,7 +496,9 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   // --- 節點後處理 ---
   const nodeOut = (u) => {
     const vm = new Float32Array(nNode), pe = new Float32Array(nNode), cnt = new Uint16Array(nNode);
+    const sigN = new Float64Array(nNode * 6); // 節點應力張量（σx σy σz τxy τyz τxz，外插後平均）
     const gv = new Float64Array(ng), ga = new Float64Array(ng), nv = new Float64Array(nen), na = new Float64Array(nen);
+    const gs = new Float64Array(ng), ns = new Float64Array(nen);
     for (let ai = 0; ai < nA; ai++) {
       for (let g = 0; g < ng; g++) {
         const gi = ai * ng + g;
@@ -508,7 +510,13 @@ export function solveStatic(mesh, setup, progress = () => {}) {
         const n = actElems[ai * nen + a];
         vm[n] += Math.max(0, nv[a]); pe[n] += Math.max(0, na[a]); cnt[n]++;
       }
+      for (let k = 0; k < 6; k++) {
+        for (let g = 0; g < ng; g++) gs[g] = sigGp[(ai * ng + g) * 6 + k];
+        el.extrapolate(gs, ns);
+        for (let a = 0; a < nen; a++) sigN[6 * actElems[ai * nen + a] + k] += ns[a];
+      }
     }
+    for (let n = 0; n < nNode; n++) if (cnt[n]) for (let k = 0; k < 6; k++) sigN[6 * n + k] /= cnt[n];
     const partMaxVM = new Float64Array(materials.length), partMaxU = new Float64Array(materials.length), partMaxPE = new Float64Array(materials.length);
     for (let n = 0; n < nNode; n++) if (cnt[n]) { vm[n] /= cnt[n]; pe[n] /= cnt[n]; }
     for (let ai = 0; ai < nA; ai++) {
@@ -522,7 +530,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       }
     }
     let reaction = [0, 0, 0];
-    return { vm, pe, partMaxVM, partMaxU, partMaxPE, reaction };
+    return { vm, pe, sig: Float32Array.from(sigN), partMaxVM, partMaxU, partMaxPE, reaction };
   };
 
   // --- 增量 Newton-Raphson ---
@@ -663,7 +671,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       let maxU = 0;
       for (let n = 0; n < nNode; n++) if (used[n]) maxU = Math.max(maxU, Math.hypot(uD[3 * n], uD[3 * n + 1], uD[3 * n + 2]));
       steps.push({
-        lambda: lam, u: Float32Array.from(u), vm: o.vm, pe: o.pe,
+        lambda: lam, u: Float32Array.from(u), vm: o.vm, pe: o.pe, sig: o.sig,
         partMaxVM: Array.from(o.partMaxVM), partMaxU: Array.from(o.partMaxU), partMaxPE: Array.from(o.partMaxPE),
         maxU, maxVM: Math.max(...o.partMaxVM), maxPE: Math.max(...o.partMaxPE), newton: it,
         ...(rigid ? { rigid } : {}),
