@@ -377,12 +377,13 @@ export function interfaceConductance(mesh, interfaces, copies, hcOf) {
   const r = [], c = [], v = [];
   let area = 0;
   for (const I of interfaces) {
-    const hc = hcOf(I.a, I.b);
-    if (!(hc > 0)) continue;
-    const h = hc * 1e-6; // W/mm²K
+    if (!(hcOf(I.a, I.b) > 0)) continue;
     for (let q = 0; q < I.faces.length; q += 2) {
       const e = I.faces[q], f = faces[I.faces[q + 1]];
       const nodes = f.all.map((k) => mesh.elems[e * nen + k]);
+      // 熱導可依面位置而異（例如依接觸壓力）：hcOf(a, b, 面節點)
+      const h = hcOf(I.a, I.b, nodes) * 1e-6; // W/mm²K
+      if (!(h > 0)) continue;
       const m = nodes.length;
       const N = new Float64Array(m), Nx = new Float64Array(m), Ny = new Float64Array(m);
       const M = new Float64Array(m * m);

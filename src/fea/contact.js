@@ -139,7 +139,7 @@ export function applyInterfaces(mesh, interfaces, settings, materials, h, penalt
 
   // 介面彈簧：每個介面節點的分擔面積與法向
   const faces = elementFaces(mesh.type);
-  const sa = [], sb = [], sn = [], sk = [], st = [], smu = [];
+  const sa = [], sb = [], sn = [], sk = [], st = [], smu = [], sar = [], so = [];
   for (const I of active) {
     const t = typeOf(I.a, I.b);
     if (t === 'none') continue;
@@ -166,11 +166,12 @@ export function applyInterfaces(mesh, interfaces, settings, materials, h, penalt
       sk.push((penalty * Eeff * v[0]) / h);
       st.push(SPRING_TYPE[t]);
       smu.push(mu);
+      sar.push(v[0]); so.push(n);
     }
   }
   const copies = copyOf.map((m) => [Int32Array.from(m.keys()), Int32Array.from(m.values())]);
   return {
     nodes, elems, nOrig: nNode, copies,
-    springs: sa.length ? { a: Int32Array.from(sa), b: Int32Array.from(sb), n: Float64Array.from(sn), k: Float64Array.from(sk), type: Uint8Array.from(st), mu: Float64Array.from(smu) } : null,
+    springs: sa.length ? { a: Int32Array.from(sa), b: Int32Array.from(sb), n: Float64Array.from(sn), k: Float64Array.from(sk), type: Uint8Array.from(st), mu: Float64Array.from(smu), area: Float64Array.from(sar), orig: Int32Array.from(so) } : null,
   };
 }

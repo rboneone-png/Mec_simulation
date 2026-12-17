@@ -336,6 +336,8 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   let epsP = new Float64Array(nGp * 6), alpha = new Float64Array(nGp);
   let epsPN = new Float64Array(nGp * 6), alphaN = new Float64Array(nGp);
   const sigGp = new Float64Array(nGp * 6);
+  const plasticWork = new Float64Array(ne); // 各元素累計塑性功 [N·mm = mJ]
+  const sigC = plastic ? new Float64Array(nGp * 6) : null; // 上一收斂步的應力
 
   const eps = new Float64Array(6), sig = new Float64Array(6), Dt = new Float64Array(36), ep6 = new Float64Array(6);
   const DB = new Float64Array(6 * 3 * nen);
@@ -612,7 +614,18 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       progress({ stage: `未收斂，減步重算（Δλ=${dLam.toPrecision(3)}）`, frac: 0.08 + (0.85 * lamDone) / loadFactor });
       continue;
     }
-    // 收斂：提交狀態
+    // 收斂：提交狀態（並累計塑性功 ∫σ:Δεp dV，熱耦合用）
+    if (plastic) for (let ai = 0; ai < nA; ai++) {
+      let wsum = 0;
+      for (let g = 0; g < ng; g++) {
+        const gi = ai * ng + g, o = gi * 6;
+        let d = 0;
+        for (let k = 0; k < 6; k++) d += 0.5 * (sigGp[o + k] + sigC[o + k]) * (epsPN[o + k] - epsP[o + k]); // 梯形積分
+        wsum += Math.max(0, d) * geo.wdet[gi];
+      }
+      plasticWork[act[ai]] += wsum;
+    }
+    if (plastic) sigC.set(sigGp);
     [epsP, epsPN] = [epsPN, epsP];
     [alpha, alphaN] = [alphaN, alpha];
     if (nSpr) [sprSlip, sprSlipN] = [sprSlipN, sprSlip];
@@ -805,6 +818,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
     warnings,
     contact,
     ...(eigen ? { eigen } : {}),
+    ...(plastic ? { plasticWork } : {}),
     stats: {
       type: mesh.type, elements: nA, nodes: used.reduce((s, v) => s + v, 0), dofs: free.reduce((s, v) => s + v, 0),
       newton: totalNewton, cg: totalCG, residual: lastRes, seconds: (Date.now() - t0) / 1000, plastic,

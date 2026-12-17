@@ -5,6 +5,7 @@ import { hexMesh } from './fea/mesh-hex.js';
 import { bodyForces } from './fea/bodyload.js';
 import { buildLoads } from './fea/bc.js';
 import { solveStatic } from './fea/solver.js';
+import { ELEMENTS, precomputeGeometry } from './fea/elements.js';
 import { detectInterfaces, applyInterfaces } from './fea/contact.js';
 import { meshSeparately } from './fea/mesh-separate.js';
 import { createNTS } from './fea/nts.js';
@@ -171,14 +172,71 @@ function splitWork(settings, materials, kFactor) {
 /** 熱流模擬（含接觸熱阻、熱輻射），可選熱應力 */
 function solveThermalJob(data, progress) {
   const mats = data.setup.materials;
+  // ---------- 結構 → 熱流耦合：先做結構靜力分析 ----------
+  const C = data.coupling || null;
+  let mech = null, coupInfo = null;
+  if (C) {
+    const sw = splitWork(C.contacts || {}, mats, false);
+    const ldm = buildLoads(sw.work, C.bcs);
+    if (C.body?.length) { const bf = bodyForces(sw.work, mats.map((m) => m.rho || 0), C.body); for (let i = 0; i < ldm.F.length; i++) ldm.F[i] += bf.F[i]; }
+    const rm = solveStatic(sw.work, { materials: mats, plastic: !!C.plastic, steps: C.steps || 8, loadFactor: 1, tol: 1e-8, fixed: ldm.fixed, F: ldm.F, uPre: ldm.uPre, springs: sw.split.springs, h: mesh.info?.size || 1 },
+      (p) => progress({ ...p, stage: `結構分析（耦合）：${p.stage}`, frac: 0.02 + 0.3 * (p.frac || 0) }));
+    mech = { r: rm, split: sw.split };
+    coupInfo = { maxVM: rm.steps[rm.steps.length - 1].maxVM, warnings: [...ldm.warnings, ...rm.warnings] };
+  }
+  // 接觸壓力 → 接觸熱導（Yovanovich：h_c = 1.25·k_s·(m/σ)·(p/H_c)^0.95，間隙以空氣傳導 k_air/(g + 3σ)）
+  let hcNode = null;
+  if (C?.pressure && mech?.split.springs) {
+    const sp = mech.split.springs, u = mech.r.steps[mech.r.steps.length - 1].u;
+    const pN = new Map(), gN = new Map();
+    for (let q = 0; q < sp.a.length; q++) {
+      const a = 3 * sp.a[q], b = 3 * sp.b[q];
+      const g = sp.n[3 * q] * (u[b] - u[a]) + sp.n[3 * q + 1] * (u[b + 1] - u[a + 1]) + sp.n[3 * q + 2] * (u[b + 2] - u[a + 2]);
+      const n = sp.orig[q], p = g < 0 ? (sp.k[q] * -g) / (sp.area[q] || 1) : 0;
+      pN.set(n, Math.max(pN.get(n) || 0, p));
+      gN.set(n, Math.min(gN.get(n) ?? Infinity, Math.max(0, g)));
+    }
+    const Ra = (C.pressure.Ra || 1.6) * 1e-6; // m
+    const sig = Math.SQRT2 * 1.25 * Ra, mslope = 0.152 * Math.pow(sig * 1e6, 0.4);
+    hcNode = (n, a, b) => {
+      const ka = mats[a].k, kb = mats[b].k, ks = (2 * ka * kb) / (ka + kb);
+      const Hc = 3 * Math.min(mats[a].sy || 250, mats[b].sy || 250); // 微硬度 ≈ 3σy [MPa]
+      const p = pN.get(n) || 0, g = (gN.get(n) ?? 0) * 1e-3; // m
+      const hs = p > 0 ? 1.25 * ks * (mslope / sig) * Math.pow(p / Hc, 0.95) : 0;
+      return hs + 0.026 / (g + 3 * sig);
+    };
+    let pmax = 0, pa = 0, pc = 0;
+    for (const v of pN.values()) { pmax = Math.max(pmax, v); if (v > 0) { pa += v; pc++; } }
+    coupInfo.pressure = { pmax, pavg: pc ? pa / pc : 0, nodes: pc, Ra: C.pressure.Ra || 1.6 };
+  }
   // 接觸熱阻：有設定熱導 h_c 的介面拆開節點，以熱導彈簧連接（彈簧 k 取為節點分擔面積）
   const settings = {};
-  for (const I of mesh.interfaces || []) { const hc = data.thContacts?.[`${I.a}-${I.b}`]; if (hc > 0) settings[`${I.a}-${I.b}`] = { type: 'noSeparation', hc }; }
+  const pressureIf = new Set();
+  for (const I of mesh.interfaces || []) {
+    const key = `${I.a}-${I.b}`;
+    const ct = C?.contacts?.[key];
+    const nonBonded = ct && (ct.type || ct) !== 'bonded';
+    if (hcNode && nonBonded) { settings[key] = { type: 'noSeparation', hc: 1 }; pressureIf.add(key); continue; }
+    const hc = data.thContacts?.[key]; if (hc > 0) settings[key] = { type: 'noSeparation', hc };
+  }
+  if (hcNode && !pressureIf.size) coupInfo.warnings.push('接觸熱導依接觸壓力：結構模擬的零件結合都是「黏合」，沒有接觸壓力可用（請把介面改為接觸／摩擦）');
   const unitMats = mats.map(() => ({ E: 1 }));
   const { split, work } = splitWork(settings, unitMats, true);
+  let hcStat = null;
   const iface = Object.keys(settings).length
-    ? interfaceConductance(mesh, mesh.interfaces, split.copies, (a, b) => settings[`${Math.min(a, b)}-${Math.max(a, b)}`]?.hc || 0)
+    ? interfaceConductance(mesh, mesh.interfaces, split.copies, (a, b, nodes) => {
+      const key = `${Math.min(a, b)}-${Math.max(a, b)}`;
+      if (pressureIf.has(key)) {
+        if (!nodes) return 1;
+        const h = nodes.reduce((s2, n) => s2 + hcNode(n, a, b), 0) / nodes.length;
+        hcStat = hcStat || { min: Infinity, max: 0 };
+        hcStat.min = Math.min(hcStat.min, h); hcStat.max = Math.max(hcStat.max, h);
+        return h;
+      }
+      return settings[key]?.hc || 0;
+    })
     : null;
+  if (hcStat && coupInfo?.pressure) coupInfo.pressure.hc = hcStat;
   progress({ stage: '套用熱邊界條件', frac: 0.01 });
   const ld = buildThermalLoads(work, data.bcs.filter((b) => !['fixed', 'volt', 'curr', 'vheat'].includes(b.type)));
   const nTh = split.nodes.length / 3, nenT = split.elems.length / mesh.elemPart.length;
@@ -200,6 +258,32 @@ function solveThermalJob(data, progress) {
     for (let e = 0; e < mesh.elemPart.length; e++) if (set.has(mesh.elemPart[e])) for (let k = 0; k < nenT; k++) nodes.add(split.elems[e * nenT + k]);
     sources.push({ name: b.name, P: b.P || 0, nodes });
   }
+  // 塑性功發熱：β·∫σ:dεp dV 在指定時間內釋放（Taylor–Quinney β ≈ 0.9）
+  if (C?.plasticHeat && mech?.r.plasticWork) {
+    const W = mech.r.plasticWork, beta = C.plasticHeat.beta ?? 0.9, tH = Math.max(1e-6, C.plasticHeat.time || 1);
+    const elT = ELEMENTS[work.type], ngT = elT.gauss.length;
+    const geoT = precomputeGeometry(work.type, work.nodes, work.elems);
+    const NgT = elT.gauss.map((g) => elT.N(g, new Float64Array(nenT)));
+    const Qp = new Float64Array(nTh);
+    let Etot = 0;
+    for (let e = 0; e < mesh.elemPart.length; e++) {
+      if (!(W[e] > 0)) continue;
+      const E = W[e] * 1e-3 * beta; // J
+      Etot += E;
+      let V = 0;
+      for (let g = 0; g < ngT; g++) V += geoT.wdet[e * ngT + g];
+      for (let g = 0; g < ngT; g++) for (let a = 0; a < nenT; a++) Qp[work.elems[e * nenT + a]] += (E / tH) * NgT[g][a] * geoT.wdet[e * ngT + g] / V;
+    }
+    if (Etot > 0) {
+      if (data.setup.transient) ld.Qvar.push({ Q: Qp, prof: { type: 'table', pts: [[0, 1], [tH, 1], [tH * 1.000001, 0], [1e15, 0]] }, name: '塑性功發熱' });
+      else for (let n = 0; n < nTh; n++) ld.Q[n] += Qp[n];
+      ld.totalPower += Etot / tH;
+      const nodes = new Set();
+      for (let e = 0; e < mesh.elemPart.length; e++) if (W[e] > 0) for (let k = 0; k < nenT; k++) nodes.add(split.elems[e * nenT + k]);
+      sources.push({ name: '塑性功發熱', P: Etot / tH, nodes });
+    } else coupInfo.warnings.push('塑性功發熱：結構分析沒有產生塑性變形（應力未超過降伏）');
+    coupInfo.plastic = { E: Etot, time: tH, beta };
+  } else if (C?.plasticHeat) coupInfo.warnings.push('塑性功發熱：需選擇「非線性靜力（彈塑性）」才有塑性功');
   // 通電：先解電位場（原網格、導體元素），焦耳熱依元素對應加到熱網格節點
   const ebcs = data.bcs.filter((b) => b.type === 'volt' || b.type === 'curr');
   let electric = null;
@@ -260,7 +344,8 @@ function solveThermalJob(data, progress) {
   // 熱源溫度（熱阻報告）
   const Tlast = r.steps[r.steps.length - 1].T;
   r.sources = sources.map((x) => { let mx = -Infinity, sum = 0, c = 0; for (const n of x.nodes) { mx = Math.max(mx, Tlast[n]); sum += Tlast[n]; c++; } return { name: x.name, P: x.P, Tmax: mx, Tavg: c ? sum / c : 0 }; });
-  r.warnings = [...ld.warnings, ...r.warnings];
+  r.warnings = [...ld.warnings, ...(coupInfo ? coupInfo.warnings.map((w) => `結構耦合：${w}`) : []), ...r.warnings];
+  if (coupInfo) { delete coupInfo.warnings; r.coupling = coupInfo; }
   r.totalPower = ld.totalPower;
   if (electric) r.electric = electric;
   if (split.nodes !== mesh.nodes) r.split = { nodes: Float32Array.from(split.nodes), elems: split.elems, copies: split.copies };

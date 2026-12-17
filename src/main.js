@@ -1193,6 +1193,10 @@ function renderThermalResults(r, s, multi) {
       html += `<tr><td>${p.name}</td><td class="num">${fmt(vm)} MPa</td><td class="num">${fmt(s.partMaxU[i])} mm</td><td class="num ${sf < 1 ? 'sf-bad' : sf < 1.5 ? 'sf-mid' : 'sf-ok'}">${sf > 1e4 ? '>9999' : fmt(sf, 3)}</td></tr>`;
     });
   } else if (r.thermal.stress) html += `<tr><td colspan="4" style="color:var(--text-dim);font-size:11px">此時間步未計算熱應力（勾選「每個時間步都算」可全部計算）</td></tr>`;
+  if (r.coupling) {
+    const c = r.coupling;
+    html += `<tr><th colspan="4">結構 → 熱流耦合</th></tr><tr><td colspan="4" style="font-size:12px">結構分析最大 σvm ${fmt(c.maxVM)} MPa${c.pressure ? `<br>接觸壓力：最大 ${fmt(c.pressure.pmax)} MPa、平均 ${fmt(c.pressure.pavg)} MPa（${c.pressure.nodes} 個接觸節點，Ra ${fmt(c.pressure.Ra)} µm）${c.pressure.hc ? `<br>接觸熱導 h_c：${fmt(c.pressure.hc.min)} ～ ${fmt(c.pressure.hc.max)} W/m²K` : ''}` : ''}${c.plastic ? `<br>塑性功發熱：${fmt(c.plastic.E, 4)} J（β = ${fmt(c.plastic.beta)}），${fmt(c.plastic.time)} s 內釋放 → 平均 ${fmt(c.plastic.E / c.plastic.time, 4)} W` : ''}</td></tr>`;
+  }
   const st = r.stats;
   html += `<tr><td colspan="4" style="color:var(--text-dim);font-size:11px;padding-top:8px">${r.thermal.contacts ? `接觸熱阻介面 ${r.thermal.contacts} 組・` : ''}${st.picard ? `非線性迭代 ${st.picard} 次・` : ''}${r.thermal.stress ? `熱應力參考溫度 ${fmt(r.thermal.stress.Tref)} °C・` : ''}${st.type.toUpperCase()}・元素 ${st.elements.toLocaleString()}・溫度自由度 ${st.dofs.toLocaleString()}・PCG ${st.cg.toLocaleString()} 次・${st.seconds.toFixed(1)} s</td></tr>`;
   $('statsTable').innerHTML = html;
@@ -1223,6 +1227,8 @@ function renderAll() {
   document.body.classList.toggle('plastic', plasticUI);
   const eig = $('anaType').value;
   document.body.classList.toggle('eigen', eig === 'modal' || eig === 'buckling');
+  document.body.classList.toggle('cp-on', $('cpOn').checked);
+  document.body.classList.toggle('ph-on', $('phOn').checked);
   $('eigenNote').textContent = eig === 'modal' ? '求最低的幾個自然頻率與振型（需固定約束；不需負載，負載會被忽略）。振型以最大位移 1 mm 正規化，應力為相對值。' : eig === 'buckling' ? '以目前的負載求線性挫屈負載倍數：臨界負載 = 倍數 × 目前負載（倍數 < 1 表示會挫屈）。' : '';
   document.body.classList.toggle('sim-insert', isInsert());
   document.body.classList.toggle('sim-thermal', isThermal());
@@ -1484,7 +1490,20 @@ async function runThermal() {
     }
     const stress = stressOn ? { Tref: +$('thTref').value || 0, allSteps: transient && $('thStressAll').checked } : null;
     if (stressOn && setup.materials.some((m) => !(m.alpha > 0))) log('部分零件沒有線膨脹係數 α，該零件不產生熱應變', 'w');
-    const r = await fea.call('thermal', { bcs, setup, thContacts, contacts, stress }, onProgress);
+    // 結構 → 熱流耦合
+    let coupling = null;
+    if ($('cpOn').checked || $('phOn').checked) {
+      const mb = state.bcs.filter((b) => b.faces.size && (b.type === 'fixed' || (MECH_LOADS.has(b.type) && !BODY_BC.has(b.type)))).map((b) => ({ ...bcPayload(b), dvec: b.dvec, T: (b.Tq ?? 0) * 1000, axisMode: b.axisMode || 'auto', Fb: b.Fb ?? 0 }));
+      if (!mb.some((b) => b.type === 'fixed' || b.type === 'disp')) throw new Error('結構耦合需要在「結構模擬」設定固定約束與負載');
+      coupling = {
+        bcs: mb, body: bodyPayload(), contacts, plastic: $('phOn').checked, steps: +$('nSteps').value || 8,
+        pressure: $('cpOn').checked ? { Ra: +$('cpRa').value || 1.6 } : null,
+        plasticHeat: $('phOn').checked ? { time: +$('phTime').value || 1, beta: +$('phBeta').value || 0.9 } : null,
+      };
+      for (const m of setup.materials) m.rho = m.rho ?? MATERIALS[m.key]?.rho;
+      log(`結構耦合：先做結構分析（${coupling.plastic ? '彈塑性' : '線彈性'}）${coupling.pressure ? '，接觸熱導依接觸壓力' : ''}${coupling.plasticHeat ? '，塑性功發熱' : ''}`);
+    }
+    const r = await fea.call('thermal', { bcs, setup, thContacts, contacts, stress, coupling }, onProgress);
     state.results = { ...r, page: 'thermal', stale: false, view: buildResultView(r) };
     state.step = r.steps.length - 1;
     state.resultType = 'temp'; $('resType').value = 'temp';
@@ -1903,6 +1922,7 @@ $('matRe').onchange = (e) => {
 
 $('btnMesh').onclick = meshOnly;
 $('btnRun').onclick = runSimulation;
+for (const id of ['cpOn', 'phOn', 'cpRa', 'phTime', 'phBeta']) $(id).addEventListener('change', () => { invalidateResults(); renderAll(); });
 
 // ---------- 工況比較 ----------
 /** 結果摘要：[[標籤, 數值, 單位]] */
@@ -2112,7 +2132,7 @@ function currentSettings() {
     loadFactor: $('loadFactor').value, nSteps: $('nSteps').value, tol: $('tol').value, bands: $('bands').value,
     page: state.page, insertion: getInsertionState(),
     ins3: { ...state.ins3, part: partIndex(state.ins3.partId) },
-    thermal: { type: $('thType').value, T0: $('thT0').value, time: $('thTime').value, steps: $('thSteps').value, stress: $('thStress').checked, Tref: $('thTref').value, stressAll: $('thStressAll').checked },
+    thermal: { type: $('thType').value, T0: $('thT0').value, time: $('thTime').value, steps: $('thSteps').value, stress: $('thStress').checked, Tref: $('thTref').value, stressAll: $('thStressAll').checked, cpOn: $('cpOn').checked, cpRa: $('cpRa').value, phOn: $('phOn').checked, phTime: $('phTime').value, phBeta: $('phBeta').value },
   };
 }
 
@@ -2215,7 +2235,7 @@ async function openProject(file) {
     if (S[k] !== undefined) $(el).value = S[k];
   viewer.setColormap(colormap, +$('bands').value);
   if (S.insertion) setInsertionState(S.insertion);
-  if (S.thermal) { $('thType').value = S.thermal.type || 'steady'; $('thT0').value = S.thermal.T0 ?? 25; $('thTime').value = S.thermal.time ?? 600; $('thSteps').value = S.thermal.steps ?? 30; $('thStress').checked = !!S.thermal.stress; $('thTref').value = S.thermal.Tref ?? 25; $('thStressAll').checked = !!S.thermal.stressAll; }
+  if (S.thermal) { $('thType').value = S.thermal.type || 'steady'; $('thT0').value = S.thermal.T0 ?? 25; $('thTime').value = S.thermal.time ?? 600; $('thSteps').value = S.thermal.steps ?? 30; $('thStress').checked = !!S.thermal.stress; $('thTref').value = S.thermal.Tref ?? 25; $('thStressAll').checked = !!S.thermal.stressAll; $('cpOn').checked = !!S.thermal.cpOn; $('cpRa').value = S.thermal.cpRa ?? 1.6; $('phOn').checked = !!S.thermal.phOn; $('phTime').value = S.thermal.phTime ?? 1; $('phBeta').value = S.thermal.phBeta ?? 0.9; }
   if (S.ins3) { const { part, ...rest } = S.ins3; Object.assign(state.ins3, rest, { partId: ordered[part]?.id ?? null }); }
   if (S.page) setPage(S.page);
   $('projName').value = P.name || file.name.replace(/\.[^.]+$/, '');

@@ -134,6 +134,7 @@ label.small { background: rgba(27,31,38,.9); padding: 4px 8px; border-radius: 6p
 .dirs label { display: flex; gap: 4px; align-items: center; font-size: 12px; color: var(--text); }
 body:not(.plastic) .plastic-only { display: none !important; }
 body:not(.eigen) .eigen-only { display: none !important; }
+body:not(.cp-on) .cp-show, body:not(.ph-on) .ph-show { display: none !important; }
 
 .subhead { margin: 14px 0 8px; font-size: 11px; color: var(--text-dim); letter-spacing: .6px; border-top: 1px dashed var(--line); padding-top: 10px; }
 .seg-sm button { padding: 3px 12px; font-size: 12px; }

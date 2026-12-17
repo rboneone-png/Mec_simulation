@@ -137,6 +137,13 @@
           <label class="thermal-only th-tr">初始溫度 [°C]<input id="thT0" type="number" step="any" value="25" /></label>
           <label class="thermal-only th-tr">總時間 [s]<input id="thTime" type="number" step="any" min="0" value="600" /></label>
           <label class="thermal-only th-tr">時間步數<input id="thSteps" type="number" step="1" min="1" max="500" value="30" /></label>
+          <div class="full subhead thermal-only" style="margin-top:4px">結構 → 熱流耦合（先依「結構模擬」的負載與零件結合做結構分析）</div>
+          <label class="check full thermal-only" title="接觸壓力越大，接觸熱阻越小：h_c = 1.25·k_s·(m/σ)·(p/H_c)^0.95（Yovanovich），分離處以空氣間隙傳導"><input id="cpOn" type="checkbox" /> 接觸熱導依結構接觸壓力（例如螺栓鎖附、壓入配合）</label>
+          <label class="thermal-only cp-show">表面粗糙度 Ra [µm]<input id="cpRa" type="number" step="any" min="0.05" value="1.6" /></label>
+          <div class="thermal-only cp-show" style="font-size:11px;color:var(--text-dim);align-self:end">介面需在結構模擬設為「接觸」或「摩擦」</div>
+          <label class="check full thermal-only" title="彈塑性變形的塑性功 β·∫σ:dεp dV 轉為熱（Taylor–Quinney β ≈ 0.9）"><input id="phOn" type="checkbox" /> 塑性功發熱（結構分析改用彈塑性）</label>
+          <label class="thermal-only ph-show" title="暫態：塑性功在此時間內均勻釋放；穩態：視為以此週期反覆變形的持續發熱">變形歷時 [s]（熱在此時間內釋放）<input id="phTime" type="number" step="any" min="0" value="1" /></label>
+          <label class="thermal-only ph-show">轉熱比例 β<input id="phBeta" type="number" step="0.05" min="0" max="1" value="0.9" /></label>
           <label class="check full thermal-only"><input id="thStress" type="checkbox" /> 同時計算熱應力（溫度變化造成的熱膨脹應力）</label>
           <label class="thermal-only th-stress-only">無應力參考溫度 [°C]<input id="thTref" type="number" step="any" value="25" /></label>
           <label class="check thermal-only th-stress-only th-tr" style="align-self:end"><input id="thStressAll" type="checkbox" /> 每個時間步都算</label>

@@ -308,6 +308,18 @@ check('  等效塑性應變', last.maxPE, epRef, 0.03);
 let ux = 0; for (let n = 0; n < mesh.nodes.length / 3; n++) ux = Math.max(ux, last.u[3 * n]);
 check('  伸長量 = L(σ/E + εp)', ux, 100 * (sigma / steel.E + epRef), 0.03);
 
+// ---------- 2b. 塑性功（熱耦合） ----------
+{
+  console.log('\n[塑性功] 單軸拉伸至 σ = 330 MPa：塑性功 = V·∫σ dεp（硬化表積分）');
+  const W = r.plasticWork.reduce((a2, v) => a2 + v, 0); // N·mm
+  let Wref = 0;
+  for (let i = 1; i < tab.ep.length && tab.ep[i - 1] < epRef; i++) {
+    const e1 = Math.min(tab.ep[i], epRef), s1 = tab.sy[i - 1] + ((tab.sy[i] - tab.sy[i - 1]) * (e1 - tab.ep[i - 1])) / (tab.ep[i] - tab.ep[i - 1]);
+    Wref += ((tab.sy[i - 1] + s1) / 2) * (e1 - tab.ep[i - 1]);
+  }
+  check('  塑性功 W [N·mm]（體積 10000 mm³）', W, Wref * 10000, 0.05);
+}
+
 // ---------- 3. 理想塑性超過極限負載 → 應偵測到不收斂 ----------
 const epp = { ...steel, su: 250.0001, eu: 0.002 }; // 幾乎無硬化
 const r3 = solveStatic(mesh, { materials: [epp], plastic: true, steps: 4, fixed, F: Fv.map((v) => v * 1.2) });
