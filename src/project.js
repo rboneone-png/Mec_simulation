@@ -45,6 +45,66 @@ export function serializeProject(state, name, settings) {
   };
 }
 
+// ---------- 分析結果打包（網格＋結果；數值陣列集中後 deflate 壓縮再 base64） ----------
+const TA = { Float64Array, Float32Array, Int32Array, Uint32Array, Int16Array, Uint16Array, Int8Array, Uint8Array };
+
+async function deflate(bytes, mode) {
+  if (typeof CompressionStream !== 'function') return null;
+  const s = new Blob([bytes]).stream().pipeThrough(mode === 'c' ? new CompressionStream('deflate-raw') : new DecompressionStream('deflate-raw'));
+  return new Uint8Array(await new Response(s).arrayBuffer());
+}
+
+/** 將含型別陣列的物件打包；Float64 陣列以 Float32 儲存（顯示精度足夠，檔案減半） */
+export async function packData(obj) {
+  const bufs = [];
+  let off = 0;
+  const walk = (v) => {
+    if (v === null || typeof v !== 'object') return typeof v === 'number' && !Number.isFinite(v) ? { __n: String(v) } : v;
+    if (ArrayBuffer.isView(v)) {
+      const a = v instanceof Float64Array ? Float32Array.from(v) : v;
+      const name = a.constructor.name;
+      const pad = (a.BYTES_PER_ELEMENT - (off % a.BYTES_PER_ELEMENT)) % a.BYTES_PER_ELEMENT;
+      if (pad) { bufs.push(new Uint8Array(pad)); off += pad; }
+      const b = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+      bufs.push(b);
+      const ref = { __ta: name, o: off, n: a.length };
+      off += b.length;
+      return ref;
+    }
+    if (v instanceof Map) return { __map: [...v].map(([k, x]) => [walk(k), walk(x)]) };
+    if (Array.isArray(v)) return v.map(walk);
+    const o = {};
+    for (const [k, x] of Object.entries(v)) if (typeof x !== 'function' && x !== undefined) o[k] = walk(x);
+    return o;
+  };
+  const tree = walk(obj);
+  const all = new Uint8Array(off);
+  let p = 0;
+  for (const b of bufs) { all.set(b, p); p += b.length; }
+  const z = await deflate(all, 'c');
+  return { tree, enc: z ? 'deflate-raw' : 'raw', bin: toBase64(z || all) };
+}
+
+export async function unpackData(pk) {
+  let all = fromBase64(pk.bin);
+  if (pk.enc === 'deflate-raw') {
+    const d = await deflate(all, 'd');
+    if (!d) throw new Error('此瀏覽器不支援解壓縮，無法讀取分析結果');
+    all = d;
+  }
+  const walk = (v) => {
+    if (v === null || typeof v !== 'object') return v;
+    if (Array.isArray(v)) return v.map(walk);
+    if (v.__ta) { const C = TA[v.__ta]; return new C(all.buffer.slice(all.byteOffset + v.o, all.byteOffset + v.o + v.n * C.BYTES_PER_ELEMENT)); }
+    if (v.__n) return Number(v.__n);
+    if (v.__map) return new Map(v.__map.map(([k, x]) => [walk(k), walk(x)]));
+    const o = {};
+    for (const [k, x] of Object.entries(v)) o[k] = walk(x);
+    return o;
+  };
+  return walk(pk.tree);
+}
+
 /** 解析專案檔文字；回傳 { name, files:[{name, bytes}], parts, bcs, contacts, settings } */
 export function parseProject(text) {
   let d;
