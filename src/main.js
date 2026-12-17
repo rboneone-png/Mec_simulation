@@ -167,6 +167,7 @@ function addFile(name, bytes, parts) {
 function clearAll() {
   fea.reset(new Error('已清除'));
   Object.assign(state, { files: [], parts: [], bcs: [], activeBcId: null, selectedPartId: null, results: null, contacts: {}, contactMu: {}, thContacts: {} });
+  cases.length = 0;
   viewer.setParts([]);
   setMode('model');
   renderAll();
@@ -1963,7 +1964,7 @@ function renderCases() {
   for (const c of list) {
     const i = cases.indexOf(c), cur = c.R === state.results;
     html += `<tr${cur ? ' style="background:rgba(255,255,255,0.06)"' : ''}><td title="${c.desc.replace(/"/g, '&quot;')}"><input class="case-name" data-cn="${i}" value="${c.name.replace(/"/g, '&quot;')}"></td>${labels.map((l) => { const m = c.sum.find((x) => x[0] === l); return `<td class="num">${m && Number.isFinite(m[1]) ? fmt(m[1], 4) : '—'}</td>`; }).join('')}
-      <td style="white-space:nowrap"><button class="btn sm ghost" data-cv="${i}" ${c.mesh === state.mesh ? '' : 'disabled title="網格已變更，無法顯示（數值仍可比較）"'}>檢視</button><button class="x" data-cx="${i}" title="刪除">✕</button></td></tr>`;
+      <td style="white-space:nowrap"><button class="btn sm ghost" data-cv="${i}" ${c.R && c.mesh === state.mesh ? '' : 'disabled title="網格已變更或只有摘要，無法顯示結果圖（數值仍可比較）"'}>檢視</button><button class="x" data-cx="${i}" title="刪除">✕</button></td></tr>`;
   }
   box.innerHTML = html + '</table></div>';
   for (const b of box.querySelectorAll('[data-cv]')) b.onclick = () => {
@@ -2137,13 +2138,19 @@ function currentSettings() {
 }
 
 /** 目前有效的分析結果（網格＋結果＋顯示設定），沒有則回傳 null */
+const stripRes = (R) => { const { view, stale, _loc, _np, ...results } = R; return results; };
 async function analysisPayload() {
   const R = state.results;
-  if (!R || R.stale || !state.mesh) return null;
+  const valid = !!R && !R.stale;
+  // 工況：與目前網格相同者連同結果一起儲存；網格已變更者只存摘要
+  const caseList = cases.map((c) => ({
+    name: c.name, page: c.page, step: c.step, sum: c.sum, desc: c.desc,
+    ...(c.mesh === state.mesh && c.R ? (valid && c.R === R ? { cur: true } : { results: stripRes(c.R) }) : {}),
+  }));
+  if (!state.mesh || (!valid && !caseList.some((c) => c.cur || c.results))) return caseList.length ? packData({ cases: caseList }) : null;
   const { resultMeshes, wireNodes, wireParts, restored, ...mesh } = state.mesh;
-  const { view, stale, _loc, _np, ...results } = R;
   return packData({
-    mesh, results,
+    mesh, results: valid ? stripRes(R) : null, cases: caseList,
     ui: {
       step: state.step, resultType: state.resultType, deformScale: state.deformScale, animType: $('animType').value,
       secOn: $('secOn').checked, secAxis: state.secAxis, secPos: $('secPos').value, secFlip: $('secFlip').checked,
@@ -2156,13 +2163,13 @@ async function saveProject() {
   let size = 0, withRes = false;
   const name = await saveNamed({
     title: '儲存專案', def: projName(), ext: PROJECT_EXT, mime: 'application/json', desc: 'MecSim 專案檔',
-    hint: state.results && !state.results.stale
-      ? '包含 STEP 幾何、材料、邊界條件、零件結合、分析設定，以及網格與模擬結果（開啟後可直接查看）。'
-      : '包含 STEP 幾何、材料、邊界條件、零件結合與分析設定（目前沒有模擬結果）。',
+    hint: (state.results && !state.results.stale
+      ? '包含 STEP 幾何、材料、邊界條件、零件結合、分析設定，以及網格與模擬結果（開啟後可直接查看）'
+      : '包含 STEP 幾何、材料、邊界條件、零件結合與分析設定（目前沒有模擬結果）') + (cases.length ? `，以及 ${cases.length} 個工況。` : '。'),
     makeBlob: async (n) => {
       const P = serializeProject(state, n, currentSettings());
       const A = await analysisPayload();
-      if (A) { P.analysis = A; withRes = true; }
+      if (A) { P.analysis = A; withRes = !!(state.results && !state.results.stale) || cases.length > 0; }
       const json = JSON.stringify(P);
       size = json.length;
       return new Blob([json], { type: 'application/json' });
@@ -2170,16 +2177,25 @@ async function saveProject() {
   });
   if (!name) return;
   $('projName').value = name;
-  log(`已儲存專案：${safeFileName(name)}${PROJECT_EXT}（${size > 1048576 ? `${(size / 1048576).toFixed(1)} MB` : `${(size / 1024).toFixed(0)} KB`}${withRes ? '，含模擬結果' : ''}）`);
+  log(`已儲存專案：${safeFileName(name)}${PROJECT_EXT}（${size > 1048576 ? `${(size / 1048576).toFixed(1)} MB` : `${(size / 1024).toFixed(0)} KB`}${withRes ? `，含${[state.results && !state.results.stale ? '模擬結果' : '', cases.length ? `${cases.length} 個工況` : ''].filter(Boolean).join('與')}` : ''}）`);
 }
 
 /** 由專案檔還原網格與結果，回傳是否成功 */
 async function restoreAnalysis(pk) {
   const A = await unpackData(pk);
+  if (A.mesh && A.mesh.display.length !== state.parts.length) throw new Error('零件數與結果不符');
+  if (A.mesh) installMesh({ ...A.mesh, restored: true });
+  if (A.results) state.results = { ...A.results, page: A.results.page || 'fea', stale: false, view: buildResultView(A.results) };
+  // 工況
+  cases.length = 0;
+  for (const c of A.cases || []) {
+    let R = null;
+    if (c.cur && state.results) R = state.results;
+    else if (c.results && A.mesh) R = { ...c.results, page: c.page, stale: false, view: buildResultView(c.results) };
+    cases.push({ name: c.name, page: c.page, step: c.step || 0, sum: c.sum || [], desc: c.desc || '', R, mesh: R ? state.mesh : null });
+  }
+  if (!A.results) return null;
   const pg = A.results.page || 'fea';
-  if (A.mesh.display.length !== state.parts.length) throw new Error('零件數與結果不符');
-  installMesh({ ...A.mesh, restored: true });
-  state.results = { ...A.results, page: pg, stale: false, view: buildResultView(A.results) };
   const U = A.ui || {};
   state.step = Math.min(Math.max(0, U.step ?? A.results.steps.length - 1), A.results.steps.length - 1);
   if (U.resultType) { state.resultType = U.resultType; $('resType').value = U.resultType; }
@@ -2242,10 +2258,12 @@ async function openProject(file) {
   state.selectedPartId = ordered[0]?.id ?? null;
   viewer.setParts(state.parts);
   let resPage = null;
+  cases.length = 0;
   if (P.analysis) {
     try { resPage = await restoreAnalysis(P.analysis); }
-    catch (e) { state.mesh = null; state.results = null; viewer.clearResultMeshes(); log(`無法還原模擬結果（${e.message}），請重新執行模擬`, 'w'); console.error(e); }
+    catch (e) { state.mesh = null; state.results = null; cases.length = 0; viewer.clearResultMeshes(); log(`無法還原模擬結果（${e.message}），請重新執行模擬`, 'w'); console.error(e); }
   }
+  if (cases.length) log(`已還原 ${cases.length} 個工況${cases.some((c) => !c.R) ? '（部分工況只有摘要數值，無法檢視結果圖）' : ''}`);
   if (resPage && resPage !== state.page) setPage(resPage);
   if (resPage) setMode('result');
   renderAll();
