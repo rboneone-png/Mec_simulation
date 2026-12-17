@@ -70,9 +70,10 @@ self.onmessage = async (e) => {
         type: mesh.type, nodes: split.nodes, elems: split.elems, elemPart: mesh.elemPart,
         mapFace: (face, cb) => mesh.mapFace(face, (nw, area, n) => cb(nw.map(([nd, w]) => [copyMap[face.part]?.get(nd) ?? nd, w]), area, n)),
       };
-      const { fixed, F, total, warnings: w1, uPre, groups } = buildLoads(work, data.bcs);
+      const { fixed, F, total, warnings: w1, uPre, groups, torques } = buildLoads(work, data.bcs);
       if (!F.some((v) => v) && !uPre.some((v) => v)) w1.push('沒有任何負載或強制位移，結果將為零');
-      const r = solveStatic(work, { ...data.setup, fixed, F, springs: split.springs, uPre, reactionGroups: groups.length ? groups : null, h: mesh.info?.size || 1 }, progress);
+      const r = solveStatic(work, { ...data.setup, fixed, F, springs: split.springs, uPre, reactionGroups: groups.length ? groups : null, torques, h: mesh.info?.size || 1 }, progress);
+      if (torques.length) r.torques = torques.map(({ name, T, axis, center, kind, J }) => ({ name, T, axis, center, kind, J }));
       if (split.nodes !== mesh.nodes) {
         r.split = { nodes: Float32Array.from(split.nodes), elems: split.elems, copies: split.copies };
       }
