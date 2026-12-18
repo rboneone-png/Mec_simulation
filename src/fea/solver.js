@@ -667,7 +667,9 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   const uSave = new Float64Array(nDof);
   let prec = null;
   // 直接法前置條件（skyline）：線性與大變形預設使用（計算量過大時自動改回 IC）；彈塑性在迭代法太慢時自動切換
-  let preferDirect = setup.direct ?? (!drive && !nts && (nlgeom || !plastic));
+  let preferDirect = setup.direct ?? (nlgeom && !drive && !nts);
+  // 其餘情形先用 IC(0)-PCG；600 次迭代內未收斂（細長、薄壁件條件數差）才改用直接法
+  const autoDirect = setup.direct === undefined && !drive && !nts && !uPre && !plastic; // 彈塑性與強制位移維持原本的迭代法（需精確求解）
   const lastInc = new Float64Array(nDof); // 上一收斂步的位移增量（預測用）
   let lastDLam = 0;
   while (k <= nSteps) {
@@ -730,11 +732,19 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       // 直接法前置條件：非線性（多次求解）且非插入（每步重建矩陣）時使用；可用 setup.direct 強制開關
       // 接觸狀態改變（開／閉、黏／滑）時矩陣變化大：重建前置條件，避免 PCG 迭代次數暴增
       if (it === 0 || !prec || (contactNL && sprChanges > 0)) prec = preferDirect ? makeFastPrec(A, free) : makePreconditioner(A, free);
-      const res = (nts?.nonsymmetric ? bicgstab : pcg)(A, r, du, free, cgTol, cgMax, (ci, cr) =>
+      let res = (nts?.nonsymmetric ? bicgstab : pcg)(A, r, du, free, cgTol, autoDirect && !preferDirect ? Math.min(600, cgMax) : cgMax, (ci, cr) =>
         progress({ stage: plastic ? `負載步 ${k}/${nSteps}・Newton ${it + 1}` : contactNL ? `接觸迭代 ${it + 1}` : '求解線性系統', frac: 0.08 + (0.85 * (lamDone + (lam - lamDone) * 0.5)) / loadFactor, iter: ci, residual: cr }), prec);
       totalCG += res.iterations;
-      // 迭代法收斂太慢（細長、薄壁件條件數差）：之後改用直接法前置條件
-      if (!preferDirect && setup.direct !== false && !drive && !nts && res.iterations > 600) { preferDirect = true; prec = null; }
+      // 迭代法 600 次內未收斂（細長、薄壁件條件數差）：改用直接法前置條件，接續目前的解繼續求解
+      if (autoDirect && !preferDirect && res.iterations >= 600 && !(res.residual <= cgTol)) {
+        preferDirect = true;
+        prec = makeFastPrec(A, free);
+        if (prec.direct) {
+          progress({ stage: '改用直接法求解', frac: 0.08 + (0.85 * lamDone) / loadFactor });
+          res = (nts?.nonsymmetric ? bicgstab : pcg)(A, r, du, free, cgTol, cgMax, null, prec);
+          totalCG += res.iterations;
+        } else res = (nts?.nonsymmetric ? bicgstab : pcg)(A, r, du, free, cgTol, cgMax, null, prec); // 太大無法直接法：繼續迭代
+      }
       if (plastic && !(res.residual < Math.max(0.05, cgTol * 5))) break; // 切線矩陣近奇異（接近極限負載）
       for (let d = 0; d < nDof; d++) u[d] += du[d];
       totalNewton++;

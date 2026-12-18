@@ -109,6 +109,10 @@ class FeaClient {
   }
 }
 const fea = new FeaClient();
+/** 平行計算用的獨立 Worker（不影響主畫面的網格） */
+class PoolClient extends FeaClient {
+  reset(err) { this.w?.terminate(); this.w = null; for (const p of this.pending.values()) p.reject(err); this.pending.clear(); }
+}
 
 // ---------- 幾何工具 ----------
 function facesOf(part) {
@@ -2181,6 +2185,20 @@ $('btnSweep').onclick = async () => {
   sweepStop = false;
   $('btnSweep').disabled = true; $('btnSweepStop').hidden = false;
   log(`參數掃描：${P.label}，${fmt(a)} → ${fmt(b)}（${n} 點）`);
+  // 結構分析：多個 Worker 平行計算各點（每個 Worker 自有網格，互不干擾）
+  const nPar = Math.max(1, Math.min(n, (navigator.hardwareConcurrency || 2) - 1, 4));
+  if (!isThermal() && !isInsert() && nPar > 1 && state.bcs.some((x) => (x.type === 'fixed' || x.type === 'disp') && x.faces.size)) {
+    try { await parallelSweep(P, a, b, n, nPar, orig, rows); }
+    catch (e) { log(`平行掃描失敗：${e.message}`, 'e'); console.error(e); }
+    finally {
+      P.set(orig);
+      if (P.id === 'mesh') $('meshSize').value = orig === +autoMeshSize().toPrecision(3) ? '' : orig;
+      $('btnSweep').disabled = false; $('btnSweepStop').hidden = true;
+      renderAll();
+    }
+    state.sweep = { label: P.label, rows };
+    return;
+  }
   try {
     for (let i = 0; i < n && !sweepStop; i++) {
       const v = a + ((b - a) * i) / (n - 1);
@@ -2202,6 +2220,53 @@ $('btnSweep').onclick = async () => {
   }
   state.sweep = { label: P.label, rows };
 };
+/** 所有零件組合的結合設定（以零件索引為鍵；Worker 依實際偵測到的介面取用） */
+function allContacts() {
+  const out = {};
+  for (let i = 0; i < state.parts.length; i++) for (let j = i + 1; j < state.parts.length; j++) {
+    const I = { a: i, b: j };
+    out[`${i}-${j}`] = { type: contactType(I), mu: contactMu(I) };
+  }
+  return out;
+}
+/** 平行參數掃描：準備各點的網格／求解資料，分派給多個 Worker */
+async function parallelSweep(P, a, b, n, nPar, orig, rows) {
+  const t0 = Date.now();
+  const tasks = [];
+  let shared = null;
+  for (let i = 0; i < n; i++) {
+    const v = a + ((b - a) * i) / (n - 1);
+    P.set(v);
+    const mesh = P.id === 'mesh' ? await meshPayload(true) : (shared ||= await meshPayload(true));
+    const pay = solvePayload([]);
+    pay.contacts = allContacts();
+    tasks.push({ v, mesh, meshKey: P.id === 'mesh' ? i : 0, solve: { bcs: pay.bcs, setup: pay.setup, contacts: pay.contacts, body: pay.body } });
+  }
+  P.set(orig);
+  log(`平行計算：${nPar} 個 Worker 同時計算 ${n} 點`);
+  const pool = Array.from({ length: nPar }, () => new PoolClient());
+  let next = 0, done = 0;
+  const label = P.label;
+  const work = async (wk) => {
+    while (!sweepStop && next < tasks.length) {
+      const t = tasks[next++];
+      if (wk.meshKey !== t.meshKey) { await wk.call('mesh', t.mesh); wk.meshKey = t.meshKey; }
+      const r = await wk.call('solve', t.solve);
+      const sum = summarize(r);
+      rows.push({ v: t.v, sum });
+      rows.sort((x, y) => x.v - y.v);
+      done++;
+      onProgress({ stage: `平行參數掃描 ${done}/${tasks.length}`, frac: done / tasks.length });
+      if ($('swCase').checked) { cases.push({ name: `${label.split('：').pop().replace(/ \[.*\]/, '')} = ${fmt(t.v)}`, R: null, mesh: null, page: state.page, step: 0, sum, desc: '' }); renderCases(); }
+      renderSweep(label, rows);
+    }
+  };
+  showProgress(true);
+  try { await Promise.all(pool.map(work)); }
+  finally { for (const wk of pool) wk.reset(new Error('已結束')); showProgress(false); }
+  log(`參數掃描完成（${rows.length} 點，平行 ${nPar} 個 Worker，${((Date.now() - t0) / 1000).toFixed(1)} s），參數已還原為 ${fmt(orig)}`);
+}
+
 function renderSweep(label, rows) {
   const labels = [...new Set(rows.flatMap((r) => r.sum.map((m) => m[0])))];
   const unit = Object.fromEntries(rows.flatMap((r) => r.sum.map((m) => [m[0], m[2]])));
