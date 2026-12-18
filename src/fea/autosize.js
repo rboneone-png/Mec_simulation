@@ -19,6 +19,7 @@ const triNormal = (s, i) => {
  */
 export function autoSizing(parts, h, opts = {}) {
   const hmin = h * (opts.minRatio ?? 0.2);
+  let tMin = Infinity, curved = false;
   const faces = []; // { part, tris:[起點索引], target, why }
   parts.forEach((p, pi) => {
     const S = p.positions, nT = S.length / 9;
@@ -63,6 +64,7 @@ export function autoSizing(parts, h, opts = {}) {
           const k = ks[Math.floor(ks.length * 0.5)]; // 中位數曲率
           const hc = (0.52 / k); // R·2π/12
           if (hc < target) { target = hc; why = `曲率 R≈${(1 / k).toFixed(2)}`; }
+          if (hc < 0.75 * h) curved = true;
         }
       }
       // 2. 薄壁：取樣三角形形心，往內找法向相反的對側面
@@ -85,6 +87,7 @@ export function autoSizing(parts, h, opts = {}) {
         if (ts.length >= 2) {
           ts.sort((x, y) => x - y);
           const t = ts[Math.floor(ts.length * 0.5)];
+          if (t < 2 * h) tMin = Math.min(tMin, t);
           if (t / 2 < target) { target = t / 2; why = `薄壁 t≈${t.toFixed(2)}`; }
         }
       }
@@ -111,5 +114,8 @@ export function autoSizing(parts, h, opts = {}) {
     for (const f of B.list) { const S = parts[f.part].positions; for (const t of f.tris) { soup.set(S.subarray(9 * t, 9 * t + 9), o); o += 9; } }
     zones.push({ soup, size: B.size, radius: 1.5 * B.size, faces: B.list.length, label: [...B.why].join('、') });
   }
-  return zones.sort((a, b) => b.size - a.size);
+  const out = zones.sort((a, b) => b.size - a.size);
+  out.tMin = tMin; // 最薄壁厚（薄壁件可改用厚度方向 1 層的 HEX20）
+  out.curved = curved;
+  return out;
 }

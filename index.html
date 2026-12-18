@@ -14,6 +14,8 @@
     <div class="top-actions">
       <label class="btn ghost" title="開啟 .mecsim 專案檔">📂 開啟<input id="fileProj" type="file" accept=".mecsim,.json" hidden /></label>
       <button id="btnSave" class="btn ghost" title="儲存專案（Ctrl+S）">💾 儲存</button>
+      <button id="btnUndo" class="btn ghost" title="復原（Ctrl+Z）" disabled>↶</button>
+      <button id="btnRedo" class="btn ghost" title="重做（Ctrl+Y）" disabled>↷</button>
       <button id="btnPdf" class="btn ghost" title="匯出 PDF 報告">📄 存 PDF</button>
       <span class="tb-sep fea-only"></span>
       <label class="btn fea-only">匯入 STEP<input id="fileStep" type="file" accept=".step,.stp" multiple hidden /></label>
@@ -34,7 +36,7 @@
         <h3>材料 <small id="matPartName"></small></h3>
         <div class="grid2">
           <div class="full mat-cat">
-            <div class="seg seg-sm" id="matCat"><button data-cat="all" class="on">全部</button><button data-cat="metal">金屬</button><button data-cat="plastic">塑膠</button></div>
+            <div class="seg seg-sm" id="matCat"><button data-cat="all" class="on">全部</button><button data-cat="metal">金屬</button><button data-cat="plastic">塑膠</button><button data-cat="rubber">橡膠</button></div>
             <button class="btn sm ghost" id="matApplyAll" title="將此材料套用到所有零件">套用到全部零件</button>
           </div>
           <label class="full">材料庫<select id="matKey"></select></label>
@@ -155,11 +157,21 @@
             <option value="plastic">非線性靜力（彈塑性 J2，等向硬化）</option>
             <option value="modal" class="fea-sim-only">模態分析（自然頻率、振型）</option>
             <option value="buckling" class="fea-sim-only">線性挫屈分析（臨界負載）</option>
+            <option value="harmonic" class="fea-sim-only">頻率響應（正弦振動，模態疊加）</option>
+            <option value="transient" class="fea-sim-only">暫態動態（衝擊、突加負載，Newmark）</option>
           </select></label>
-          <label class="eigen-only fea-sim-only">模態數<input id="nModes" type="number" step="1" min="1" max="20" value="6" /></label>
+          <label class="check full mech-only" title="Total Lagrangian：Green-Lagrange 應變＋第二 Piola-Kirchhoff 應力，含幾何勁度；適用卡扣、彈片、大撓度。橡膠材料自動啟用"><input id="nlgeom" type="checkbox" /> 大變形（幾何非線性：卡扣、彈片、大撓度、橡膠）</label>
+          <label class="eigen-only fea-sim-only noTr">模態數<input id="nModes" type="number" step="1" min="1" max="30" value="6" /></label>
+          <label class="dyn-only fea-sim-only">阻尼比 ζ [%]<input id="dynZeta" type="number" step="any" min="0" value="2" /></label>
+          <label class="harm-only fea-sim-only">頻率下限 [Hz]<input id="hFmin" type="number" step="any" min="0" value="0" /></label>
+          <label class="harm-only fea-sim-only">頻率上限 [Hz]<input id="hFmax" type="number" step="any" min="0" placeholder="自動" /></label>
+          <label class="tr-only fea-sim-only">負載時間變化<select id="trProf"><option value="step">突加（步階）</option><option value="halfsine">半正弦脈衝（衝擊）</option><option value="pulse">矩形脈衝</option><option value="ramp">線性上升</option></select></label>
+          <label class="tr-only fea-sim-only">脈衝／上升時間 [ms]<input id="trTd" type="number" step="any" min="0" placeholder="自動" /></label>
+          <label class="tr-only fea-sim-only">總時間 [ms]<input id="trTime" type="number" step="any" min="0" placeholder="自動（約 10 個週期）" /></label>
+          <label class="tr-only fea-sim-only">時間步數<input id="trSteps" type="number" step="1" min="10" max="5000" value="300" /></label>
           <div class="full note eigen-only fea-sim-only" style="color:var(--text-dim);font-size:11px" id="eigenNote"></div>
           <label class="fea-sim-only">負載倍率<input id="loadFactor" type="number" step="any" min="0" value="1" /></label>
-          <label class="plastic-only fea-sim-only">負載步數<input id="nSteps" type="number" step="1" min="1" max="100" value="10" /></label>
+          <label class="steps-only fea-sim-only">負載步數<input id="nSteps" type="number" step="1" min="1" max="100" value="10" /></label>
           <label>線性求解容許誤差<select id="tol"><option value="1e-5">1e-5</option><option value="1e-6" selected>1e-6</option><option value="1e-7">1e-7</option></select></label>
         </div>
         <div class="btn-row" style="margin-top:10px">
@@ -270,6 +282,7 @@
         <div class="btn-row">
           <button id="btnShot" class="btn sm ghost">截圖 PNG</button>
           <button id="btnCsv" class="btn sm ghost">匯出 CSV</button>
+          <button id="btnVtk" class="btn sm ghost" title="ParaView 等後處理軟體可開啟（含網格、位移、應力分量、溫度…）">匯出 VTK</button>
         </div>
       </section>
     </aside>

@@ -229,6 +229,25 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   check('  挫屈負載倍數 × 1000 N = π²EI/(4L²) [N]', rbk.steps[0].factor * 1000, Pcr, 0.03);
 }
 
+// ---------- 1e2. 動態：頻率響應與暫態 ----------
+{
+  console.log('\n[動態] 懸臂樑端點負載 100 N（鋼 ρ = 7850）');
+  const mesh = hexMesh(beam, { size: 5, order: 2 });
+  const st = { ...steel, rho: 7850 };
+  const ld = buildLoads(mesh, beamBCs(beam[0]));
+  const rh = solveStatic(mesh, { materials: [st], fixed: ld.fixed, F: ld.F, tol: 1e-10, eigen: { kind: 'harmonic', n: 6, zeta: 0.02, fmin: 0, fmax: 3000 } });
+  const E = rh.eigen;
+  check('  頻率響應：f → 0 時振幅 = 靜力位移（6 模態疊加）', E.curve[0][1], Math.abs(E.resp.static), 0.01);
+  const f1 = E.freqs[0];
+  let pk = 0;
+  for (const [f, a] of E.curve) if (Math.abs(f - f1) < 0.05 * f1) pk = Math.max(pk, a);
+  const okQ = pk / Math.abs(E.resp.static) > 22 && pk / Math.abs(E.resp.static) < 26;
+  if (!okQ) failed++;
+  console.log(`${okQ ? '✔' : '✘'}   頻率響應：第 1 共振放大 ${(pk / Math.abs(E.resp.static)).toFixed(2)} 倍（≈ 1/(2ζ) = 25 × 模態參與比例）`);
+  const rt = solveStatic(mesh, { materials: [st], fixed: ld.fixed, F: ld.F, tol: 1e-10, eigen: { kind: 'transient', zeta: 0, time: 3 / f1, steps: 300, profile: 'step' } });
+  check('  暫態：突加負載（無阻尼）動態放大係數 = 2', rt.eigen.peak / rt.eigen.resp.static, 2, 0.03);
+}
+
 // ---------- 1f. 熱流補強：體積發熱、溫度相關 k、時變熱源、自然對流 ----------
 {
   console.log('\n[熱流補強] 鋼棒 200×20×20：一端 20 °C 定溫，其餘絕熱，體積發熱 10 W');
@@ -339,6 +358,21 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   console.log(`${okB ? '✔' : '✘'}   自動加密降低應力集中處誤差（< 7%）`);
 }
 
+// ---------- 1k. 薄壁件（HEX20 厚度方向 1 層）＋直接法 ----------
+{
+  console.log('\n[薄壁] 懸臂薄板 200×40×2：HEX20 厚度方向 1 層（取代殼元素），直接法求解');
+  const plate = loadStep('test/data/plate.step');
+  const { autoSizing } = await import('../src/fea/autosize.js');
+  const z = autoSizing(plate, 8);
+  check('  自動偵測壁厚 [mm]', z.tMin, 2, 0.02);
+  const m = hexMesh(plate, { size: 2, order: 2 });
+  const ld = buildLoads(m, [{ name: 'fix', type: 'fixed', faces: [faceAt(plate[0], 0, -1)] }, { name: 'F', type: 'force', vector: [0, 0, -10], faces: [faceAt(plate[0], 0, 1)] }]);
+  const r = solveStatic(m, { materials: [steel], fixed: ld.fixed, F: ld.F, tol: 1e-9 });
+  const Ip = (40 * 8) / 12;
+  check('  薄板端點撓度 PL³/(3EI)', r.steps[0].maxU, (10 * 200 ** 3) / (3 * steel.E * Ip), 0.03);
+  console.log(`    ${m.elemPart.length} 元素、${r.stats.dofs} 自由度、PCG ${r.stats.cg} 次、${r.stats.seconds}s（直接法前置條件）`);
+}
+
 // ---------- 2. 單軸拉伸（彈塑性，TET10） ----------
 const bar = loadStep('test/data/bar.step');
 const mesh = hexMesh(bar, { size: 2.5, order: 2 });
@@ -370,6 +404,33 @@ check('  伸長量 = L(σ/E + εp)', ux, 100 * (sigma / steel.E + epRef), 0.03);
   console.log('\n[修正型 TET10] 單軸拉伸彈塑性');
   check('  von Mises = 施加應力', lb2.maxVM, sigma, 0.01);
   check('  等效塑性應變', lb2.maxPE, epRef, 0.03);
+}
+
+// ---------- 1j. 大變形與超彈性 ----------
+{
+  console.log('\n[大變形] 懸臂樑端點負載 PL²/EI = 1（Bisshopp–Drucker：δv/L = 0.30172、δh/L = 0.05643；線性理論 δv/L = 1/3）');
+  const mesh = hexMesh(beam, { size: 5, order: 2 });
+  const P = (steel.E * I) / (L * L);
+  const ld = buildLoads(mesh, [{ name: 'fix', type: 'fixed', faces: [faceAt(beam[0], 0, -1)] }, { name: 'load', type: 'force', vector: [0, 0, -P], faces: [faceAt(beam[0], 0, 1)] }]);
+  const X = mesh.nodes, nN = X.length / 3;
+  const r = solveStatic(mesh, { materials: [steel], fixed: ld.fixed, F: ld.F, tol: 1e-9, nlgeom: true, steps: 8 });
+  const u = r.steps[r.steps.length - 1].u;
+  let w = 0, h = 0, c = 0;
+  for (let n = 0; n < nN; n++) if (X[3 * n] > L - 1e-6 && Math.abs(X[3 * n + 2] - 10) < 1e-6) { w += u[3 * n + 2]; h += u[3 * n]; c++; }
+  check('  大撓度端點垂直位移 δv/L', -w / c / L, 0.30172, 0.01);
+  check('  大撓度端點縮短 δh/L', -h / c / L, 0.05643, 0.02);
+  console.log('[超彈性] Neo-Hookean 方桿單軸拉伸至 λ = 1.5（強制位移，E = 5 MPa、ν = 0.45）');
+  const bm = hexMesh(bar, { size: 5, order: 2 });
+  const rub = { name: 'rubber', E: 5, nu: 0.45, sy: 1e9, su: 1e9, hyper: 'neohooke' };
+  const lb = buildLoads(bm, [...bcs.slice(0, 3), { name: 'pull', type: 'disp', dirs: [true, false, false], dvec: [50, 0, 0], faces: [faceAt(bar[0], 0, 1)] }]);
+  const rr = solveStatic(bm, { materials: [rub], fixed: lb.fixed, F: lb.F, uPre: lb.uPre, reactionGroups: lb.groups, tol: 1e-9, steps: 10 });
+  const Fx = rr.steps[rr.steps.length - 1].reactions.find((g) => g.type === 'disp').F[0];
+  const mu = rub.E / (2 * (1 + rub.nu)), la = (rub.E * rub.nu) / ((1 + rub.nu) * (1 - 2 * rub.nu)), l1 = 1.5;
+  let l2 = 0.9;
+  for (let i = 0; i < 50; i++) { const f = (x) => mu * (1 - 1 / (x * x)) + (la * Math.log(l1 * x * x)) / (x * x); l2 -= f(l2) / ((f(l2 + 1e-7) - f(l2 - 1e-7)) / 2e-7); }
+  const S11 = mu * (1 - 1 / (l1 * l1)) + (la * Math.log(l1 * l2 * l2)) / (l1 * l1);
+  check('  拉力 = A·λ·S11（解析解）', Fx, l1 * S11 * 100, 1e-3);
+  console.log(`    Newton ${rr.stats.newton} 次（${rr.steps.length} 步）、${rr.stats.seconds}s`);
 }
 
 // ---------- 2b. 塑性功（熱耦合） ----------

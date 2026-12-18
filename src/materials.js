@@ -58,9 +58,17 @@ export const MATERIALS = {
   // ---------- 塑膠：超級工程塑膠 ----------
   peek: M('plastic', '超級工程塑膠', 'PEEK', 3800, 0.4, 95, 100, 0.05, 0.4, 1300, { k: 0.25, cp: 1340, alpha: 47 }),
   pei: M('plastic', '超級工程塑膠', 'PEI（Ultem）', 3200, 0.36, 105, 110, 0.07, 0.6, 1270, { k: 0.22, cp: 1250, alpha: 56 }),
+  // ---------- 橡膠（超彈性 Neo-Hookean，自動使用大變形；E 為小應變模數 ≈ 3G，σu 為拉伸強度） ----------
+  nr50: M('rubber', '橡膠', '天然橡膠 NR（Shore A 50）', 2.3, 0.48, 20, 20, 5, 6, 930, { hyper: 'neohooke', k: 0.13, cp: 1900, alpha: 220 }),
+  si40: M('rubber', '橡膠', '矽膠（Shore A 40）', 1.5, 0.48, 7, 7, 4, 5, 1150, { hyper: 'neohooke', k: 0.2, cp: 1300, alpha: 300 }),
+  si60: M('rubber', '橡膠', '矽膠（Shore A 60）', 3.5, 0.48, 8, 8, 3, 4, 1200, { hyper: 'neohooke', k: 0.22, cp: 1300, alpha: 300 }),
+  epdm70: M('rubber', '橡膠', 'EPDM（Shore A 70）', 6, 0.48, 12, 12, 2.5, 3, 1100, { hyper: 'neohooke', k: 0.25, cp: 2000, alpha: 160 }),
+  nbr70: M('rubber', '橡膠', '丁腈橡膠 NBR（Shore A 70）', 6, 0.48, 15, 15, 3, 3.5, 1000, { hyper: 'neohooke', k: 0.24, cp: 1900, alpha: 180 }),
+  fkm75: M('rubber', '橡膠', '氟橡膠 FKM（Shore A 75）', 8, 0.48, 12, 12, 2, 2.5, 1850, { hyper: 'neohooke', k: 0.22, cp: 1700, alpha: 160 }),
+  tpu85: M('rubber', '橡膠', 'TPU（Shore A 85）', 25, 0.47, 35, 35, 4, 5, 1200, { hyper: 'neohooke', k: 0.2, cp: 1800, alpha: 150 }),
 };
 
-export const CATEGORIES = { metal: '金屬', plastic: '塑膠' };
+export const CATEGORIES = { metal: '金屬', plastic: '塑膠', rubber: '橡膠' };
 
 export function cloneMaterial(key) {
   return { key, ...MATERIALS[key] };

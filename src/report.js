@@ -195,6 +195,13 @@ export async function buildReportPdf(data) {
   else {
     doc.table(R.cols, R.rows);
     if (R.notes.length) for (const n of R.notes) doc.text(n, { size: 16, color: C.dim, gap: 2 });
+    // 附加表格：熱源熱阻、頻率響應、工況比較…
+    for (const t of R.extra || []) {
+      doc.y += 8;
+      doc.ensure(120);
+      doc.text(t.title, { size: 18, weight: 600, gap: 4 });
+      doc.table(t.cols, t.rows);
+    }
     if (R.warnings.length) {
       doc.y += 8;
       doc.text('警告：', { size: 18, weight: 600, color: C.bad, gap: 2 });
@@ -210,7 +217,7 @@ export async function buildReportPdf(data) {
   }
 
   doc.y += 10;
-  doc.text('說明：本報告由 MecSim 於瀏覽器端計算產生（小應變有限元素分析）。尖角與拘束邊緣的應力可能為數值奇異點；材料數值為典型值，正式設計請依實際材料規格與相關規範驗證。', { size: 15, color: C.dim });
+  doc.text(`說明：本報告由 MecSim 於瀏覽器端計算產生（有限元素分析，${data.nlgeom ? '含大變形' : '小應變'}）。尖角與拘束邊緣的應力可能為數值奇異點；材料數值為典型值，正式設計請依實際材料規格與相關規範驗證。`, { size: 15, color: C.dim });
 
   return finish(doc, `${data.name} 結構分析報告`);
 }
