@@ -2,7 +2,7 @@
 // 單位：mm、W、°C、s；k [W/(mm·K)]、ρc [J/(mm³·K)]、h [W/(mm²·K)]
 // 以 3×3 區塊稀疏矩陣的第一個分量存純量問題（沿用結構求解器的 IC(0) 前置條件 PCG）
 import { ELEMENTS, precomputeGeometry } from './elements.js';
-import { buildCSR, pcg, makePreconditioner } from './solver.js';
+import { buildCSR, pcg, makePreconditioner, makeFastPrec } from './solver.js';
 import { elementFaces } from './contact.js';
 import { shape } from './nts.js';
 
@@ -203,7 +203,7 @@ export function solveThermal(mesh, setup, progress = () => {}) {
   const advance = (cOverDt, Tprev, label, frac) => {
     const Cprev = Float64Array.from(C);
     if (!nonlin) {
-      if (!prec) { assemble(cOverDt); prec = makePreconditioner(A, free); }
+      if (!prec) { assemble(cOverDt); prec = makeFastPrec(A, free); }
       return solveStep(cOverDt, Tprev, Cprev, label, frac);
     }
     let Tk = Tprev;
@@ -216,7 +216,7 @@ export function solveThermal(mesh, setup, progress = () => {}) {
       updHr(Tk); updHa(Tk);
       if (tdep) buildK(Tk);
       assemble(cOverDt);
-      prec = makePreconditioner(A, free);
+      prec = makeFastPrec(A, free);
       const Tn = solveStep(cOverDt, Tprev, cOverDt ? Cprev : C, `${label}・非線性迭代 ${it + 1}`, frac);
       let d = 0, rng = 1;
       for (let n = 0; n < nNode; n++) { d = Math.max(d, Math.abs(Tn[n] - Tk[n])); rng = Math.max(rng, Math.abs(Tn[n])); }

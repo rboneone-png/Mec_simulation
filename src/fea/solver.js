@@ -1,7 +1,7 @@
 // 通用靜力求解器：線彈性 / J2 彈塑性（Newton-Raphson、負載增量、自動減步）
 // 單位：mm、N、MPa
 import { ELEMENTS, precomputeGeometry } from './elements.js';
-import { updateJ2, elasticD, hardeningTable, vonMises } from './plasticity.js';
+import { updateJ2, elasticD, hardeningTable, vonMises, neoHookean } from './plasticity.js';
 import { subspaceEigen } from './eigen.js';
 import { skylineFactor } from './skyline.js';
 
@@ -188,6 +188,21 @@ export function makePreconditioner(A, free) {
   return incompleteCholesky(A, free) || blockJacobi(A, free);
 }
 
+/**
+ * 直接法前置條件：skyline Cholesky 完整分解（RCM 排序），以它作為 PCG 的前置條件
+ * 線性問題 1 次迭代即收斂；非線性時每個負載步分解一次，Newton 迭代間的切線變化只需少量迭代
+ * profile 超過上限（大型實心件）或非正定時改用 IC(0)
+ */
+export function makeFastPrec(A, free, maxEntries = 2.5e7, maxFlops = 2e10) {
+  let n = 0;
+  for (let i = 0; i < free.length; i++) n += free[i];
+  if (n > 600 && n < 400000) {
+    const sky = skylineFactor(A, free, maxEntries, maxFlops);
+    if (sky) { const f = (r, z) => sky.solve(r, z); f.direct = true; return f; }
+  }
+  return makePreconditioner(A, free);
+}
+
 export function pcg(A, b, x, free, tol, maxIter, onIter, precIn) {
   const n = b.length;
   const prec = precIn || makePreconditioner(A, free);
@@ -280,8 +295,11 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   const groups = setup.reactionGroups || null;
   const torques = setup.torques && setup.torques.length ? setup.torques : null;
   const nts = setup.nts || null;
-  const nonlinear = plastic || contactNL || !!drive || !!nts;
-  const nSteps = plastic || drive ? Math.max(1, setup.steps | 0) : 1;
+  // 大變形（幾何非線性，Total Lagrangian）；超彈性材料一律使用大變形
+  const hyper = materials.some((m) => m.hyper);
+  const nlgeom = !!setup.nlgeom || hyper;
+  const nonlinear = plastic || contactNL || !!drive || !!nts || nlgeom;
+  const nSteps = plastic || drive || nlgeom ? Math.max(1, setup.steps | 0) : 1;
   const loadFactor = setup.loadFactor ?? 1;
   // 強制位移：右端項集中在拘束邊界，需較嚴的線性求解容許誤差，反作用力才會平衡
   const linTol = setup.uPre && setup.uPre.some((v) => v) ? Math.min(setup.tol ?? 1e-6, 1e-10) : setup.tol ?? 1e-6;
@@ -321,7 +339,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   const geo = precomputeGeometry(mesh.type, mesh.nodes, actElems);
   if (geo.bad) warnings.push(`${geo.bad} 個元素的 Jacobian 為負或零（網格品質不佳），結果可能失真`);
   const mats = materials.map((m) => ({
-    E: m.E, nu: m.nu, D: elasticD(m.E, m.nu), tab: plastic ? hardeningTable(m) : null, sy: m.sy,
+    E: m.E, nu: m.nu, D: elasticD(m.E, m.nu), tab: plastic && !m.hyper ? hardeningTable(m) : null, sy: m.sy, hyper: !!m.hyper,
   }));
   // 熱應變：ε_th = α·ΔT（積分點以形狀函數內插節點溫差），隨負載因子 λ 線性施加
   const thermal = setup.thermalLoad || null;
@@ -354,7 +372,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   let ntsChanges = 0;
   // 修正型 TET10（B-bar，元素常數體積應變 = P2/P0 混合）：避免塑性流動（近不可壓縮）時的體積鎖死
   // 只用在塑性分析或近不可壓縮材料（ν ≥ 0.45）：一般可壓縮彈性用 B-bar 會稍微偏軟
-  const bbarOn = !!setup.bbar && mesh.type === 'tet10' && (plastic || materials.some((m) => m.nu >= 0.45));
+  const bbarOn = !!setup.bbar && !nlgeom && mesh.type === 'tet10' && (plastic || materials.some((m) => m.nu >= 0.45));
   const bbPart = materials.map((m) => plastic || m.nu >= 0.45);
   let bbArr = null;
   if (bbarOn) {
@@ -370,6 +388,63 @@ export function solveStatic(mesh, setup, progress = () => {}) {
     }
   }
   const Bm = bbarOn ? new Float64Array(6 * 3 * nen) : null;
+  // ---------- 大變形積分點（Total Lagrangian：Green-Lagrange 應變 E、第二 Piola-Kirchhoff 應力 S） ----------
+  const Fg = new Float64Array(9), Sg = new Float64Array(6), BL = nlgeom ? new Float64Array(6 * 3 * nen) : null;
+  const gaussNL = (ai, on, g, gi, dn, w, u, fint, wantK, mat) => {
+    // F = I + ∂u/∂X
+    Fg.fill(0); Fg[0] = Fg[4] = Fg[8] = 1;
+    for (let a = 0; a < nen; a++) {
+      const p = 3 * actElems[on + a];
+      for (let i = 0; i < 3; i++) { const ui = u[p + i]; Fg[3 * i] += ui * dn[3 * a]; Fg[3 * i + 1] += ui * dn[3 * a + 1]; Fg[3 * i + 2] += ui * dn[3 * a + 2]; }
+    }
+    let J;
+    if (mat.hyper) {
+      J = neoHookean(mat.E, mat.nu, Fg, Sg, wantK ? Dt : null);
+      for (let k = 0; k < 6; k++) ep6[k] = 0;
+      alphaN[gi] = alpha[gi];
+    } else {
+      // E = ½(FᵀF − I)（工程剪應變）；S 由小應變本構（含 J2 塑性）計算
+      const C = (i, j) => Fg[i] * Fg[j] + Fg[3 + i] * Fg[3 + j] + Fg[6 + i] * Fg[6 + j];
+      eps[0] = (C(0, 0) - 1) / 2; eps[1] = (C(1, 1) - 1) / 2; eps[2] = (C(2, 2) - 1) / 2;
+      eps[3] = C(0, 1); eps[4] = C(1, 2); eps[5] = C(0, 2);
+      if (thermal) {
+        const al = thermal.alpha[elemPart[act[ai]]] || 0;
+        if (al) { let dT = 0; const Nn = Ng[g]; for (let a = 0; a < nen; a++) dT += Nn[a] * thermal.dT[actElems[on + a]]; const et = curLam * al * dT; eps[0] -= et; eps[1] -= et; eps[2] -= et; }
+      }
+      alphaN[gi] = updateJ2(mat, eps, epsP.subarray(gi * 6, gi * 6 + 6), alpha[gi], Sg, ep6, wantK ? Dt : null);
+      J = Fg[0] * (Fg[4] * Fg[8] - Fg[5] * Fg[7]) - Fg[1] * (Fg[3] * Fg[8] - Fg[5] * Fg[6]) + Fg[2] * (Fg[3] * Fg[7] - Fg[4] * Fg[6]);
+    }
+    epsPN.set(ep6, gi * 6);
+    // 顯示用 Cauchy 應力 σ = F·S·Fᵀ / J
+    const Sm = [Sg[0], Sg[3], Sg[5], Sg[3], Sg[1], Sg[4], Sg[5], Sg[4], Sg[2]];
+    const T = new Float64Array(9);
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) { let v = 0; for (let k = 0; k < 3; k++) for (let l = 0; l < 3; l++) v += Fg[3 * i + k] * Sm[3 * k + l] * Fg[3 * j + l]; T[3 * i + j] = v / (J || 1); }
+    const o = gi * 6;
+    sigGp[o] = T[0]; sigGp[o + 1] = T[4]; sigGp[o + 2] = T[8]; sigGp[o + 3] = T[1]; sigGp[o + 4] = T[5]; sigGp[o + 5] = T[2];
+    // B_L（6 × 3nen）：δE = B_L·δu
+    const Cc = 3 * nen;
+    for (let a = 0; a < nen; a++) {
+      const n1 = dn[3 * a], n2 = dn[3 * a + 1], n3 = dn[3 * a + 2], j = 3 * a;
+      for (let i = 0; i < 3; i++) {
+        const f1 = Fg[3 * i], f2 = Fg[3 * i + 1], f3 = Fg[3 * i + 2];
+        BL[j + i] = f1 * n1; BL[Cc + j + i] = f2 * n2; BL[2 * Cc + j + i] = f3 * n3;
+        BL[3 * Cc + j + i] = f1 * n2 + f2 * n1; BL[4 * Cc + j + i] = f2 * n3 + f3 * n2; BL[5 * Cc + j + i] = f1 * n3 + f3 * n1;
+      }
+    }
+    for (let q = 0; q < Cc; q++) { let v = 0; for (let k = 0; k < 6; k++) v += BL[k * Cc + q] * Sg[k]; fint[3 * actElems[on + Math.floor(q / 3)] + (q % 3)] += w * v; }
+    if (!wantK) return;
+    for (let k = 0; k < 6; k++) for (let q = 0; q < Cc; q++) { let v = 0; for (let m = 0; m < 6; m++) v += Dt[6 * k + m] * BL[m * Cc + q]; DB[k * Cc + q] = v; }
+    for (let i = 0; i < Cc; i++) for (let q = 0; q < Cc; q++) { let v = 0; for (let k = 0; k < 6; k++) v += BL[k * Cc + i] * DB[k * Cc + q]; Ke[i * Cc + q] += w * v; }
+    // 幾何勁度：(∇Naᵀ·S·∇Nb)·I
+    for (let a = 0; a < nen; a++) {
+      const ax = dn[3 * a], ay = dn[3 * a + 1], az = dn[3 * a + 2];
+      const t0 = Sg[0] * ax + Sg[3] * ay + Sg[5] * az, t1 = Sg[3] * ax + Sg[1] * ay + Sg[4] * az, t2 = Sg[5] * ax + Sg[4] * ay + Sg[2] * az;
+      for (let b = 0; b < nen; b++) {
+        const v = w * (t0 * dn[3 * b] + t1 * dn[3 * b + 1] + t2 * dn[3 * b + 2]);
+        for (let i = 0; i < 3; i++) Ke[(3 * a + i) * Cc + 3 * b + i] += v;
+      }
+    }
+  };
   const assemble = (u, wantK, updateContact = false) => {
     if (updateContact) sprChanges = 0;
     const fint = new Float64Array(nDof);
@@ -386,6 +461,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
         const gi = ai * ng + g;
         const dn = geo.dNdx.subarray(gi * nen * 3, gi * nen * 3 + nen * 3);
         const w = geo.wdet[gi];
+        if (nlgeom) { gaussNL(ai, on, g, gi, dn, w, u, fint, wantK, mat); continue; }
         eps.fill(0);
         for (let a = 0; a < nen; a++) {
           const p = 3 * actElems[on + a];
@@ -590,6 +666,10 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   const nlTol = 1e-4;
   const uSave = new Float64Array(nDof);
   let prec = null;
+  // 直接法前置條件（skyline）：線性與大變形預設使用（計算量過大時自動改回 IC）；彈塑性在迭代法太慢時自動切換
+  let preferDirect = setup.direct ?? (nlgeom && !drive && !nts);
+  // 其餘情形先用 IC(0)-PCG；600 次迭代內未收斂（細長、薄壁件條件數差）才改用直接法
+  const autoDirect = setup.direct === undefined && !drive && !nts && !uPre && !plastic; // 彈塑性與強制位移維持原本的迭代法（需精確求解）
   const lastInc = new Float64Array(nDof); // 上一收斂步的位移增量（預測用）
   let lastDLam = 0;
   while (k <= nSteps) {
@@ -607,6 +687,23 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       const pr = nts.beginStep(uSave, inc + 0.5 * (setup.h || 1));
       A = buildCSR(nNode, elems, nen, act, springs, pr);
       prec = null;
+    }
+    // 大變形＋強制位移：線性預測步（以上一收斂狀態的切線求內部節點跟隨位移），避免邊界元素被瞬間拉開而發散
+    if (nlgeom && uPre) {
+      const dup = new Float64Array(nDof);
+      let any = false;
+      for (let d = 0; d < nDof; d++) if (!free[d] && uPre[d]) { dup[d] = u[d] - uSave[d]; if (dup[d]) any = true; }
+      if (any) {
+        const fint0 = assemble(uSave, true);
+        const y = new Float64Array(nDof);
+        csrMul(A, dup, y, free);
+        const rhs = new Float64Array(nDof);
+        for (let d = 0; d < nDof; d++) if (free[d]) rhs[d] = lam * Fe[d] - fint0[d] - y[d];
+        const du = new Float64Array(nDof);
+        const res = pcg(A, rhs, du, free, 1e-8, 50000, null, makeFastPrec(A, free));
+        totalCG += res.iterations;
+        for (let d = 0; d < nDof; d++) if (free[d]) u[d] = uSave[d] + du[d];
+      }
     }
     let converged = false, it = 0;
     const maxIt = nonlinear ? (drive ? 25 : plastic ? 15 : 30) : 1;
@@ -632,10 +729,22 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       const cgTol = nonlinear && !(uPre && it === 0) ? Math.min(1e-2, Math.max(linTol, (0.3 * nlTol) / Math.max(rn, 1e-12))) : linTol;
       const cgMax = plastic ? Math.max(3000, Math.round(Math.sqrt(nDof) * 40)) : 50000;
       // 前置條件：每個負載步只分解一次，Newton 迭代間重複使用（切線矩陣變化不大）
-      if (it === 0 || !prec) prec = makePreconditioner(A, free);
-      const res = (nts?.nonsymmetric ? bicgstab : pcg)(A, r, du, free, cgTol, cgMax, (ci, cr) =>
+      // 直接法前置條件：非線性（多次求解）且非插入（每步重建矩陣）時使用；可用 setup.direct 強制開關
+      // 接觸狀態改變（開／閉、黏／滑）時矩陣變化大：重建前置條件，避免 PCG 迭代次數暴增
+      if (it === 0 || !prec || (contactNL && sprChanges > 0)) prec = preferDirect ? makeFastPrec(A, free) : makePreconditioner(A, free);
+      let res = (nts?.nonsymmetric ? bicgstab : pcg)(A, r, du, free, cgTol, autoDirect && !preferDirect ? Math.min(600, cgMax) : cgMax, (ci, cr) =>
         progress({ stage: plastic ? `負載步 ${k}/${nSteps}・Newton ${it + 1}` : contactNL ? `接觸迭代 ${it + 1}` : '求解線性系統', frac: 0.08 + (0.85 * (lamDone + (lam - lamDone) * 0.5)) / loadFactor, iter: ci, residual: cr }), prec);
       totalCG += res.iterations;
+      // 迭代法 600 次內未收斂（細長、薄壁件條件數差）：改用直接法前置條件，接續目前的解繼續求解
+      if (autoDirect && !preferDirect && res.iterations >= 600 && !(res.residual <= cgTol)) {
+        preferDirect = true;
+        prec = makeFastPrec(A, free);
+        if (prec.direct) {
+          progress({ stage: '改用直接法求解', frac: 0.08 + (0.85 * lamDone) / loadFactor });
+          res = (nts?.nonsymmetric ? bicgstab : pcg)(A, r, du, free, cgTol, cgMax, null, prec);
+          totalCG += res.iterations;
+        } else res = (nts?.nonsymmetric ? bicgstab : pcg)(A, r, du, free, cgTol, cgMax, null, prec); // 太大無法直接法：繼續迭代
+      }
       if (plastic && !(res.residual < Math.max(0.05, cgTol * 5))) break; // 切線矩陣近奇異（接近極限負載）
       for (let d = 0; d < nDof; d++) u[d] += du[d];
       totalNewton++;
@@ -780,7 +889,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   // --- 特徵值分析：模態（K·φ = ω²·M·φ）或線性挫屈（K·φ = λ·(−Kg)·φ，Kg 由目前負載的應力組成） ---
   let eigen = null;
   if (setup.eigen) {
-    const kind = setup.eigen.kind, nev = Math.max(1, Math.min(20, setup.eigen.n | 0 || 6));
+    const kind = setup.eigen.kind, nev = Math.max(1, Math.min(kind === 'transient' ? 2 : 30, setup.eigen.n | 0 || 6));
     const Bv = new Float64Array(A.val.length);
     const Ngm = el.gauss.map((g) => el.N(g, new Float64Array(nen)));
     let staticInfo = null;
@@ -805,7 +914,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
     } else {
       // 一致質量矩陣 M_ab = ∫ ρ·Na·Nb dV · I（ρ：kg/m³ → t/mm³）
       const rho = materials.map((m) => (m.rho || 0) * 1e-12);
-      if (rho.some((r, i) => !(r > 0) && partElems[i])) throw new Error('模態分析需要各零件的密度 ρ');
+      if (rho.some((r, i) => !(r > 0) && partElems[i])) throw new Error('模態／動態分析需要各零件的密度 ρ');
       for (let ai = 0; ai < nA; ai++) {
         const r = rho[elemPart[act[ai]]];
         for (let g = 0; g < ng; g++) {
@@ -830,8 +939,13 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       solve: sky ? (b, x) => { sky.solve(b, x); nSolve++; } : (b, x) => { const r = pcg(A, b, x, free, 1e-9, 50000, null, precE); totalCG += r.iterations; nSolve++; },
       Bmul: (x, y) => csrMul(B, x, y, free),
       Kmul: (x, y) => csrMul(A, x, y, free),
-      progress: (it, j, p) => progress({ stage: `${kind === 'modal' ? '模態' : '挫屈'}特徵值：子空間迭代 ${it + 1}`, frac: Math.min(0.97, 0.5 + 0.02 * it + (0.02 * j) / p) }),
+      progress: (it, j, p) => progress({ stage: `${kind === 'buckling' ? '挫屈' : '模態'}特徵值：子空間迭代 ${it + 1}`, frac: Math.min(0.97, 0.5 + 0.02 * it + (0.02 * j) / p) }),
     });
+    if (kind === 'harmonic' || kind === 'transient') {
+      eigen = dynamicAnalysis(kind, res, B, sky, precE);
+      progress({ stage: '完成', frac: 1 });
+      return finish();
+    }
     if (!res.lambda.length) throw new Error(kind === 'buckling' ? '在此負載方向下沒有挫屈（負載使結構受拉而更穩定）；請反轉負載方向後再試' : '無法求得自然頻率');
     // 振型：正規化為最大位移 1 mm，並計算對應的（相對）應力分布
     steps.length = 0;
@@ -853,6 +967,97 @@ export function solveStatic(mesh, setup, progress = () => {}) {
     eigen = { kind, n: steps.length, solves: nSolve, direct: !!sky, ...(kind === 'modal' ? { mass: mass * 1000 } : { static: staticInfo }) };
   }
   progress({ stage: '完成', frac: 1 });
+  return finish();
+
+  /** 動態分析：頻率響應（模態疊加）或暫態（Newmark 平均加速度法） */
+  function dynamicAnalysis(kind, res, B, sky, precE) {
+    const D = setup.eigen;
+    const zeta = Math.max(0, D.zeta ?? 0.02);
+    const Fv = new Float64Array(nDof);
+    for (let d = 0; d < nDof; d++) Fv[d] = free[d] ? Fe[d] * loadFactor : 0;
+    // 響應點：靜力位移最大的節點與方向
+    const us = steps[steps.length - 1].u;
+    let rn = -1, rd = 0, best = -1;
+    for (let n = 0; n < nNode; n++) if (used[n]) for (let d = 0; d < 3; d++) if (Math.abs(us[3 * n + d]) > best) { best = Math.abs(us[3 * n + d]); rn = n; rd = d; }
+    const rdof = 3 * rn + rd, staticResp = us[rdof];
+    const lamK = res.lambda, w = lamK.map((l) => Math.sqrt(l));
+    const fieldOut = (uu, extra) => {
+      assemble(uu, false);
+      const o = nodeOut(uu);
+      let mx = 0;
+      for (let n = 0; n < nNode; n++) if (used[n]) mx = Math.max(mx, Math.hypot(uu[3 * n], uu[3 * n + 1], uu[3 * n + 2]));
+      return { lambda: 1, u: Float32Array.from(uu), vm: o.vm, pe: o.pe, sig: o.sig, partMaxVM: Array.from(o.partMaxVM), partMaxU: Array.from(o.partMaxU), partMaxPE: Array.from(o.partMaxPE), maxU: mx, maxVM: Math.max(...o.partMaxVM), maxPE: 0, newton: 0, ...extra };
+    };
+    steps.length = 0;
+    if (kind === 'harmonic') {
+      // 質量正規化振型 φ̂ = φ·√λ（φ 為 K 正規化），模態參與 p_i = φ̂ᵀF
+      const ph = res.vec.map((v, i) => Float64Array.from(v, (x) => x * Math.sqrt(lamK[i])));
+      const pf = ph.map((v) => { let s2 = 0; for (let d = 0; d < nDof; d++) s2 += v[d] * Fv[d]; return s2; });
+      const resp = (om, dof) => { let re = 0, im = 0; for (let i = 0; i < ph.length; i++) { const a = w[i] * w[i] - om * om, b = 2 * zeta * w[i] * om, den = a * a + b * b, c = (ph[i][dof] * pf[i]) / den; re += c * a; im -= c * b; } return [re, im]; };
+      const fmin = Math.max(0, D.fmin ?? 0), fmax = D.fmax > fmin ? D.fmax : (w[w.length - 1] / (2 * Math.PI)) * 1.1;
+      const fs = [];
+      const NP = 400;
+      for (let k = 0; k <= NP; k++) fs.push(fmin + ((fmax - fmin) * k) / NP);
+      for (const wi of w) { const f = wi / (2 * Math.PI); if (f >= fmin && f <= fmax) for (const q of [-0.02, -0.005, 0, 0.005, 0.02]) fs.push(f * (1 + q * Math.max(zeta, 0.002) * 10)); }
+      fs.sort((a, b) => a - b);
+      const curve = fs.map((f) => { const [re, im] = resp(2 * Math.PI * f, rdof); return [f, Math.hypot(re, im)]; });
+      // 共振頻率的變形場（以響應點相位為基準取實部）
+      const fieldAt = (f) => {
+        const om = 2 * Math.PI * f, U = new Float64Array(nDof), V = new Float64Array(nDof);
+        for (let i = 0; i < ph.length; i++) { const a = w[i] * w[i] - om * om, b = 2 * zeta * w[i] * om, den = a * a + b * b, c = pf[i] / den; for (let d = 0; d < nDof; d++) { U[d] += ph[i][d] * c * a; V[d] -= ph[i][d] * c * b; } }
+        const th = Math.atan2(V[rdof], U[rdof]), cs = Math.cos(th), sn = Math.sin(th);
+        return Float64Array.from(U, (x, d) => x * cs + V[d] * sn);
+      };
+      const peaks = [];
+      w.forEach((wi, i) => { const f = wi / (2 * Math.PI); if (f >= fmin && f <= fmax) peaks.push({ f, mode: i + 1 }); });
+      if (!peaks.length) peaks.push({ f: fmin, mode: 0 });
+      peaks.forEach((pk, k) => { progress({ stage: `頻率響應：共振場 ${k + 1}/${peaks.length}`, frac: 0.9 }); const [re, im] = resp(2 * Math.PI * pk.f, rdof); steps.push(fieldOut(fieldAt(pk.f), { freq: pk.f, mode: pk.mode, amp: Math.hypot(re, im) })); });
+      return { kind, zeta, curve, resp: { node: rn, dir: rd, static: staticResp }, freqs: w.map((x) => x / (2 * Math.PI)), fmin, fmax, n: steps.length, solves: 0, direct: !!sky };
+    }
+    // ---------- 暫態：M·ü + C·u̇ + K·u = F·g(t)，Rayleigh 阻尼 C = αM + βK（ω1、5ω1 處阻尼比 ζ） ----------
+    const T = D.time > 0 ? D.time : (10 * 2 * Math.PI) / w[0];
+    const nT = Math.max(10, Math.min(5000, D.steps | 0 || 200)), dt = T / nT;
+    const w1 = w[0], w2 = 5 * w[0];
+    const beta = (2 * zeta) / (w1 + w2), alphaR = beta * w1 * w2;
+    const prof = D.profile || 'step', td = D.td > 0 ? D.td : T / 10;
+    const g = (t) => (prof === 'halfsine' ? (t <= td ? Math.sin((Math.PI * t) / td) : 0) : prof === 'ramp' ? Math.min(1, t / td) : prof === 'pulse' ? (t <= td ? 1 : 0) : t > 0 ? 1 : 0);
+    const c0 = 4 / (dt * dt), c1 = 2 / dt;
+    const Kh = { ...A, val: Float64Array.from(A.val, (v, k) => v + c0 * B.val[k] + c1 * (alphaR * B.val[k] + beta * v)) };
+    progress({ stage: '暫態：分解等效勁度矩陣', frac: 0.5 });
+    const skyH = skylineFactor(Kh, free, 2.5e7), precH = skyH ? null : makePreconditioner(Kh, free);
+    const solveH = (b, x) => { if (skyH) skyH.solve(b, x); else totalCG += pcg(Kh, b, x, free, 1e-10, 50000, null, precH).iterations; };
+    let un = new Float64Array(nDof), vn = new Float64Array(nDof), an = new Float64Array(nDof);
+    const tmp = new Float64Array(nDof), Mv = new Float64Array(nDof), Kv = new Float64Array(nDof), rhs = new Float64Array(nDof);
+    const hist = [[0, 0, 0]];
+    const every = Math.max(1, Math.round(nT / 40));
+    steps.push(fieldOut(un, { time: 0 }));
+    for (let k = 1; k <= nT; k++) {
+      const t = k * dt;
+      // F̂ = F(t) + M(c0·u + 4/dt·v + a) + C(c1·u + v)
+      for (let d = 0; d < nDof; d++) tmp[d] = c0 * un[d] + (4 / dt) * vn[d] + an[d];
+      csrMul(B, tmp, Mv, free);
+      for (let d = 0; d < nDof; d++) tmp[d] = c1 * un[d] + vn[d];
+      csrMul(B, tmp, rhs, free); csrMul(A, tmp, Kv, free);
+      const gt = g(t);
+      for (let d = 0; d < nDof; d++) rhs[d] = free[d] ? Fv[d] * gt + Mv[d] + alphaR * rhs[d] + beta * Kv[d] : 0;
+      const u1 = Float64Array.from(un);
+      solveH(rhs, u1);
+      for (let d = 0; d < nDof; d++) {
+        const a1 = c0 * (u1[d] - un[d]) - (4 / dt) * vn[d] - an[d];
+        vn[d] += (dt / 2) * (an[d] + a1); an[d] = a1;
+      }
+      un = u1;
+      let mx = 0;
+      for (let n = 0; n < nNode; n++) if (used[n]) mx = Math.max(mx, Math.hypot(un[3 * n], un[3 * n + 1], un[3 * n + 2]));
+      hist.push([t, un[rdof], mx]);
+      if (k % every === 0 || k === nT) { progress({ stage: `暫態 t = ${t.toPrecision(3)} s`, frac: 0.5 + (0.45 * k) / nT }); steps.push(fieldOut(un, { time: t, load: gt })); }
+    }
+    let peak = 0, tp = 0;
+    for (const [t, v] of hist) if (Math.abs(v) > Math.abs(peak)) { peak = v; tp = t; }
+    return { kind, zeta, hist, resp: { node: rn, dir: rd, static: staticResp }, peak, tPeak: tp, dt, T, profile: prof, td, f1: w1 / (2 * Math.PI), n: steps.length, solves: nT, direct: !!skyH };
+  }
+
+  function finish() {
   return {
     steps,
     used,
@@ -866,4 +1071,5 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       newton: totalNewton, cg: totalCG, residual: lastRes, seconds: (Date.now() - t0) / 1000, plastic,
     },
   };
+  }
 }

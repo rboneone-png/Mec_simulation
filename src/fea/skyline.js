@@ -36,7 +36,7 @@ function rcm(rowPtr, col, active) {
  * A：3×3 區塊 CSR（rowPtr, col, val），free：自由度遮罩
  * 回傳 { solve(b, x), size } 或 null（profile 超過 maxEntries）
  */
-export function skylineFactor(A, free, maxEntries = 4e7) {
+export function skylineFactor(A, free, maxEntries = 4e7, maxFlops = Infinity) {
   const { rowPtr, col, val } = A;
   const nNode = rowPtr.length - 1;
   const active = new Uint8Array(nNode);
@@ -65,6 +65,10 @@ export function skylineFactor(A, free, maxEntries = 4e7) {
   for (let i = 0; i < ne; i++) off[i + 1] = off[i] + (i - fc[i] + 1);
   const size = off[ne];
   if (size > maxEntries) return null;
+  // 分解計算量估計 Σ(列寬²)：超過上限（太慢）時放棄
+  let flops = 0;
+  for (let i = 0; i < ne; i++) { const w = i - fc[i] + 1; flops += w * w; }
+  if (flops > maxFlops) return null;
   const L = new Float64Array(size);
   const at = (i, j) => off[i] + (j - fc[i]);
   for (let r = 0; r < nNode; r++) {

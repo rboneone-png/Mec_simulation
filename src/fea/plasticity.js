@@ -90,3 +90,34 @@ export function updateJ2(mat, eps, epsP, alpha, sig, epsPNew, Dt) {
 export function vonMises(s) {
   return Math.sqrt(0.5 * ((s[0] - s[1]) ** 2 + (s[1] - s[2]) ** 2 + (s[2] - s[0]) ** 2) + 3 * (s[3] ** 2 + s[4] ** 2 + s[5] ** 2));
 }
+
+/**
+ * 可壓縮 Neo-Hookean 超彈性（Total Lagrangian）：
+ *   S = μ(I − C⁻¹) + λ·lnJ·C⁻¹，切線 ℂ = λ C⁻¹⊗C⁻¹ + 2(μ − λ lnJ)·𝕀_{C⁻¹}
+ * F：3×3（列主序 9 個數）；回傳 S（Voigt 6）、Dt（6×6，對應工程剪應變）、J
+ */
+export function neoHookean(E, nu, F, S, Dt) {
+  const mu = E / (2 * (1 + nu)), lam = (E * nu) / ((1 + nu) * (1 - 2 * nu));
+  // C = FᵀF
+  const C = new Float64Array(9);
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) { let v = 0; for (let k = 0; k < 3; k++) v += F[3 * k + i] * F[3 * k + j]; C[3 * i + j] = v; }
+  const J = F[0] * (F[4] * F[8] - F[5] * F[7]) - F[1] * (F[3] * F[8] - F[5] * F[6]) + F[2] * (F[3] * F[7] - F[4] * F[6]);
+  const det = C[0] * (C[4] * C[8] - C[5] * C[7]) - C[1] * (C[3] * C[8] - C[5] * C[6]) + C[2] * (C[3] * C[7] - C[4] * C[6]);
+  const Ci = [
+    (C[4] * C[8] - C[5] * C[7]) / det, (C[2] * C[7] - C[1] * C[8]) / det, (C[1] * C[5] - C[2] * C[4]) / det,
+    (C[5] * C[6] - C[3] * C[8]) / det, (C[0] * C[8] - C[2] * C[6]) / det, (C[2] * C[3] - C[0] * C[5]) / det,
+    (C[3] * C[7] - C[4] * C[6]) / det, (C[1] * C[6] - C[0] * C[7]) / det, (C[0] * C[4] - C[1] * C[3]) / det,
+  ];
+  const lnJ = Math.log(Math.max(J, 1e-12));
+  const V = [[0, 0], [1, 1], [2, 2], [0, 1], [1, 2], [0, 2]];
+  const ci = (i, j) => Ci[3 * i + j];
+  for (let p = 0; p < 6; p++) { const [i, j] = V[p]; S[p] = mu * ((i === j ? 1 : 0) - ci(i, j)) + lam * lnJ * ci(i, j); }
+  if (Dt) {
+    const m2 = mu - lam * lnJ;
+    for (let p = 0; p < 6; p++) for (let q = 0; q < 6; q++) {
+      const [i, j] = V[p], [k, l] = V[q];
+      Dt[6 * p + q] = lam * ci(i, j) * ci(k, l) + m2 * (ci(i, k) * ci(j, l) + ci(i, l) * ci(j, k));
+    }
+  }
+  return J;
+}

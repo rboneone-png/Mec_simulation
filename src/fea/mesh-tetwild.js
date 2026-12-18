@@ -5,19 +5,52 @@ import { TriGrid, tri6Load } from './geom.js';
 import { TET10_EDGES, ELEMENTS } from './elements.js';
 import { autoSizing } from './autosize.js';
 
-let modPromise = null;
+let factoryPromise = null, wasmBinary = null;
+/** 每次產生網格都用新的 WASM 實例：fTetWild 內部亂數狀態歸零，同一模型每次網格相同（結果可重現） */
 async function getModule() {
-  if (!modPromise) {
+  if (!factoryPromise) {
     const isNode = typeof process !== 'undefined' && !!process.versions?.node;
     const load = isNode
       ? import(/* @vite-ignore */ new URL('../../node_modules/float-tetwild-wasm/dist/floattetwild.serial.mjs', import.meta.url).href)
       : import('ftetwild-serial'); // vite.config.js 的 alias
-    modPromise = load.then((m) => m.default({ print() {}, printErr() {} }));
+    factoryPromise = load.then((m) => m.default);
   }
-  return modPromise;
+  const factory = await factoryPromise;
+  const args = { print() {}, printErr() {} };
+  if (wasmBinary) args.wasmBinary = wasmBinary;
+  const M = await factory(args);
+  // 保留已下載的 wasm 位元組，之後建立實例不必重新下載
+  if (!wasmBinary && M.wasmBinary) wasmBinary = M.wasmBinary;
+  return M;
+}
+
+/** 以固定種子的亂數取代 fTetWild 使用的系統亂數（WASI random_get），讓同一模型每次產生相同網格 */
+async function withSeededRandom(fn) {
+  let st = 0x9e3779b9;
+  const fill = (view) => {
+    const u8 = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+    for (let i = 0; i < u8.length; i++) { st ^= st << 13; st ^= st >>> 17; st ^= st << 5; u8[i] = st & 0xff; }
+    return view;
+  };
+  const isNode = typeof process !== 'undefined' && !!process.versions?.node;
+  let restore;
+  if (isNode) {
+    const nc = await import('node:crypto');
+    const mod = nc.default || nc, orig = mod.randomFillSync;
+    mod.randomFillSync = (v) => fill(v);
+    restore = () => { mod.randomFillSync = orig; };
+  } else {
+    const c = globalThis.crypto, had = Object.prototype.hasOwnProperty.call(c, 'getRandomValues'), orig = c.getRandomValues;
+    try { Object.defineProperty(c, 'getRandomValues', { value: (v) => fill(v), configurable: true, writable: true }); } catch { /* 無法替換時維持原狀 */ }
+    restore = () => { try { if (had) Object.defineProperty(c, 'getRandomValues', { value: orig, configurable: true, writable: true }); else delete c.getRandomValues; } catch { /* ignore */ } };
+  }
+  try { return await fn(); } finally { restore(); }
 }
 
 async function tetrahedralize(vertices, faces, params) {
+  return withSeededRandom(() => tetrahedralizeRaw(vertices, faces, params));
+}
+async function tetrahedralizeRaw(vertices, faces, params) {
   const M = await getModule();
   const pv = M.allocBuffer(vertices.byteLength);
   M.HEAPF64.set(vertices, pv / 8);
