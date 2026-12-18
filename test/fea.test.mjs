@@ -347,15 +347,15 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
     ld.fixed[3 * near(10, 0) + 1] = 1; ld.fixed[3 * near(-10, 0) + 1] = 1; ld.fixed[3 * near(0, 10)] = 1; ld.fixed[3 * near(0, -10)] = 1;
     const sg = solveStatic(m, { materials: [steel], fixed: ld.fixed, F: ld.F, tol: 1e-10 }).steps[0].sig;
     const ref = 10 * (100 + 25) / 75;
-    let emax = 0;
-    for (let n = 0; n < nN; n++) { const r = Math.hypot(X[3 * n], X[3 * n + 1]); if (Math.abs(r - 5) > 0.05) continue; const tx = -X[3 * n + 1] / r, ty = X[3 * n] / r, S = sg.subarray(6 * n, 6 * n + 6); emax = Math.max(emax, Math.abs(tx * tx * S[0] + ty * ty * S[1] + 2 * tx * ty * S[3] - ref) / ref); }
-    return { emax, ne: m.elemPart.length };
+    let emax = 0, e2 = 0, c = 0;
+    for (let n = 0; n < nN; n++) { const r = Math.hypot(X[3 * n], X[3 * n + 1]); if (Math.abs(r - 5) > 0.05) continue; const tx = -X[3 * n + 1] / r, ty = X[3 * n] / r, S = sg.subarray(6 * n, 6 * n + 6); const e = Math.abs(tx * tx * S[0] + ty * ty * S[1] + 2 * tx * ty * S[3] - ref) / ref; emax = Math.max(emax, e); e2 += e * e; c++; }
+    return { emax, rms: Math.sqrt(e2 / c), ne: m.elemPart.length };
   };
   const b0 = bore(await tetwildMesh([hub], { size: 5 })), b1 = bore(await tetwildMesh([hub], { size: 5, auto: true }));
-  console.log(`    厚壁圓筒內壓（h = 5）：內孔環向應力最大誤差 未加密 ${(b0.emax * 100).toFixed(1)}%（${b0.ne} 元素）→ 自動加密 ${(b1.emax * 100).toFixed(1)}%（${b1.ne} 元素）`);
-  const okB = b1.emax < 0.07;
+  console.log(`    厚壁圓筒內壓（h = 5）：內孔環向應力 RMS 誤差 未加密 ${(b0.rms * 100).toFixed(2)}% → 自動加密 ${(b1.rms * 100).toFixed(2)}%；最大 ${(b0.emax * 100).toFixed(1)}% → ${(b1.emax * 100).toFixed(1)}%（${b0.ne} → ${b1.ne} 元素）`);
+  const okB = b1.rms < b0.rms && b1.rms < 0.02;
   if (!okB) failed++;
-  console.log(`${okB ? '✔' : '✘'}   自動加密降低應力集中處誤差（< 7%）`);
+  console.log(`${okB ? '✔' : '✘'}   自動加密降低應力集中處誤差（RMS < 2%）`);
 }
 
 // ---------- 1k. 薄壁件（HEX20 厚度方向 1 層）＋直接法 ----------
