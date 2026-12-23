@@ -196,6 +196,8 @@
           <label class="imp-only fea-sim-only">模擬時間 [ms]<input id="impTime" type="number" step="any" min="0" placeholder="自動" /></label>
           <label class="check imp-only fea-sim-only" style="align-self:end"><input id="impPlastic" type="checkbox" /> 彈塑性（看永久變形）</label>
           <label class="check imp-only fea-sim-only" title="Cowper–Symonds：高速撞擊時材料降伏強度提高（需勾選彈塑性）"><input id="impRate" type="checkbox" checked /> 應變率效應（高速變硬）</label>
+          <label class="check imp-only fea-sim-only" title="Total Lagrangian：大轉動、嚴重壓潰時結果正確（計算約慢 20%）"><input id="impNl" type="checkbox" checked /> 大變形（壓潰、大轉動）</label>
+          <label class="check imp-only fea-sim-only" title="不同零件的外表面互相碰撞（含原本有間隙、不相接觸者，例如內件撞外殼）"><input id="impGc" type="checkbox" checked /> 零件間一般碰撞偵測</label>
           <label class="imp-only fea-sim-only" title="小元素拖慢顯式計算；指定目標時間步後，小於此值的元素加大密度（附加質量建議 ≤ 5%）">質量縮放：目標 Δt [µs]<input id="impMs" type="number" step="any" min="0" placeholder="不使用" /></label>
           <div class="full note imp-only fea-sim-only" style="color:var(--text-dim);font-size:11px" id="impNote"></div>
           <label class="tr-only fea-sim-only">負載時間變化<select id="trProf"><option value="step">突加（步階）</option><option value="halfsine">半正弦脈衝（衝擊）</option><option value="pulse">矩形脈衝</option><option value="ramp">線性上升</option></select></label>
@@ -461,6 +463,17 @@
       </div>
     </form>
   </div>
+  <script>
+    // 啟用跨來源隔離（多執行緒）：註冊服務工作者後重新載入一次
+    if (!self.crossOriginIsolated && 'serviceWorker' in navigator && window.isSecureContext && !sessionStorage.getItem('coi-reload')) {
+      navigator.serviceWorker.register('./coi-sw.js').then((reg) => {
+        if (navigator.serviceWorker.controller) return;
+        sessionStorage.setItem('coi-reload', '1');
+        const go = () => location.reload();
+        if (reg.active) go(); else (reg.installing || reg.waiting)?.addEventListener('statechange', (e) => { if (e.target.state === 'activated') go(); });
+      }).catch(() => {});
+    }
+  </script>
   <script type="module" src="./src/main.js"></script>
 </body>
 </html>

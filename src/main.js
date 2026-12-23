@@ -1171,6 +1171,8 @@ function renderImpactResults(r, s) {
   if (I.maxRf > 1.001) extra.push(`應變率最大 ${fmt(I.maxRate)} /s，降伏強度最多提高 ×${fmt(I.maxRf, 3)}`);
   if (I.addedMass > 1e-4) extra.push(`質量縮放附加質量 ${fmt(I.addedMass * 100, 3)}%`);
   if (I.interfaces) extra.push(`零件間接觸節點 ${I.interfaces} 對，介面最大分離 ${fmt(I.maxSep, 3)} mm`);
+  if (I.genContact) extra.push(`一般碰撞偵測：外表面 ${I.genContact.tris.toLocaleString()} 個三角形，最多 ${I.genContact.maxActive} 個節點同時接觸${I.genContact.maxActive ? `、最大穿透 ${fmt(I.genContact.maxPen, 3)} mm` : '（未發生零件間碰撞）'}`);
+  extra.push(`${I.nlgeom ? '大變形（Total Lagrangian）' : '小應變'}・${I.threads > 1 ? `${I.threads} 執行緒平行計算` : '單執行緒'}`);
   if (extra.length) html += `<tr><td colspan="4" style="font-size:11px;padding-top:4px">${extra.join('<br>')}</td></tr>`;
   html += `<tr><td colspan="4" style="color:var(--text-dim);font-size:11px;padding-top:8px">${drop ? `落下高度 ${fmt(I.height)} mm・總質量 ${fmt(I.totalMass * 1000, 4)} g` : `鋼球 Ø${fmt(I.R * 2)} mm、${fmt(I.ballMass * 1000, 4)} g、${fmt(I.v0 / 1000, 4)} m/s（動能 ${fmt(I.ballKE0 * 1e-3, 4)} J）`}・顯式中央差分 Δt = ${fmt(I.dt * 1e6, 3)} µs × ${I.nSteps} 步（${fmt(I.Tend * 1000, 4)} ms）・${r.stats.type.toUpperCase()} ${r.stats.elements.toLocaleString()} 元素・${r.stats.seconds.toFixed(1)} s<br>
     ${drop ? '顯示的變形已扣除剛體平移；' : ''}安全係數 = 降伏強度 ÷ 該時刻最大應力；拖動「負載步」或播放動畫可看撞擊過程。</td></tr>`;
@@ -1644,7 +1646,7 @@ async function runImpact() {
     const materials = state.parts.map((p) => ({ ...p.material, name: p.name, rho: p.material.rho ?? MATERIALS[p.material.key]?.rho }));
     const plastic = $('impPlastic').checked, rate = plastic && $('impRate').checked;
     if (rate) materials.forEach((m, i) => { const cs = cowperSymonds({ ...m, ...MATERIALS[state.parts[i].material.key], ...m }); m.csC = cs.C; m.csP = cs.p; });
-    const setup = { materials, plastic, rate, time: (+$('impTime').value || 0) / 1000, frames: 40, massScaleDt: (+$('impMs').value || 0) * 1e-6 };
+    const setup = { materials, plastic, rate, time: (+$('impTime').value || 0) / 1000, frames: 40, massScaleDt: (+$('impMs').value || 0) * 1e-6, nlgeom: $('impNl').checked, contactAll: $('impGc').checked && state.parts.length > 1 };
     let bcs = [];
     if (ana === 'drop') {
       const h = +$('dropH').value || 0;
@@ -2300,7 +2302,7 @@ $('matRe').onchange = (e) => {
 $('btnMesh').onclick = meshOnly;
 $('btnRun').onclick = runSimulation;
 $('autoMesh').addEventListener('change', () => { clearMesh(); renderAll(); });
-for (const id of ['cpOn', 'phOn', 'cpRa', 'phTime', 'phBeta', 'tetMod', 'nlgeom', 'dropH', 'dropDir', 'dropMu', 'impTime', 'impPlastic', 'dropAx', 'dropAy', 'dropGround', 'groundK', 'groundT', 'groundZ', 'impRate', 'impMs']) $(id).addEventListener('change', () => { invalidateResults(); renderAll(); });
+for (const id of ['cpOn', 'phOn', 'cpRa', 'phTime', 'phBeta', 'tetMod', 'nlgeom', 'dropH', 'dropDir', 'dropMu', 'impTime', 'impPlastic', 'dropAx', 'dropAy', 'dropGround', 'groundK', 'groundT', 'groundZ', 'impRate', 'impMs', 'impNl', 'impGc']) $(id).addEventListener('change', () => { invalidateResults(); renderAll(); });
 
 // ---------- 工況比較 ----------
 /** 結果摘要：[[標籤, 數值, 單位]] */
@@ -2660,7 +2662,7 @@ async function saveNamed({ title, def, ext, mime, desc, hint, makeBlob }) {
 const projName = () => $('projName').value.trim() || '未命名專案';
 function currentSettings() {
   return {
-    unitSys: $('unitSys').value, meshMethod: $('meshMethod').value, meshSize: $('meshSize').value, anaType: $('anaType').value, nlgeom: $('nlgeom').checked, impact: { h: $('dropH').value, dir: $('dropDir').value, mu: $('dropMu').value, time: $('impTime').value, plastic: $('impPlastic').checked, ax: $('dropAx').value, ay: $('dropAy').value, ground: $('dropGround').value, gk: $('groundK').value, gt: $('groundT').value, gz: $('groundZ').value, rate: $('impRate').checked, ms: $('impMs').value }, dyn: { zeta: $('dynZeta').value, fmin: $('hFmin').value, fmax: $('hFmax').value, prof: $('trProf').value, td: $('trTd').value, time: $('trTime').value, steps: $('trSteps').value, nModes: $('nModes').value }, tetMod: $('tetMod').checked, autoMesh: $('autoMesh').checked,
+    unitSys: $('unitSys').value, meshMethod: $('meshMethod').value, meshSize: $('meshSize').value, anaType: $('anaType').value, nlgeom: $('nlgeom').checked, impact: { h: $('dropH').value, dir: $('dropDir').value, mu: $('dropMu').value, time: $('impTime').value, plastic: $('impPlastic').checked, ax: $('dropAx').value, ay: $('dropAy').value, ground: $('dropGround').value, gk: $('groundK').value, gt: $('groundT').value, gz: $('groundZ').value, rate: $('impRate').checked, ms: $('impMs').value, nl: $('impNl').checked, gc: $('impGc').checked }, dyn: { zeta: $('dynZeta').value, fmin: $('hFmin').value, fmax: $('hFmax').value, prof: $('trProf').value, td: $('trTd').value, time: $('trTime').value, steps: $('trSteps').value, nModes: $('nModes').value }, tetMod: $('tetMod').checked, autoMesh: $('autoMesh').checked,
     loadFactor: $('loadFactor').value, nSteps: $('nSteps').value, tol: $('tol').value, bands: $('bands').value,
     page: state.page, insertion: getInsertionState(),
     ins3: { ...state.ins3, part: partIndex(state.ins3.partId) },
@@ -2784,7 +2786,7 @@ async function openProject(file) {
   if (S.tetMod !== undefined) $('tetMod').checked = !!S.tetMod;
   $('nlgeom').checked = !!S.nlgeom;
   if (S.unitSys) $('unitSys').value = S.unitSys;
-  if (S.impact) { $('dropH').value = S.impact.h ?? 1000; $('dropDir').value = S.impact.dir || '0,0,-1'; $('dropMu').value = S.impact.mu ?? 0.3; $('impTime').value = S.impact.time ?? ''; $('impPlastic').checked = !!S.impact.plastic; $('dropAx').value = S.impact.ax ?? 15; $('dropAy').value = S.impact.ay ?? 0; $('dropGround').value = S.impact.ground || 'rigid'; $('groundK').value = S.impact.gk ?? 25; $('groundT').value = S.impact.gt ?? 0; $('groundZ').value = S.impact.gz ?? 0.05; $('impRate').checked = S.impact.rate ?? true; $('impMs').value = S.impact.ms ?? ''; }
+  if (S.impact) { $('dropH').value = S.impact.h ?? 1000; $('dropDir').value = S.impact.dir || '0,0,-1'; $('dropMu').value = S.impact.mu ?? 0.3; $('impTime').value = S.impact.time ?? ''; $('impPlastic').checked = !!S.impact.plastic; $('dropAx').value = S.impact.ax ?? 15; $('dropAy').value = S.impact.ay ?? 0; $('dropGround').value = S.impact.ground || 'rigid'; $('groundK').value = S.impact.gk ?? 25; $('groundT').value = S.impact.gt ?? 0; $('groundZ').value = S.impact.gz ?? 0.05; $('impRate').checked = S.impact.rate ?? true; $('impMs').value = S.impact.ms ?? ''; $('impNl').checked = S.impact.nl ?? true; $('impGc').checked = S.impact.gc ?? true; }
   if (S.dyn) { $('dynZeta').value = S.dyn.zeta ?? 2; $('hFmin').value = S.dyn.fmin ?? 0; $('hFmax').value = S.dyn.fmax ?? ''; $('trProf').value = S.dyn.prof || 'step'; $('trTd').value = S.dyn.td ?? ''; $('trTime').value = S.dyn.time ?? ''; $('trSteps').value = S.dyn.steps ?? 300; $('nModes').value = S.dyn.nModes ?? 6; }
   if (S.autoMesh !== undefined) $('autoMesh').checked = !!S.autoMesh;
   if (S.insertion) setInsertionState(S.insertion);

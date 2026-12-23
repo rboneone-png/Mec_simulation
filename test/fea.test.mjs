@@ -328,6 +328,38 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   console.log(`${okS ? '✔' : '✘'}   介面最大分離量：無摩擦接觸 ${rs.impact.maxSep.toExponential(2)} mm、黏合 ${rb2.impact.maxSep.toExponential(2)} mm`);
   const Bs = rs.impact;
   check('  能量守恆（含零件間接觸）', Bs.ballKE1 + Bs.targetKE + Bs.SE, Bs.ballKE0, 0.03);
+
+  console.log('[一般碰撞] 兩塊上下相距 0.05 mm（不接觸）以 1 m/s 落下：下塊反彈後與上塊相撞，上塊應被彈回（無碰撞偵測時會穿過）');
+  const upS = { ...blk[up], positions: Float32Array.from(blk[up].positions, (x, i) => (i % 3 === 2 ? x + 0.05 : x)), bbox: blk[up].bbox.map((x, i) => (i === 2 || i === 5 ? x + 0.05 : x)) };
+  const mG = hexMesh([blk[lo], upS], { size: 5, order: 2 });
+  const runG = (on) => explicitImpact(mG, { materials: [st, st], mode: 'drop', contactAll: on, drop: { height: (v0 * v0) / (2 * G_ACC), dir: [0, 0, -1], gravity: false }, time: 90e-6, frames: 10, damping: 0 });
+  const g1 = runG(true), g0 = runG(false);
+  const okG = g1.impact.partVel[1] < -0.3 * v0 && g0.impact.partVel[1] > 0.9 * v0 && g1.impact.genContact.maxActive > 0;
+  if (!okG) failed++;
+  console.log(`${okG ? '✔' : '✘'}   上塊結束速度（正 = 朝地面）：有碰撞偵測 ${(g1.impact.partVel[1] / 1000).toFixed(3)} m/s、無 ${(g0.impact.partVel[1] / 1000).toFixed(3)} m/s；最大穿透 ${g1.impact.genContact.maxPen.toExponential(2)} mm`);
+  check('  一般碰撞動量守恆：Σm·v（結束）= 地面衝量 − 初始動量', (() => { const M1 = 7850e-12 * 8000; return -(M1 * (g1.impact.partVel[0] + g1.impact.partVel[1])); })(), g1.impact.impulse - 2 * 7850e-12 * 8000 * v0, 0.05);
+
+  console.log('[大變形] 剛體轉動 30°：大變形公式應力 ≈ 0（小應變公式會產生假應力）');
+  {
+    const { elementForces, prepMats } = await import('../src/fea/explicit-kernel.js');
+    const { precomputeGeometry } = await import('../src/fea/elements.js');
+    const { elasticD } = await import('../src/fea/plasticity.js');
+    const geo = precomputeGeometry(meshB.type, meshB.nodes, meshB.elems);
+    const th = Math.PI / 6, X = meshB.nodes, uR = new Float64Array(X.length);
+    for (let k = 0; k < X.length / 3; k++) { const x = X[3 * k], y = X[3 * k + 1]; uR[3 * k] = x * Math.cos(th) - y * Math.sin(th) - x; uR[3 * k + 1] = x * Math.sin(th) + y * Math.cos(th) - y; }
+    const ne = meshB.elemPart.length, ng = 8;
+    const run = (nl) => {
+      const ctx = { nen: 20, ng, elems: meshB.elems, elemPart: meshB.elemPart, dNdx: geo.dNdx, wdet: geo.wdet, mats: prepMats([{ E: 200000, nu: 0.3, D: elasticD(200000, 0.3), su: 400 }]), plastic: false, rate: false, nlgeom: nl, u: uR, dt: 1e-7, trackDmg: false, sigGp: new Float64Array(ne * ng * 6), dmgGp: new Float64Array(ne * ng) };
+      const f = new Float64Array(X.length);
+      elementForces(ctx, 0, ne, f);
+      let m = 0; for (let i = 0; i < ctx.sigGp.length; i++) m = Math.max(m, Math.abs(ctx.sigGp[i]));
+      return m;
+    };
+    const sNL = run(true), sSS = run(false);
+    const okR2 = sNL < 1e-6 * sSS && sSS > 1000;
+    if (!okR2) failed++;
+    console.log(`${okR2 ? '✔' : '✘'}   最大應力：大變形 ${sNL.toExponential(2)} MPa、小應變 ${sSS.toFixed(0)} MPa（假應力）`);
+  }
 }
 
 // ---------- 1f. 熱流補強：體積發熱、溫度相關 k、時變熱源、自然對流 ----------

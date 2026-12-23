@@ -6,7 +6,9 @@
 // 單位：mm、N、MPa、t（質量）、s
 import { ELEMENTS, precomputeGeometry } from './elements.js';
 import { elementFaces } from './contact.js';
-import { updateJ2, elasticD, hardeningTable, vonMises, yieldAt, orthoD } from './plasticity.js';
+import { elasticD, hardeningTable, vonMises, orthoD } from './plasticity.js';
+import { elementForces, prepMats, principalMax } from './explicit-kernel.js';
+export { principalMax };
 
 export const G_ACC = 9806.65; // mm/s²
 
@@ -21,12 +23,35 @@ export const G_ACC = 9806.65; // mm/s²
  *   time（總時間 s，0 = 自動）, frames, damping（質量比例阻尼比，預設 0.5%）
  * }
  */
-export function explicitImpact(mesh, setup, progress = () => {}) {
+export function explicitImpact(mesh, setup0, progress = () => {}) {
+  // 同步版（無多執行緒）
+  const g = impactGen(mesh, { ...setup0, pool: null }, progress);
+  let r = g.next();
+  while (!r.done) r = g.next();
+  return r.value;
+}
+
+/** 非同步版：可使用多執行緒池（setup.pool） */
+export async function explicitImpactAsync(mesh, setup0, progress = () => {}) {
+  const g = impactGen(mesh, setup0, progress);
+  let r = g.next();
+  while (!r.done) {
+    let err = null;
+    try { await r.value; } catch (e) { err = e; }
+    r = err ? g.throw(err) : g.next();
+  }
+  return r.value;
+}
+
+function* impactGen(mesh, setup0, progress) {
+  let setup = setup0;
   // 時間步依元素尺寸估計；若發散則自動減半重算（二次元素的集中質量分布使最高頻率較難精確估計）
   let scale = setup.dtScale || 1;
   for (let k = 0; ; k++) {
-    try { return explicitRun(mesh, { ...setup, dtScale: scale }, progress); }
+    try { return yield* explicitRun(mesh, { ...setup, dtScale: scale }, progress); }
     catch (e) {
+      setup.pool?.end();
+      if (/多執行緒/.test(e.message) && setup.pool) { setup = { ...setup, pool: null }; progress({ stage: '多執行緒失敗，改用單執行緒', frac: 0.05 }); k--; continue; }
       if (!e.unstable || k >= 5) throw e;
       scale *= 0.5;
       progress({ stage: `時間步減半重算（×${scale}）`, frac: 0.05 });
@@ -34,7 +59,7 @@ export function explicitImpact(mesh, setup, progress = () => {}) {
   }
 }
 
-function explicitRun(mesh, setup, progress) {
+function* explicitRun(mesh, setup, progress) {
   const t0 = Date.now();
   const el = ELEMENTS[mesh.type];
   const { nen } = el, ng = el.gauss.length;
@@ -120,93 +145,36 @@ function explicitRun(mesh, setup, progress) {
     });
   };
 
-  // ---------- 狀態 ----------
+  // ---------- 狀態（多執行緒時配置在 SharedArrayBuffer） ----------
+  const pool = setup.pool && setup.pool.n > 0 ? setup.pool : null;
+  const alloc = (n) => (pool ? new Float64Array(new SharedArrayBuffer(Math.max(8, n * 8))) : new Float64Array(n));
   const nGp = ne * ng;
-  let epsP = plastic ? new Float64Array(nGp * 6) : null, alpha = plastic ? new Float64Array(nGp) : null;
-  const sigGp = new Float64Array(nGp * 6);
-  const zeros6x = new Float64Array(6);
-  const eps = new Float64Array(6), sig = new Float64Array(6), ep6 = new Float64Array(6);
+  const nlgeom = !!setup.nlgeom;
+  const epsP = plastic ? alloc(nGp * 6) : null, alpha = plastic ? alloc(nGp) : null;
+  const sigGp = alloc(nGp * 6);
   const fint = new Float64Array(nDof);
   // 應變率（Cowper–Symonds：σy,dyn = σy·[1 + (ε̇/C)^(1/p)]）
-  const epsPrev = rate ? new Float64Array(nGp * 6) : null, rateGp = rate ? new Float64Array(nGp) : null;
-  let maxRate = 0, maxRf = 1;
+  const epsPrev = rate ? alloc(nGp * 6) : null, rateGp = rate ? alloc(nGp) : null;
+  let maxRate = 0, maxRf = 1, minJ = Infinity;
   // 破裂指標（隨時間取最大）：彈塑性 = PEEQ/εf；脆性材料 = σ1/σu；線彈性 = σvm/σu
-  const dmgGp = new Float64Array(nGp);
+  const dmgGp = alloc(nGp);
   // 每個積分點目前的降伏強度（未乘應變率倍率），彈性預測時免查表
-  const syGp = plastic ? Float64Array.from({ length: nGp }, (_, i) => mats[elemPart[(i / ng) | 0]].sy) : null;
-  for (const m of mats) { m.lam = (m.E * m.nu) / ((1 + m.nu) * (1 - 2 * m.nu)); m.mu2 = m.E / (1 + m.nu); }
-  const dNdx = geo.dNdx, wdet = geo.wdet;
+  const syGp = plastic ? alloc(nGp) : null;
+  if (syGp) for (let i = 0; i < nGp; i++) syGp[i] = mats[elemPart[(i / ng) | 0]].sy;
+  prepMats(mats);
+  const uSh = alloc(nDof); // 位移（多執行緒共用）
+  const kc = { nen, ng, elems, elemPart, dNdx: geo.dNdx, wdet: geo.wdet, mats, plastic, rate, nlgeom, u: uSh, dt: 0, trackDmg: true, epsP, alpha, syGp, sigGp, epsPrev, rateGp, dmgGp };
+  let par = null;
+  if (pool) { par = pool.begin(kc, nDof, ne); yield par.ready; }
   const internal = (u) => {
-    fint.fill(0);
-    for (let e = 0; e < ne; e++) {
-      const mat = mats[elemPart[e]], on = e * nen, lam = mat.lam, mu2 = mat.mu2, mu = mu2 / 2;
-      for (let g = 0; g < ng; g++) {
-        const gi = e * ng + g, b0 = gi * nen * 3, w = wdet[gi];
-        let e0 = 0, e1 = 0, e2 = 0, e3 = 0, e4 = 0, e5 = 0;
-        for (let a = 0; a < nen; a++) {
-          const p = 3 * elems[on + a], ux = u[p], uy = u[p + 1], uz = u[p + 2];
-          const dx = dNdx[b0 + 3 * a], dy = dNdx[b0 + 3 * a + 1], dz = dNdx[b0 + 3 * a + 2];
-          e0 += dx * ux; e1 += dy * uy; e2 += dz * uz;
-          e3 += dy * ux + dx * uy; e4 += dz * uy + dy * uz; e5 += dz * ux + dx * uz;
-        }
-        if (rate && mat.csC > 0) {
-          const o = gi * 6, d0 = e0 - epsPrev[o], d1 = e1 - epsPrev[o + 1], d2 = e2 - epsPrev[o + 2];
-          const dm = (d0 + d1 + d2) / 3;
-          const deq = Math.sqrt((2 / 3) * ((d0 - dm) ** 2 + (d1 - dm) ** 2 + (d2 - dm) ** 2 + 0.5 * ((e3 - epsPrev[o + 3]) ** 2 + (e4 - epsPrev[o + 4]) ** 2 + (e5 - epsPrev[o + 5]) ** 2)));
-          epsPrev[o] = e0; epsPrev[o + 1] = e1; epsPrev[o + 2] = e2; epsPrev[o + 3] = e3; epsPrev[o + 4] = e4; epsPrev[o + 5] = e5;
-          const r = (rateGp[gi] = 0.9 * rateGp[gi] + (0.1 * deq) / dt); // 濾波避免高頻雜訊
-          // 倍率上限 ×3（避免局部雜訊造成不合理的強化）
-          mat.rf = Math.min(3, 1 + Math.pow(r / mat.csC, 1 / mat.csP));
-          if (r > maxRate) maxRate = r;
-          if (mat.rf > maxRf) maxRf = mat.rf;
-        }
-        const o6 = gi * 6;
-        let s0, s1, s2, s3, s4, s5;
-        {
-          // 彈性預測：σ = λ·tr(ε−εp)·I + 2μ(ε−εp)
-          let a0 = e0, a1 = e1, a2 = e2, a3 = e3, a4 = e4, a5 = e5;
-          if (plastic) { a0 -= epsP[o6]; a1 -= epsP[o6 + 1]; a2 -= epsP[o6 + 2]; a3 -= epsP[o6 + 3]; a4 -= epsP[o6 + 4]; a5 -= epsP[o6 + 5]; }
-          if (mat.ortho) {
-            const D = mat.D;
-            s0 = D[0] * a0 + D[1] * a1 + D[2] * a2 + D[3] * a3 + D[4] * a4 + D[5] * a5;
-            s1 = D[6] * a0 + D[7] * a1 + D[8] * a2 + D[9] * a3 + D[10] * a4 + D[11] * a5;
-            s2 = D[12] * a0 + D[13] * a1 + D[14] * a2 + D[15] * a3 + D[16] * a4 + D[17] * a5;
-            s3 = D[18] * a0 + D[19] * a1 + D[20] * a2 + D[21] * a3 + D[22] * a4 + D[23] * a5;
-            s4 = D[24] * a0 + D[25] * a1 + D[26] * a2 + D[27] * a3 + D[28] * a4 + D[29] * a5;
-            s5 = D[30] * a0 + D[31] * a1 + D[32] * a2 + D[33] * a3 + D[34] * a4 + D[35] * a5;
-          } else {
-            const tr = lam * (a0 + a1 + a2);
-            s0 = tr + mu2 * a0; s1 = tr + mu2 * a1; s2 = tr + mu2 * a2; s3 = mu * a3; s4 = mu * a4; s5 = mu * a5;
-          }
-        }
-        if (plastic && mat.tab) {
-          const q = Math.sqrt(0.5 * ((s0 - s1) ** 2 + (s1 - s2) ** 2 + (s2 - s0) ** 2) + 3 * (s3 * s3 + s4 * s4 + s5 * s5));
-          if (q > syGp[gi] * (mat.rf || 1)) {
-            eps[0] = e0; eps[1] = e1; eps[2] = e2; eps[3] = e3; eps[4] = e4; eps[5] = e5;
-            for (let k = 0; k < 6; k++) zeros6x[k] = epsP[o6 + k];
-            const an = updateJ2(mat, eps, zeros6x, alpha[gi], sig, ep6, null);
-            alpha[gi] = an;
-            for (let k = 0; k < 6; k++) epsP[o6 + k] = ep6[k];
-            syGp[gi] = yieldAt(mat.tab, an)[0];
-            s0 = sig[0]; s1 = sig[1]; s2 = sig[2]; s3 = sig[3]; s4 = sig[4]; s5 = sig[5];
-          }
-        }
-        sigGp[o6] = s0; sigGp[o6 + 1] = s1; sigGp[o6 + 2] = s2; sigGp[o6 + 3] = s3; sigGp[o6 + 4] = s4; sigGp[o6 + 5] = s5;
-        if (trackDmg) {
-          let dv;
-          if (mat.brittle) { sig[0] = s0; sig[1] = s1; sig[2] = s2; sig[3] = s3; sig[4] = s4; sig[5] = s5; dv = principalMax(sig) / mat.su; }
-          else if (plastic && mat.tab) dv = alpha[gi] / mat.ef;
-          else dv = Math.sqrt(0.5 * ((s0 - s1) ** 2 + (s1 - s2) ** 2 + (s2 - s0) ** 2) + 3 * (s3 * s3 + s4 * s4 + s5 * s5)) / mat.su;
-          if (dv > dmgGp[gi]) dmgGp[gi] = dv;
-        }
-        for (let a = 0; a < nen; a++) {
-          const dx = dNdx[b0 + 3 * a], dy = dNdx[b0 + 3 * a + 1], dz = dNdx[b0 + 3 * a + 2], p = 3 * elems[on + a];
-          fint[p] += w * (dx * s0 + dy * s3 + dz * s5);
-          fint[p + 1] += w * (dy * s1 + dx * s3 + dz * s4);
-          fint[p + 2] += w * (dz * s2 + dy * s4 + dx * s5);
-        }
-      }
-    }
+    if (u !== uSh) uSh.set(u);
+    kc.dt = dt; kc.trackDmg = trackDmg;
+    let st;
+    if (par) st = par.compute(fint, dt, trackDmg);
+    else { fint.fill(0); st = elementForces(kc, 0, ne, fint); }
+    if (st.maxRate > maxRate) maxRate = st.maxRate;
+    if (st.maxRf > maxRf) maxRf = st.maxRf;
+    if (st.minJ < minJ) minJ = st.minJ;
     return fint;
   };
   let trackDmg = true;
@@ -340,6 +308,151 @@ function explicitRun(mesh, setup, progress) {
   const a = new Float64Array(nDof), fc = new Float64Array(nDof);
   // 零件間接觸（介面節點對）：1 無分離、2 無摩擦、3 粗糙、4 摩擦；罰函數 k = κ·m_r/Δt²
   const spr = setup.springs || null;
+  // 一般接觸（節點對面）：不同零件的外表面之間（含原本有間隙者），罰函數＋庫倫摩擦
+  const gc = setup.contactAll && nPartsUsed() > 1 ? makeGeneralContact() : null;
+  function nPartsUsed() { const s2 = new Set(elemPart); return s2.size; }
+  function makeGeneralContact() {
+    const faces = elementFaces(mesh.type), cnt = new Map();
+    const key = (c) => [...c].sort((x, y) => x - y).join(',');
+    for (let e = 0; e < ne; e++) faces.forEach((f) => { const k = key(f.c.map((i) => elems[e * nen + i])); cnt.set(k, (cnt.get(k) || 0) + 1); });
+    const tri = [], triPart = [], slave = new Map(); // node → part
+    let hsum = 0, hn = 0;
+    for (let e = 0; e < ne; e++) faces.forEach((f) => {
+      const c = f.c.map((i) => elems[e * nen + i]);
+      if (cnt.get(key(c)) !== 1) return;
+      const p = elemPart[e];
+      for (const i of f.all) slave.set(elems[e * nen + i], p);
+      // 外法向：三角形法向朝離開元素形心
+      const ecn = [0, 0, 0];
+      for (let a = 0; a < nc; a++) for (let k = 0; k < 3; k++) ecn[k] += X[3 * elems[e * nen + a] + k] / nc;
+      const tris = c.length === 3 ? [[c[0], c[1], c[2]]] : [[c[0], c[1], c[2]], [c[0], c[2], c[3]]];
+      for (let [a, b, d] of tris) {
+        const A = [X[3 * a], X[3 * a + 1], X[3 * a + 2]], B = [X[3 * b], X[3 * b + 1], X[3 * b + 2]], D = [X[3 * d], X[3 * d + 1], X[3 * d + 2]];
+        const n = [(B[1] - A[1]) * (D[2] - A[2]) - (B[2] - A[2]) * (D[1] - A[1]), (B[2] - A[2]) * (D[0] - A[0]) - (B[0] - A[0]) * (D[2] - A[2]), (B[0] - A[0]) * (D[1] - A[1]) - (B[1] - A[1]) * (D[0] - A[0])];
+        const fc = [(A[0] + B[0] + D[0]) / 3 - ecn[0], (A[1] + B[1] + D[1]) / 3 - ecn[1], (A[2] + B[2] + D[2]) / 3 - ecn[2]];
+        if (n[0] * fc[0] + n[1] * fc[1] + n[2] * fc[2] < 0) [b, d] = [d, b];
+        tri.push(a, b, d); triPart.push(p);
+        hsum += Math.hypot(B[0] - A[0], B[1] - A[1], B[2] - A[2]); hn++;
+      }
+    });
+    const nodes = Int32Array.from(slave.keys()), nPart = Int32Array.from(slave.values());
+    const T = Int32Array.from(tri), TP = Int32Array.from(triPart), nT = TP.length;
+    const h = hsum / Math.max(hn, 1);
+    // 與介面彈簧重複的節點不再檢查；初始已重疊（共點）的節點對面也排除
+    const skip = new Uint8Array(nNode);
+    if (spr) for (let i = 0; i < spr.a.length; i++) { skip[spr.a[i]] = 1; skip[spr.b[i]] = 1; }
+    const cur = (n, k) => X[3 * n + k] + u[3 * n + k];
+    let cand = []; // [slaveIdx, tri]
+    const excl = new Set();
+    const mu = setup.contactMu ?? 0.2;
+    const st = { maxPen: 0, maxF: 0, active: 0 };
+    /** 點到三角形的最近點與帶號距離（正 = 在外側） */
+    const proj = (n, t) => {
+      const a = T[3 * t], b = T[3 * t + 1], c = T[3 * t + 2];
+      const ax = cur(a, 0), ay = cur(a, 1), az = cur(a, 2);
+      const e1x = cur(b, 0) - ax, e1y = cur(b, 1) - ay, e1z = cur(b, 2) - az, e2x = cur(c, 0) - ax, e2y = cur(c, 1) - ay, e2z = cur(c, 2) - az;
+      let nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+      const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+      const px = cur(n, 0) - ax, py = cur(n, 1) - ay, pz = cur(n, 2) - az;
+      const d = px * nx + py * ny + pz * nz;
+      // 重心座標（投影點）
+      const qx = px - d * nx, qy = py - d * ny, qz = pz - d * nz;
+      const d00 = e1x * e1x + e1y * e1y + e1z * e1z, d01 = e1x * e2x + e1y * e2y + e1z * e2z, d11 = e2x * e2x + e2y * e2y + e2z * e2z;
+      const d20 = qx * e1x + qy * e1y + qz * e1z, d21 = qx * e2x + qy * e2y + qz * e2z, den = d00 * d11 - d01 * d01 || 1;
+      const vb = (d11 * d20 - d01 * d21) / den, vc = (d00 * d21 - d01 * d20) / den;
+      return { d, nx, ny, nz, wa: 1 - vb - vc, wb: vb, wc: vc, a, b, c };
+    };
+    const tn = new Float64Array(nT * 4); // 每步更新：候選三角形的單位法向與平面常數
+    let candTris = new Int32Array(0);
+    const tbb = new Float64Array(nT * 6);
+    const search = () => {
+      // 三角形外框格點
+      const cell = 2 * h, grid = new Map();
+      const gk = (i, j, k) => ((i + 1048576) * 2097152 + (j + 1048576)) * 2097152 + (k + 1048576);
+      for (let t = 0; t < nT; t++) {
+        let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+        for (let q = 0; q < 3; q++) { const n = T[3 * t + q]; for (let k = 0; k < 3; k++) { const x = cur(n, k); if (x < lo[k]) lo[k] = x; if (x > hi[k]) hi[k] = x; } }
+        for (let k = 0; k < 3; k++) { tbb[6 * t + k] = lo[k] - h; tbb[6 * t + 3 + k] = hi[k] + h; }
+        const i0 = Math.floor((lo[0] - h) / cell), i1 = Math.floor((hi[0] + h) / cell), j0 = Math.floor((lo[1] - h) / cell), j1 = Math.floor((hi[1] + h) / cell), k0 = Math.floor((lo[2] - h) / cell), k1 = Math.floor((hi[2] + h) / cell);
+        for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) for (let k = k0; k <= k1; k++) { const g = gk(i, j, k); const L = grid.get(g); if (L) L.push(t); else grid.set(g, [t]); }
+      }
+      cand = [];
+      for (let s2 = 0; s2 < nodes.length; s2++) {
+        const n = nodes[s2];
+        if (skip[n]) continue;
+        const L = grid.get(gk(Math.floor(cur(n, 0) / cell), Math.floor(cur(n, 1) / cell), Math.floor(cur(n, 2) / cell)));
+        if (!L) continue;
+        for (const t of L) {
+          if (TP[t] === nPart[s2]) continue;
+          if (T[3 * t] === n || T[3 * t + 1] === n || T[3 * t + 2] === n) continue;
+          const x0 = cur(n, 0), y0 = cur(n, 1), z0 = cur(n, 2);
+          if (x0 < tbb[6 * t] || x0 > tbb[6 * t + 3] || y0 < tbb[6 * t + 1] || y0 > tbb[6 * t + 4] || z0 < tbb[6 * t + 2] || z0 > tbb[6 * t + 5]) continue;
+          if (excl.has(n * nT + t)) continue;
+          // 先篩掉明顯不可能接觸者（距離 > h 或投影遠在三角形外）
+          const r = proj(n, t);
+          if (r.d > h || r.d < -0.5 * h || r.wa < -0.3 || r.wb < -0.3 || r.wc < -0.3) continue;
+          cand.push(s2, t);
+        }
+      }
+      const ts = new Set();
+      for (let i = 1; i < cand.length; i += 2) ts.add(cand[i]);
+      candTris = Int32Array.from(ts);
+    };
+    // 初始檢查：起始已在面內側（共點／重疊介面）的節點對面排除
+    search();
+    for (let i = 0; i < cand.length; i += 2) {
+      const n = nodes[cand[i]], t = cand[i + 1], r = proj(n, t);
+      if (r.d < 1e-6 * h && r.d > -0.5 * h && r.wa > -1e-3 && r.wb > -1e-3 && r.wc > -1e-3) excl.add(n * nT + t);
+    }
+    const forces = () => {
+      let active = 0;
+      for (const t of candTris) {
+        const a = T[3 * t], b = T[3 * t + 1], c = T[3 * t + 2];
+        const ax = cur(a, 0), ay = cur(a, 1), az = cur(a, 2);
+        const e1x = cur(b, 0) - ax, e1y = cur(b, 1) - ay, e1z = cur(b, 2) - az, e2x = cur(c, 0) - ax, e2y = cur(c, 1) - ay, e2z = cur(c, 2) - az;
+        let nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+        const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+        tn[4 * t] = nx; tn[4 * t + 1] = ny; tn[4 * t + 2] = nz; tn[4 * t + 3] = nx * ax + ny * ay + nz * az;
+      }
+      for (let i = 0; i < cand.length;) {
+        const s2 = cand[i], n = nodes[s2];
+        // 快速篩選：此節點對所有候選面的帶號距離都不為負 → 未接觸
+        const px = cur(n, 0), py = cur(n, 1), pz = cur(n, 2);
+        let anyNeg = false, j = i;
+        for (; j < cand.length && cand[j] === s2; j += 2) { const t = cand[j + 1], d = tn[4 * t] * px + tn[4 * t + 1] * py + tn[4 * t + 2] * pz - tn[4 * t + 3]; if (d < 0 && d > -0.5 * h) anyNeg = true; }
+        if (!anyNeg) { i = j; continue; }
+        // 同一節點取穿透最淺的面（凸角附近，節點到側面的距離較大，真正穿入的是最近的面）
+        let best = null;
+        for (; i < cand.length && cand[i] === s2; i += 2) {
+          const r = proj(n, cand[i + 1]);
+          if (r.d < -0.5 * h || r.d > h) continue;
+          if (r.wa < -1e-3 || r.wb < -1e-3 || r.wc < -1e-3) continue; // 只計投影落在三角形內者（避免稜邊外側誤判）
+          if (!best || r.d > best.d) best = r;
+        }
+        // 最近的面在外側（d ≥ 0）= 未接觸；凸角附近到側面的距離雖為負，但真正的表面是最近的那一面
+        if (!best || best.d >= 0) continue;
+        const { d, nx, ny, nz, wa, wb, wc, a, b, c } = best;
+        const mf = wa * mass[a] + wb * mass[b] + wc * mass[c], mn = mass[n];
+        const mr = (mn * mf) / (mn + mf || 1), k = (0.1 * mr) / (dt * dt); // 主面節點會同時承受多個從節點：勁度取較低係數以維持穩定
+        const fn = -k * d;
+        let fx = fn * nx, fy = fn * ny, fz = fn * nz;
+        if (mu > 0) {
+          const p = 3 * n;
+          const rvx = v[p] - (wa * v[3 * a] + wb * v[3 * b] + wc * v[3 * c]), rvy = v[p + 1] - (wa * v[3 * a + 1] + wb * v[3 * b + 1] + wc * v[3 * c + 1]), rvz = v[p + 2] - (wa * v[3 * a + 2] + wb * v[3 * b + 2] + wc * v[3 * c + 2]);
+          const rn = rvx * nx + rvy * ny + rvz * nz, tx = rvx - rn * nx, ty = rvy - rn * ny, tz = rvz - rn * nz, tl = Math.hypot(tx, ty, tz);
+          if (tl > 0) { const ft = Math.min(mu * fn, (mr * tl) / dt); fx -= (ft * tx) / tl; fy -= (ft * ty) / tl; fz -= (ft * tz) / tl; }
+        }
+        const p = 3 * n;
+        fc[p] += fx; fc[p + 1] += fy; fc[p + 2] += fz;
+        for (const [m, wgt] of [[a, wa], [b, wb], [c, wc]]) { fc[3 * m] -= wgt * fx; fc[3 * m + 1] -= wgt * fy; fc[3 * m + 2] -= wgt * fz; }
+        active++;
+        if (-d > st.maxPen) st.maxPen = -d;
+        if (fn > st.maxF) st.maxF = fn;
+      }
+      if (active > st.active) st.active = active;
+    };
+    return { search, forces, st, every: 40, nTri: nT, nSlave: nodes.length, get nCand() { return cand.length / 2; } };
+  }
   let maxSep = 0, maxIfF = 0;
   const springForces = () => {
     const S = spr, ns = S.a.length;
@@ -436,6 +549,7 @@ function explicitRun(mesh, setup, progress) {
       for (let k = 0; k < 3; k++) { B.v[k] += (dt * fb[k]) / B.m; B.x[k] += dt * B.v[k]; }
     }
     if (spr) springForces();
+    if (gc) { if (step % gc.every === 1 || gc.every === 1) gc.search(); gc.forces(); }
     if (Fcontact > 0) { contactStarted = true; tContactEnd = null; } else if (contactStarted && tContactEnd === null) tContactEnd = t;
     impulse += Fcontact * dt;
     forceHist.push(Fcontact);
@@ -481,7 +595,8 @@ function explicitRun(mesh, setup, progress) {
   const summary = {
     mode, dt, dtCrit: dtc, dtScale: setup.dtScale || 1, nSteps, Tend, totalMass: physMass * 1000, peakForce: peakF, tPeakForce: tPeakF, impulse, peakVM, tPeakVM, maxPen,
     contactTime: tContactEnd, hist, KE0, KE1, SE,
-    addedMass, physMass: physMass * 1000, maxRate, maxRf, maxSep, maxIfF, interfaces: spr ? spr.a.length : 0,
+    addedMass, physMass: physMass * 1000, maxRate, maxRf, maxSep, maxIfF, interfaces: spr ? spr.a.length : 0, nlgeom, minJ: nlgeom ? minJ : null, threads: par ? pool.n : 1,
+    genContact: gc ? { tris: gc.nTri, nodes: gc.nSlave, cand: gc.nCand, maxActive: gc.st.active, maxPen: gc.st.maxPen } : null,
   };
   // 破裂指標摘要
   const dN = nodeDmg();
@@ -505,28 +620,27 @@ function explicitRun(mesh, setup, progress) {
     summary.ballKE0 = 0.5 * ball.m * ball.v0 ** 2; summary.ballKE1 = 0.5 * ball.m * summary.ballV1 ** 2;
     summary.targetKE = KE1;
   }
+  // 各零件質心速度（落下方向分量，正 = 朝地面）
+  {
+    const pm = new Float64Array(mats.length), pv = new Float64Array(mats.length * 3), seen = new Uint8Array(nNode), np = new Int32Array(nNode);
+    for (let e = 0; e < ne; e++) for (let a2 = 0; a2 < nen; a2++) np[elems[e * nen + a2]] = elemPart[e];
+    for (let e = 0; e < ne; e++) for (let a2 = 0; a2 < nen; a2++) { const n = elems[e * nen + a2]; if (seen[n]) continue; seen[n] = 1; const p2 = np[n]; pm[p2] += mass[n]; for (let k = 0; k < 3; k++) pv[3 * p2 + k] += mass[n] * v[3 * n + k]; }
+    const d = floor ? floor.d : ball ? ball.d : [0, 0, -1];
+    summary.partVel = Array.from(pm, (m, i) => (m > 0 ? (pv[3 * i] * d[0] + pv[3 * i + 1] * d[1] + pv[3 * i + 2] * d[2]) / m : 0));
+  }
   const partElems = new Array(mats.length).fill(0);
   for (const p of elemPart) partElems[p]++;
   progress({ stage: '完成', frac: 1 });
+  if (par) pool.end();
   return {
     steps, used, partElems, impact: summary,
     warnings: [
       ...(capped ? [`模擬時間受步數上限（${stepCap.toLocaleString()} 步）截短為 ${(Tend * 1000).toPrecision(3)} ms；可啟用質量縮放或自行指定模擬時間`] : []),
       ...(addedMass > 0.05 ? [`質量縮放附加了 ${(addedMass * 100).toFixed(1)}% 質量，撞擊動能與慣性力會偏大；建議 ≤ 5%`] : []),
       ...(summary.bottomed ? ['地面材質已被壓到底（穿透 > 地面層厚度），之後以剛性地面計算'] : []),
+      ...(nlgeom && minJ < 0.2 ? [`部分元素嚴重壓縮（最小體積比 J = ${minJ.toFixed(2)}），局部結果僅供參考；可加密撞擊區網格`] : []),
     ],
     stats: { type: mesh.type, elements: ne, nodes: used.reduce((s, x) => s + x, 0), dofs: nDof, newton: 0, cg: 0, seconds: (Date.now() - t0) / 1000, plastic },
   };
 }
 
-/** 最大主應力（Voigt：xx, yy, zz, xy, yz, zx） */
-export function principalMax(s) {
-  const [a, b, c, d, e, f] = s;
-  const I1 = a + b + c, m = I1 / 3;
-  const A = a - m, B = b - m, C = c - m;
-  const J2 = (A * A + B * B + C * C) / 2 + d * d + e * e + f * f;
-  if (J2 < 1e-30) return m;
-  const J3 = A * (B * C - e * e) - d * (d * C - e * f) + f * (d * e - B * f);
-  const r = Math.max(-1, Math.min(1, (J3 / 2) * Math.pow(3 / J2, 1.5)));
-  return m + 2 * Math.sqrt(J2 / 3) * Math.cos(Math.acos(r) / 3);
-}

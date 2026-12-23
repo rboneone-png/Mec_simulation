@@ -5,7 +5,8 @@ import { hexMesh } from './fea/mesh-hex.js';
 import { bodyForces } from './fea/bodyload.js';
 import { buildLoads } from './fea/bc.js';
 import { solveStatic } from './fea/solver.js';
-import { explicitImpact } from './fea/explicit.js';
+import { explicitImpactAsync } from './fea/explicit.js';
+import { getPool, poolReason } from './fea/explicit-pool.js';
 import { ELEMENTS, precomputeGeometry } from './fea/elements.js';
 import { detectInterfaces, applyInterfaces } from './fea/contact.js';
 import { meshSeparately } from './fea/mesh-separate.js';
@@ -75,9 +76,13 @@ self.onmessage = async (e) => {
         mapFace: (face, cb) => mesh.mapFace(face, (nw, area, n) => cb(nw.map(([nd, w]) => [copyMap[face.part]?.get(nd) ?? nd, w]), area, n)),
       };
       const { fixed, warnings: w1 } = buildLoads(work, data.bcs || []);
-      const r = explicitImpact(work, { ...data.setup, fixed, springs: split.springs }, progress);
+      // 元素計算量夠大時使用多執行緒（需跨來源隔離）
+      const nen0 = mesh.elems.length / mesh.elemPart.length, work0 = mesh.elemPart.length * nen0 * (nen0 === 20 ? 8 : 4);
+      const pool = work0 > 6e4 ? await getPool() : null;
+      const r = await explicitImpactAsync(work, { ...data.setup, fixed, springs: split.springs, pool }, progress);
       if (split.nodes !== mesh.nodes) r.split = { nodes: Float32Array.from(split.nodes), elems: split.elems, copies: split.copies };
       r.warnings = [...w1, ...r.warnings];
+      if (work0 > 6e4 && !pool) r.warnings.push(`多執行緒未啟用：${poolReason || '不明原因'}（改用單執行緒）`);
       r.totalLoad = [0, 0, 0];
       post({ id, type: 'done', result: r });
     } else if (cmd === 'solve') {
