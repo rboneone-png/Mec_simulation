@@ -6,6 +6,10 @@ const M = 90; // 邊界
 const FONT = '"Noto Sans TC","PingFang TC","Microsoft JhengHei","Heiti TC",system-ui,sans-serif';
 const C = { text: '#1d2530', dim: '#5d6878', line: '#d5dbe3', head: '#16324f', accent: '#2f6fd6', bad: '#c0392b', mid: '#c27c0e', ok: '#1e8a4f', band: '#eef2f7' };
 
+/** 報告模板（公司名稱、Logo、作者、報告編號、頁尾文字、主色）：由主程式設定 */
+let BRAND = {};
+export function setBrand(b) { BRAND = b || {}; if (BRAND.color) { C.head = BRAND.color; C.accent = BRAND.color; } else { C.head = '#16324f'; C.accent = '#2f6fd6'; } }
+
 class Doc {
   constructor(meta) {
     this.meta = meta;
@@ -22,8 +26,14 @@ class Doc {
     // 頁首
     g.fillStyle = C.head; g.fillRect(0, 0, W, 8);
     g.font = `500 17px ${FONT}`; g.fillStyle = C.dim; g.textBaseline = 'alphabetic';
-    g.textAlign = 'left'; g.fillText(`MecSim ${this.meta.title || '結構分析報告'}｜${this.meta.name}`, M, 46);
-    g.textAlign = 'right'; g.fillText(this.meta.date, W - M, 46);
+    g.textAlign = 'left'; g.fillText(`${BRAND.company || 'MecSim'} ${this.meta.title || '結構分析報告'}｜${this.meta.name}`, M, 46);
+    let xr = W - M;
+    if (BRAND.logoImg) {
+      const im = BRAND.logoImg, h = 34, w = Math.min(160, (im.width / im.height) * h);
+      g.drawImage(im, xr - w, 14, w, h);
+      xr -= w + 16;
+    }
+    g.textAlign = 'right'; g.fillText(`${BRAND.reportNo ? BRAND.reportNo + '｜' : ''}${this.meta.date}`, xr, 46);
     g.textAlign = 'left';
     g.strokeStyle = C.line; g.lineWidth = 1; g.beginPath(); g.moveTo(M, 60); g.lineTo(W - M, 60); g.stroke();
     this.y = 100;
@@ -165,6 +175,7 @@ export async function buildReportPdf(data) {
   g.font = `700 44px ${FONT}`; g.fillStyle = C.head; g.fillText(data.name, M, doc.y + 44);
   doc.y += 70;
   doc.text(`結構分析報告｜${data.analysis.typeLabel}｜產出時間 ${data.date}`, { size: 19, color: C.dim, gap: 20 });
+  coverBrand(doc);
 
   doc.heading('1. 模型與材料');
   doc.table(
@@ -223,16 +234,26 @@ export async function buildReportPdf(data) {
 }
 
 
+/** 封面：公司、作者、報告編號、審核（有設定才顯示） */
+function coverBrand(doc) {
+  const kv = [['公司／單位', BRAND.company], ['報告編號', BRAND.reportNo], ['分析者', BRAND.author], ['審核', BRAND.reviewer]].filter((x) => x[1]);
+  if (kv.length) { doc.kv(kv); doc.y += 10; }
+}
+
 async function finish(doc, title) {
-  // 頁碼
+  // 頁碼與頁尾
   doc.pages.forEach((cv, i) => {
     const pg = cv.getContext('2d');
     pg.font = `400 15px ${FONT}`; pg.fillStyle = C.dim; pg.textAlign = 'center';
     pg.fillText(`${i + 1} / ${doc.pages.length}`, W / 2, H - 40);
+    if (BRAND.footer || BRAND.company) {
+      pg.textAlign = 'left'; pg.fillText(BRAND.footer || BRAND.company, M, H - 40);
+      pg.strokeStyle = C.line; pg.beginPath(); pg.moveTo(M, H - 62); pg.lineTo(W - M, H - 62); pg.stroke();
+    }
   });
   const { jsPDF } = await import('jspdf');
   const pdf = new jsPDF({ unit: 'mm', format: 'a4', compress: true });
-  pdf.setProperties({ title, creator: 'MecSim' });
+  pdf.setProperties({ title, creator: 'MecSim', ...(BRAND.author ? { author: BRAND.author } : {}) });
   doc.pages.forEach((cv, i) => {
     if (i) pdf.addPage();
     pdf.addImage(cv.toDataURL('image/jpeg', 0.9), 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
@@ -247,6 +268,7 @@ export async function buildInsertionPdf(data) {
   g.font = `700 44px ${FONT}`; g.fillStyle = C.head; g.fillText(data.name, M, doc.y + 44);
   doc.y += 70;
   doc.text(`插入力計算報告｜${data.kind}｜產出時間 ${data.date}`, { size: 19, color: C.dim, gap: 20 });
+  coverBrand(doc);
 
   doc.heading('1. 輸入條件');
   doc.kv(data.inputs);

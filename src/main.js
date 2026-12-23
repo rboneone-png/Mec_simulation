@@ -218,7 +218,27 @@ function defU(n, d) {
   if (!s.u) return 0;
   return s.u[3 * n + d] - (rg ? rg[d] : 0);
 }
-function valueAt(n) {
+// ---------- 顯示單位（SI／英制）：只換算結果顯示，輸入與計算一律 mm・N・MPa・°C ----------
+const UNIT_SYS = {
+  si: { stress: ['MPa', 1], len: ['mm', 1], force: ['N', 1], temp: ['°C', 1], hflux: ['W/m²', 1], jden: ['A/mm²', 1] },
+  us: { stress: ['psi', 145.0377], len: ['in', 1 / 25.4], force: ['lbf', 0.2248089], temp: ['°F', 1.8], hflux: ['BTU/h·ft²', 0.3169983], jden: ['A/in²', 645.16] },
+};
+const RES_KIND = { vm: 'stress', s1: 'stress', s2: 'stress', s3: 'stress', tmax: 'stress', sx: 'stress', sy: 'stress', sz: 'stress', txy: 'stress', tyz: 'stress', txz: 'stress', cp: 'stress', umag: 'len', ux: 'len', uy: 'len', uz: 'len', temp: 'temp', hflux: 'hflux', jden: 'jden' };
+const unitSys = () => UNIT_SYS[$('unitSys').value] || UNIT_SYS.si;
+/** 數值換算到顯示單位（溫度為仿射：°F = 1.8·°C + 32） */
+function toUnit(v, kind) {
+  if (!kind || $('unitSys').value === 'si') return v;
+  return kind === 'temp' ? v * 1.8 + 32 : v * unitSys()[kind][1];
+}
+const uName = (kind) => unitSys()[kind][0];
+const fmtU = (v, kind, p) => `${fmt(toUnit(v, kind), p)} ${uName(kind)}`;
+function resLabel(t) {
+  const L = RES_LABEL[t] || t, k = RES_KIND[t];
+  return k ? L.replace(/\[[^\]]*\]$/, `[${uName(k)}]`) : L;
+}
+const resUnit = (t) => (RES_KIND[t] ? ` ${uName(RES_KIND[t])}` : RES_UNIT[t] ?? '');
+function valueAt(n) { return toUnit(valueAtSI(n), RES_KIND[state.resultType]); }
+function valueAtSI(n) {
   const s = curStep();
   switch (state.resultType) {
     case 'vm': return s.vm ? s.vm[n] : 0;
@@ -242,6 +262,7 @@ function valueAt(n) {
 }
 
 function resultRange() {
+  if (state.rangeOverride) return state.rangeOverride;
   const used = state.results.used;
   let lo = Infinity, hi = -Infinity;
   for (let n = 0; n < used.length; n++) {
@@ -463,7 +484,7 @@ function updateLabels() {
     }
   }
   if (nMax < 0) { setProbeLabels([], []); return; }
-  const unit = RES_UNIT[state.resultType];
+  const unit = resUnit(state.resultType);
   const N = RV().nodes, P = (n) => { const rg = rigidOf(n); return [0, 1, 2].map((d) => N[3 * n + d] + (rg ? rg[d] : 0)); };
   setProbeLabels([
     { pos: P(nMax), text: `MAX ${fmt(vMax, 4)}${unit}`, color: '#ff4d4d' },
@@ -473,7 +494,7 @@ function updateLabels() {
 
 /** 合併最大／最小與探針標籤 */
 function setProbeLabels(list, nodes) {
-  const N = RV().nodes, unit = RES_UNIT[state.resultType];
+  const N = RV().nodes, unit = resUnit(state.resultType);
   const P = (n) => { const rg = rigidOf(n); return [0, 1, 2].map((d) => N[3 * n + d] + (rg ? rg[d] : 0)); };
   for (const [i, pr] of probes().entries()) {
     if (!state.results.used[pr.n]) continue;
@@ -577,8 +598,8 @@ function elemLocator() {
 function renderProbes() {
   const box = $('probeList');
   if (!box || !hasResults()) return;
-  const L = probes(), unit = RES_UNIT[state.resultType], N = RV().nodes;
-  box.innerHTML = L.length ? `<table class="stats"><tr><th>探針</th><th class="num">座標 [mm]</th><th class="num">${RES_LABEL[state.resultType].replace(/ \[.*\]$/, '')}</th><th></th></tr>` + L.map((p, i) =>
+  const L = probes(), unit = resUnit(state.resultType), N = RV().nodes;
+  box.innerHTML = L.length ? `<table class="stats"><tr><th>探針</th><th class="num">座標 [mm]</th><th class="num">${resLabel(state.resultType).replace(/ \[.*\]$/, '')}</th><th></th></tr>` + L.map((p, i) =>
     `<tr><td>P${i + 1}</td><td class="num" style="font-size:11px">${[0, 1, 2].map((d) => fmt(N[3 * p.n + d], 4)).join(', ')}</td><td class="num">${fmt(valueAt(p.n), 4)}${unit}</td><td><button class="x" data-rmp="${i}" title="移除">✕</button></td></tr>`).join('') + '</table>'
     : '<div class="empty">勾選「探針模式」後，在結果上點擊即可加入探針（最多 8 個）。</div>';
   for (const b of box.querySelectorAll('[data-rmp]')) b.onclick = () => { L.splice(+b.dataset.rmp, 1); repaint(); renderProbes(); };
@@ -590,7 +611,7 @@ function renderProbes() {
     const cols = ['#ffd43b', '#4dabf7', '#ff6b6b', '#51cf66', '#cc5de8', '#ff922b', '#20c997', '#f06595'];
     const keep = state.step, series = L.map((p, i) => ({ pts: state.results.steps.map((st, k) => { state.step = k; return [st.time, valueAt(p.n)]; }), color: cols[i % 8], label: `P${i + 1}` }));
     state.step = keep;
-    drawXY(tc, series, { xLabel: '時間 [s]', yLabel: RES_LABEL[state.resultType], title: '探針-時間曲線' });
+    drawXY(tc, series, { xLabel: '時間 [s]', yLabel: resLabel(state.resultType), title: '探針-時間曲線' });
   }
   // 路徑圖：P1 → P2 直線上的分布
   const cv = $('pathChart');
@@ -606,7 +627,7 @@ function renderProbes() {
     const v = loc(x);
     if (v !== null) pts.push([t * len, v]);
   }
-  if (pts.length >= 2) drawCurve(cv, pts, -1, 'P1 → P2 距離 [mm]', RES_LABEL[state.resultType], `路徑分布（長 ${fmt(len, 4)} mm）`);
+  if (pts.length >= 2) drawCurve(cv, pts, -1, 'P1 → P2 距離 [mm]', resLabel(state.resultType), `路徑分布（長 ${fmt(len, 4)} mm）`);
   else cv.hidden = true;
 }
 
@@ -699,7 +720,7 @@ function drawInsertGlyph() {
 function updateLegend(range) {
   $('legend').hidden = !range;
   if (!range) return;
-  $('legendTitle').textContent = RES_LABEL[state.resultType] + (state.results.impact ? `｜t = ${fmt(curStep().time * 1000, 4)} ms` : state.results.eigen?.kind === 'harmonic' ? `｜共振 ${fmt(curStep().freq, 4)} Hz` : state.results.eigen?.kind === 'transient' ? `｜t = ${fmt(curStep().time * 1000, 4)} ms` : state.results.eigen ? (state.results.eigen.kind === 'modal' ? `｜模態 ${state.step + 1}：${fmt(curStep().freq, 4)} Hz` : `｜挫屈模態 ${state.step + 1}：倍數 ${fmt(curStep().factor, 4)}`) : state.results.steps.length > 1 ? (state.results.thermal ? `｜t = ${fmt(curStep().time)} s` : `｜λ=${fmt(curStep().lambda)}`) : '');
+  $('legendTitle').textContent = resLabel(state.resultType) + (state.results.impact ? `｜t = ${fmt(curStep().time * 1000, 4)} ms` : state.results.eigen?.kind === 'harmonic' ? `｜共振 ${fmt(curStep().freq, 4)} Hz` : state.results.eigen?.kind === 'transient' ? `｜t = ${fmt(curStep().time * 1000, 4)} ms` : state.results.eigen ? (state.results.eigen.kind === 'modal' ? `｜模態 ${state.step + 1}：${fmt(curStep().freq, 4)} Hz` : `｜挫屈模態 ${state.step + 1}：倍數 ${fmt(curStep().factor, 4)}`) : state.results.steps.length > 1 ? (state.results.thermal ? `｜t = ${fmt(curStep().time)} s` : `｜λ=${fmt(curStep().lambda)}`) : '');
   $('legendBar').style.background = colormapCss(12, +$('bands').value);
   const ticks = [];
   for (let i = 0; i <= 10; i++) ticks.push(`<div>${fmt(range[1] - ((range[1] - range[0]) * i) / 10)}</div>`);
@@ -1078,21 +1099,22 @@ function renderResults() {
       const sf = p.material.sy / vm;
       last = `<td class="num ${sf < 1 ? 'sf-bad' : sf < 1.5 ? 'sf-mid' : 'sf-ok'}">${sf > 1e4 ? '>9999' : fmt(sf, 3)}</td>`;
     }
-    html += `<tr><td>${p.name}</td><td class="num">${fmt(vm)} MPa</td><td class="num">${fmt(s.partMaxU[i])} mm</td>${last}</tr>`;
+    html += `<tr><td>${p.name}</td><td class="num">${fmtU(vm, 'stress')}</td><td class="num">${fmtU(s.partMaxU[i], 'len')}</td>${last}</tr>`;
   });
   const st = r.stats;
   html += `<tr><td colspan="4" style="color:var(--text-dim);font-size:11px;padding-top:8px">
     ${st.type.toUpperCase()}・元素 ${st.elements.toLocaleString()}・自由度 ${st.dofs.toLocaleString()}<br>
     ${plastic ? `負載步 ${r.steps.length}・Newton ${st.newton} 次・` : ''}PCG ${st.cg.toLocaleString()} 次・${st.seconds.toFixed(1)} s<br>
-    總負載 (${r.totalLoad.map((v) => fmt(v)).join(', ')}) N${r.body ? `<br>體積力：總質量 ${fmt(r.body.mass, 4)} kg、合力 (${r.body.total.map((v) => fmt(v)).join(', ')}) N` : ''}${r.bolts ? r.bolts.map((b) => `<br>螺栓「${b.name}」：預緊力 ${fmt(b.P)} N，軸向 (${b.axis.map((v) => fmt(v, 3)).join(', ')})`).join('') : ''}${r.contact ? `<br>介面節點閉合 ${r.contact.closed}/${r.contact.springs}${r.contact.sliding ? `（其中滑動 ${r.contact.sliding}）` : ''}・最大穿透 ${fmt(r.contact.maxPen)} mm` : ''}</td></tr>`;
+    總負載 (${r.totalLoad.map((v) => fmt(toUnit(v, 'force'))).join(', ')}) ${uName('force')}${r.body ? `<br>體積力：總質量 ${fmt(r.body.mass, 4)} kg、合力 (${r.body.total.map((v) => fmt(v)).join(', ')}) N` : ''}${r.bolts ? r.bolts.map((b) => `<br>螺栓「${b.name}」：預緊力 ${fmt(b.P)} N，軸向 (${b.axis.map((v) => fmt(v, 3)).join(', ')})`).join('') : ''}${r.contact ? `<br>介面節點閉合 ${r.contact.closed}/${r.contact.springs}${r.contact.sliding ? `（其中滑動 ${r.contact.sliding}）` : ''}・最大穿透 ${fmt(r.contact.maxPen)} mm` : ''}</td></tr>`;
   $('statsTable').innerHTML = html;
 
   if (r.insertion) { renderInsertResults(r, s); return; }
   // 反作用力（固定約束／強制位移面）
   if (s.reactions) {
-    let rh = `<tr><th>反作用力</th><th class="num">Fx [N]</th><th class="num">Fy [N]</th><th class="num">Fz [N]</th></tr>`;
+    const fu = uName('force');
+    let rh = `<tr><th>反作用力</th><th class="num">Fx [${fu}]</th><th class="num">Fy [${fu}]</th><th class="num">Fz [${fu}]</th></tr>`;
     const fmax = Math.max(1e-30, ...s.reactions.flatMap((g) => g.F.map(Math.abs)));
-    for (const g of s.reactions) rh += `<tr><td>${g.name}<br><span style="color:var(--text-dim);font-size:11px">${BC_LABEL[g.type]}・合力 ${fmt(Math.hypot(...g.F))} N${g.M !== undefined ? `・繞扭矩軸反作用扭矩 <b>${fmt(Math.abs(g.M) < 1e-9 * Math.abs(s.twist?.[0]?.T || 1) ? 0 : g.M / 1000)} N·m</b>` : ''}</span></td>${g.F.map((v) => `<td class="num">${fmt(Math.abs(v) < 1e-6 * fmax ? 0 : v)}</td>`).join('')}</tr>`;
+    for (const g of s.reactions) rh += `<tr><td>${g.name}<br><span style="color:var(--text-dim);font-size:11px">${BC_LABEL[g.type]}・合力 ${fmtU(Math.hypot(...g.F), 'force')}${g.M !== undefined ? `・繞扭矩軸反作用扭矩 <b>${fmt(Math.abs(g.M) < 1e-9 * Math.abs(s.twist?.[0]?.T || 1) ? 0 : g.M / 1000)} N·m</b>` : ''}</span></td>${g.F.map((v) => `<td class="num">${fmt(toUnit(Math.abs(v) < 1e-6 * fmax ? 0 : v, 'force'))}</td>`).join('')}</tr>`;
     $('statsTable').innerHTML = rh + $('statsTable').innerHTML;
   }
   // 扭矩：扭轉角與扭轉剛性
@@ -1467,7 +1489,7 @@ viewer.onHover = (hit) => {
     viewer.setHover(null);
     const rm = state.mesh.resultMeshes.find((r) => r.partId === part.id);
     const n = vnOf(rm)[hit.face.a];
-    if (n >= 0 && state.results.used[n]) txt += `｜${RES_LABEL[state.resultType]}：${fmt(valueAt(n), 4)}`;
+    if (n >= 0 && state.results.used[n]) txt += `｜${resLabel(state.resultType)}：${fmt(valueAt(n), 4)}`;
   }
   $('status').textContent = txt;
 };
@@ -2324,7 +2346,14 @@ function renderCases() {
     html += `<tr${cur ? ' style="background:rgba(255,255,255,0.06)"' : ''}><td title="${c.desc.replace(/"/g, '&quot;')}"><input class="case-name" data-cn="${i}" value="${c.name.replace(/"/g, '&quot;')}"></td>${labels.map((l) => { const m = c.sum.find((x) => x[0] === l); return `<td class="num">${m && Number.isFinite(m[1]) ? fmt(m[1], 4) : '—'}</td>`; }).join('')}
       <td style="white-space:nowrap"><button class="btn sm ghost" data-cv="${i}" ${c.R && c.mesh === state.mesh ? '' : 'disabled title="網格已變更或只有摘要，無法顯示結果圖（數值仍可比較）"'}>檢視</button><button class="x" data-cx="${i}" title="刪除">✕</button></td></tr>`;
   }
+  const viewable = list.filter((c) => c.R && c.mesh === state.mesh);
+  if (viewable.length >= 2) {
+    const opt = (sel) => viewable.map((c) => `<option value="${cases.indexOf(c)}" ${cases.indexOf(c) === sel ? 'selected' : ''}>${c.name.replace(/</g, '&lt;')}</option>`).join('');
+    const ia = cases.indexOf(viewable[0]), ib = cases.indexOf(viewable[1]);
+    html += `<div class="btn-row" style="margin-top:6px;gap:6px;align-items:center;font-size:12px">並排比較 <select id="cmpA">${opt(ia)}</select> vs <select id="cmpB">${opt(ib)}</select><button class="btn sm" id="btnCmp">比較</button></div>`;
+  }
   box.innerHTML = html + '</table></div>';
+  if ($('btnCmp')) $('btnCmp').onclick = () => openCompare(+$('cmpA').value, +$('cmpB').value);
   for (const b of box.querySelectorAll('[data-cv]')) b.onclick = () => {
     const c = cases[+b.dataset.cv];
     c.R.stale = false;
@@ -2336,6 +2365,89 @@ function renderCases() {
   for (const inp of box.querySelectorAll('[data-cn]')) inp.onchange = () => { cases[+inp.dataset.cn].name = inp.value; };
 }
 $('btnCase').onclick = () => saveCase();
+
+// ---------- 結果並排比較（相同視角、共用色階） ----------
+let cmpPair = null;
+function openCompare(ia, ib) {
+  if (ia === ib) return alert('請選兩個不同的工況');
+  cmpPair = [ia, ib];
+  $('cmpDlg').hidden = false;
+  refreshCompare();
+}
+function refreshCompare() {
+  if (!cmpPair) return;
+  const [A, B] = cmpPair.map((i) => cases[i]);
+  if (!A?.R || !B?.R) return;
+  const saved = { R: state.results, step: state.step, mode: state.mode };
+  const pick = (c) => { c.R.stale = false; state.results = c.R; state.step = Math.min(c.step, c.R.steps.length - 1); state.mode = 'result'; };
+  // 共用色階：兩個結果的聯集範圍
+  let range = null;
+  if ($('cmpShared').checked) {
+    pick(A); const ra = resultRange(); pick(B); const rb = resultRange();
+    range = [Math.min(ra[0], rb[0]), Math.max(ra[1], rb[1])];
+  }
+  const shots = [A, B].map((c) => { pick(c); state.rangeOverride = range; const s = captureView({ mode: 'result' }); state.rangeOverride = null; return s; });
+  Object.assign(state, { results: saved.R, step: saved.step, mode: saved.mode });
+  repaint();
+  $('cmpImgA').src = shots[0].img.toDataURL('image/png');
+  $('cmpImgB').src = shots[1].img.toDataURL('image/png');
+  $('cmpCapA').textContent = `A：${A.name}`;
+  $('cmpCapB').textContent = `B：${B.name}`;
+  const lg = (l) => (l ? `${l.title}：${fmt(l.range[0], 4)}<span class="bar"></span>${fmt(l.range[1], 4)}` : '');
+  $('cmpLegend').innerHTML = range ? `共用色階　${lg(shots[0].legend)}` : `A ${lg(shots[0].legend)}<br>B ${lg(shots[1].legend)}`;
+  const labels = [...new Set([...A.sum, ...B.sum].map((m) => m[0]))];
+  const val = (c, l) => c.sum.find((x) => x[0] === l);
+  $('cmpTable').innerHTML = `<table class="stats"><tr><th>項目</th><th class="num">A</th><th class="num">B</th><th class="num">B − A</th><th class="num">變化</th></tr>${labels.map((l) => {
+    const a = val(A, l), b = val(B, l), u = (a || b)[2] ? ` ${(a || b)[2]}` : '';
+    const d = a && b && Number.isFinite(a[1]) && Number.isFinite(b[1]) ? b[1] - a[1] : null;
+    return `<tr><td>${l}</td><td class="num">${a ? fmt(a[1], 4) + u : '—'}</td><td class="num">${b ? fmt(b[1], 4) + u : '—'}</td><td class="num">${d === null ? '—' : fmt(d, 4) + u}</td><td class="num">${d === null || !a[1] ? '—' : `${d >= 0 ? '+' : ''}${fmt((d / Math.abs(a[1])) * 100, 3)}%`}</td></tr>`;
+  }).join('')}</table>`;
+}
+$('cmpRefresh').onclick = () => refreshCompare();
+
+// ---------- 報告模板（存在 localStorage，產生 PDF 時套用） ----------
+const readBrand = () => { try { return JSON.parse(localStorage.getItem('mecsim.brand') || '{}'); } catch { return {}; } };
+async function brandForReport() {
+  const b = readBrand();
+  if (!b.logo) return b;
+  const im = new Image();
+  await new Promise((ok) => { im.onload = ok; im.onerror = ok; im.src = b.logo; });
+  return { ...b, logoImg: im.width ? im : null };
+}
+let brandLogo = null;
+$('btnBrand').onclick = () => {
+  const b = readBrand();
+  $('bCompany').value = b.company || ''; $('bAuthor').value = b.author || ''; $('bReviewer').value = b.reviewer || ''; $('bNo').value = b.reportNo || '';
+  $('bColor').value = b.color || '#16324f'; $('bFooter').value = b.footer || '';
+  brandLogo = b.logo || null;
+  $('bLogoPrev').innerHTML = brandLogo ? `<img src="${brandLogo}" style="max-height:40px">` : '';
+  $('brandDlg').hidden = false;
+};
+$('bLogo').onchange = (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const rd = new FileReader();
+  rd.onload = () => {
+    // 縮到高 120 px 以內，避免 localStorage 過大
+    const im = new Image();
+    im.onload = () => { const h = Math.min(120, im.height), w = Math.round((im.width / im.height) * h); const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(im, 0, 0, w, h); brandLogo = c.toDataURL('image/png'); $('bLogoPrev').innerHTML = `<img src="${brandLogo}" style="max-height:40px">`; };
+    im.src = rd.result;
+  };
+  rd.readAsDataURL(f);
+};
+$('bClearLogo').onclick = () => { brandLogo = null; $('bLogoPrev').innerHTML = ''; $('bLogo').value = ''; };
+$('bCancel').onclick = () => { $('brandDlg').hidden = true; };
+$('brandForm').onsubmit = (e) => {
+  e.preventDefault();
+  const b = { company: $('bCompany').value.trim(), author: $('bAuthor').value.trim(), reviewer: $('bReviewer').value.trim(), reportNo: $('bNo').value.trim(), color: $('bColor').value === '#16324f' ? '' : $('bColor').value, footer: $('bFooter').value.trim(), logo: brandLogo };
+  try { localStorage.setItem('mecsim.brand', JSON.stringify(b)); } catch { alert('Logo 太大，無法儲存'); return; }
+  $('brandDlg').hidden = true;
+  log('已更新報告模板（套用到之後產生的 PDF）');
+};
+$('unitSys').value = localStorage.getItem('mecsim.units') || 'si';
+$('unitSys').onchange = () => { localStorage.setItem('mecsim.units', $('unitSys').value); renderAll(); log(`顯示單位：${$('unitSys').selectedOptions[0].textContent}`); };
+$('cmpShared').onchange = () => refreshCompare();
+$('cmpClose').onclick = () => { $('cmpDlg').hidden = true; };
 
 // ---------- 參數掃描 ----------
 /** 可掃描的參數：{ id, label, get(), set(v) } */
@@ -2548,7 +2660,7 @@ async function saveNamed({ title, def, ext, mime, desc, hint, makeBlob }) {
 const projName = () => $('projName').value.trim() || '未命名專案';
 function currentSettings() {
   return {
-    meshMethod: $('meshMethod').value, meshSize: $('meshSize').value, anaType: $('anaType').value, nlgeom: $('nlgeom').checked, impact: { h: $('dropH').value, dir: $('dropDir').value, mu: $('dropMu').value, time: $('impTime').value, plastic: $('impPlastic').checked, ax: $('dropAx').value, ay: $('dropAy').value, ground: $('dropGround').value, gk: $('groundK').value, gt: $('groundT').value, gz: $('groundZ').value, rate: $('impRate').checked, ms: $('impMs').value }, dyn: { zeta: $('dynZeta').value, fmin: $('hFmin').value, fmax: $('hFmax').value, prof: $('trProf').value, td: $('trTd').value, time: $('trTime').value, steps: $('trSteps').value, nModes: $('nModes').value }, tetMod: $('tetMod').checked, autoMesh: $('autoMesh').checked,
+    unitSys: $('unitSys').value, meshMethod: $('meshMethod').value, meshSize: $('meshSize').value, anaType: $('anaType').value, nlgeom: $('nlgeom').checked, impact: { h: $('dropH').value, dir: $('dropDir').value, mu: $('dropMu').value, time: $('impTime').value, plastic: $('impPlastic').checked, ax: $('dropAx').value, ay: $('dropAy').value, ground: $('dropGround').value, gk: $('groundK').value, gt: $('groundT').value, gz: $('groundZ').value, rate: $('impRate').checked, ms: $('impMs').value }, dyn: { zeta: $('dynZeta').value, fmin: $('hFmin').value, fmax: $('hFmax').value, prof: $('trProf').value, td: $('trTd').value, time: $('trTime').value, steps: $('trSteps').value, nModes: $('nModes').value }, tetMod: $('tetMod').checked, autoMesh: $('autoMesh').checked,
     loadFactor: $('loadFactor').value, nSteps: $('nSteps').value, tol: $('tol').value, bands: $('bands').value,
     page: state.page, insertion: getInsertionState(),
     ins3: { ...state.ins3, part: partIndex(state.ins3.partId) },
@@ -2671,6 +2783,7 @@ async function openProject(file) {
   viewer.setColormap(colormap, +$('bands').value);
   if (S.tetMod !== undefined) $('tetMod').checked = !!S.tetMod;
   $('nlgeom').checked = !!S.nlgeom;
+  if (S.unitSys) $('unitSys').value = S.unitSys;
   if (S.impact) { $('dropH').value = S.impact.h ?? 1000; $('dropDir').value = S.impact.dir || '0,0,-1'; $('dropMu').value = S.impact.mu ?? 0.3; $('impTime').value = S.impact.time ?? ''; $('impPlastic').checked = !!S.impact.plastic; $('dropAx').value = S.impact.ax ?? 15; $('dropAy').value = S.impact.ay ?? 0; $('dropGround').value = S.impact.ground || 'rigid'; $('groundK').value = S.impact.gk ?? 25; $('groundT').value = S.impact.gt ?? 0; $('groundZ').value = S.impact.gz ?? 0.05; $('impRate').checked = S.impact.rate ?? true; $('impMs').value = S.impact.ms ?? ''; }
   if (S.dyn) { $('dynZeta').value = S.dyn.zeta ?? 2; $('hFmin').value = S.dyn.fmin ?? 0; $('hFmax').value = S.dyn.fmax ?? ''; $('trProf').value = S.dyn.prof || 'step'; $('trTd').value = S.dyn.td ?? ''; $('trTime').value = S.dyn.time ?? ''; $('trSteps').value = S.dyn.steps ?? 300; $('nModes').value = S.dyn.nModes ?? 6; }
   if (S.autoMesh !== undefined) $('autoMesh').checked = !!S.autoMesh;
@@ -2708,7 +2821,7 @@ function captureView({ dir, resultType, mode }) {
   if (resultType) { state.resultType = resultType; $('resType').value = resultType; }
   if (dir) viewer.fit(dir);
   repaint();
-  const legend = state.range ? { title: RES_LABEL[state.resultType], range: state.range, bands: +$('bands').value } : null;
+  const legend = state.range ? { title: resLabel(state.resultType), range: state.range, bands: +$('bands').value } : null;
   const r = viewer.renderer, pr = r.getPixelRatio();
   r.setPixelRatio(Math.max(2, pr));
   viewer.resize();
@@ -2861,7 +2974,8 @@ async function exportInsertionPdf() {
         await withBusy('產生 PDF 報告中…', async () => {
           const d = insertionReportData();
           if (!d) throw new Error('目前參數無法計算，請先修正輸入');
-          const { buildInsertionPdf } = await import('./report.js');
+          const { buildInsertionPdf, setBrand } = await import('./report.js');
+          setBrand(await brandForReport());
           const r = await buildInsertionPdf({ ...d, name: n, date: new Date().toLocaleString('zh-TW', { hour12: false }) });
           pages = r.pages; kb = r.blob.size / 1024; blob = r.blob;
         });
@@ -2904,7 +3018,8 @@ async function exportPdf() {
     }
     const ss = chartImage($('ssChart'));
     if (ss) data.charts.push({ img: ss, caption: `應力-應變曲線：${partById(state.selectedPartId)?.material.name ?? ''}` });
-    const { buildReportPdf } = await import('./report.js');
+    const { buildReportPdf, setBrand } = await import('./report.js');
+    setBrand(await brandForReport());
     const r = await buildReportPdf(data);
     pages = r.pages; kb = r.blob.size / 1024;
     return r.blob;

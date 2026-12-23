@@ -250,3 +250,13 @@ body:not(.res-fatigue) .fatigue-box { display: none; }
 #caseList .x { background: none; border: 0; color: var(--text-dim); cursor: pointer; }
 
 .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px 8px; }
+
+.cmp-dlg { width: min(1200px, 94vw); max-height: 92vh; overflow: auto; }
+.cmp-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.cmp-row figure { margin: 0; }
+.cmp-row figcaption { font-size: 12px; font-weight: 600; margin-bottom: 4px; }
+.cmp-row img { width: 100%; border-radius: 6px; display: block; }
+.cmp-legend { font-size: 11px; color: var(--text-dim); margin: 6px 0; }
+.cmp-legend .bar { display: inline-block; width: 220px; height: 10px; vertical-align: middle; border-radius: 3px; margin: 0 6px; background: linear-gradient(90deg, #0000ff, #00ffff, #00ff00, #ffff00, #ff0000); }
+
+.unit-sel { margin-left: 8px; font-size: 12px; max-width: 170px; }

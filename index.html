@@ -11,12 +11,14 @@
     <div class="brand">MecSim <span>結構分析・線性／彈塑性</span></div>
     <div class="seg page-tabs" id="pageTabs"><button data-page="fea" class="on">🧊 結構模擬</button><button data-page="ins3d">📌 插入模擬</button><button data-page="thermal">🔥 熱流模擬</button><button data-page="ins">🧮 解析估算</button></div>
     <input id="projName" class="proj-name" type="text" value="未命名專案" title="專案名稱（儲存與報告的預設檔名）" />
+    <select id="unitSys" class="unit-sel" title="結果顯示單位（輸入值仍為 mm、N、MPa、°C）"><option value="si">SI：mm・N・MPa・°C</option><option value="us">英制：in・lbf・psi・°F</option></select>
     <div class="top-actions">
       <label class="btn ghost" title="開啟 .mecsim 專案檔">📂 開啟<input id="fileProj" type="file" accept=".mecsim,.json" hidden /></label>
       <button id="btnSave" class="btn ghost" title="儲存專案（Ctrl+S）">💾 儲存</button>
       <button id="btnUndo" class="btn ghost" title="復原（Ctrl+Z）" disabled>↶</button>
       <button id="btnRedo" class="btn ghost" title="重做（Ctrl+Y）" disabled>↷</button>
       <button id="btnPdf" class="btn ghost" title="匯出 PDF 報告">📄 存 PDF</button>
+      <button id="btnBrand" class="btn ghost" title="報告模板：公司名稱、Logo、作者、報告編號、頁尾、主色">⚙</button>
       <span class="tb-sep fea-only"></span>
       <label class="btn fea-only">匯入 STEP<input id="fileStep" type="file" accept=".step,.stp" multiple hidden /></label>
       <button id="btnDemoElec" class="btn ghost thermal-top">通電示範（銅排）</button>
@@ -412,6 +414,40 @@
       <div class="card wide method" id="insMethod"></div>
     </section>
   </main>
+  <div id="cmpDlg" class="modal" hidden>
+    <div class="dlg cmp-dlg">
+      <h4 id="cmpTitle">結果並排比較</h4>
+      <div class="cmp-row"><figure><figcaption id="cmpCapA"></figcaption><img id="cmpImgA" /></figure><figure><figcaption id="cmpCapB"></figcaption><img id="cmpImgB" /></figure></div>
+      <div id="cmpLegend" class="cmp-legend"></div>
+      <div id="cmpTable"></div>
+      <div class="btn-row dlg-btns">
+        <label class="check" style="margin-right:auto"><input id="cmpShared" type="checkbox" checked /> 共用色階</label>
+        <button type="button" class="btn ghost" id="cmpRefresh" title="先關閉視窗調整 3D 視角或顯示量，再按此更新">以目前視角／顯示量更新</button>
+        <button type="button" class="btn" id="cmpClose">關閉</button>
+      </div>
+    </div>
+  </div>
+  <div id="brandDlg" class="modal" hidden>
+    <form class="dlg" id="brandForm" style="width:min(520px,92vw)">
+      <h4>報告模板</h4>
+      <div class="grid2">
+        <label class="full">公司／單位名稱<input id="bCompany" type="text" placeholder="（空白 = MecSim）" /></label>
+        <label>分析者<input id="bAuthor" type="text" /></label>
+        <label>審核<input id="bReviewer" type="text" /></label>
+        <label>報告編號<input id="bNo" type="text" placeholder="例：RPT-2026-001" /></label>
+        <label>主色<input id="bColor" type="color" value="#16324f" /></label>
+        <label class="full">頁尾文字<input id="bFooter" type="text" placeholder="例：機密文件，僅供內部使用" /></label>
+        <label class="full">Logo 圖檔（PNG／JPG，建議橫式）<input id="bLogo" type="file" accept="image/*" /></label>
+        <div class="full" id="bLogoPrev" style="min-height:40px"></div>
+      </div>
+      <div class="dlg-hint">設定存在此瀏覽器，套用到之後產生的所有 PDF 報告（結構、熱流、插入）。</div>
+      <div class="btn-row dlg-btns">
+        <button type="button" class="btn ghost" id="bClearLogo">移除 Logo</button>
+        <button type="button" class="btn ghost" id="bCancel">取消</button>
+        <button type="submit" class="btn">儲存</button>
+      </div>
+    </form>
+  </div>
   <div id="nameDlg" class="modal" hidden>
     <form class="dlg" id="nameForm">
       <h4 id="dlgTitle">儲存</h4>
