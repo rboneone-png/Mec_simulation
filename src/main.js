@@ -13,9 +13,9 @@ import { initInsertion, draw as drawInsertion, getInsertionState, setInsertionSt
 const $ = (id) => document.getElementById(id);
 const MECH_LOADS = new Set(['force', 'pressure', 'disp', 'torque', 'gravity', 'centrif', 'bearing', 'bolt']);
 const BODY_BC = new Set(['gravity', 'centrif']);
-const BC_LABEL = { fixed: '固定約束', force: '力', pressure: '壓力', disp: '強制位移', refine: '局部加密', vheat: '體積發熱', torque: '扭矩', gravity: '重力／加速度', centrif: '離心力', bearing: '軸承負載', bolt: '螺栓預緊力', push: '推動面', temp: '固定溫度', heat: '熱流入', conv: '對流', rad: '熱輻射', volt: '電位', curr: '電流' };
+const BC_LABEL = { fixed: '固定約束', force: '力', pressure: '壓力', disp: '強制位移', ballhit: '球擊位置', refine: '局部加密', vheat: '體積發熱', torque: '扭矩', gravity: '重力／加速度', centrif: '離心力', bearing: '軸承負載', bolt: '螺栓預緊力', push: '推動面', temp: '固定溫度', heat: '熱流入', conv: '對流', rad: '熱輻射', volt: '電位', curr: '電流' };
 const THERMAL_BC = new Set(['temp', 'heat', 'vheat', 'conv', 'rad', 'volt', 'curr']);
-const BC_COLOR = { fixed: new THREE.Color('#2f7bff'), force: new THREE.Color('#ff5a4f'), pressure: new THREE.Color('#ff8a3d'), push: new THREE.Color('#2fbf71'), disp: new THREE.Color('#00c2a8'), torque: new THREE.Color('#d05cff'), vheat: new THREE.Color('#ff6f3c'), refine: new THREE.Color('#a9e34b'), gravity: new THREE.Color('#9aa5b1'), centrif: new THREE.Color('#ff7eb6'), bearing: new THREE.Color('#ffb020'), bolt: new THREE.Color('#8fd14f'), temp: new THREE.Color('#e0457b'), heat: new THREE.Color('#ff9f1c'), conv: new THREE.Color('#22b8cf'), rad: new THREE.Color('#b07cff'), volt: new THREE.Color('#ffd43b'), curr: new THREE.Color('#ff6b6b') };
+const BC_COLOR = { fixed: new THREE.Color('#2f7bff'), force: new THREE.Color('#ff5a4f'), pressure: new THREE.Color('#ff8a3d'), push: new THREE.Color('#2fbf71'), disp: new THREE.Color('#00c2a8'), torque: new THREE.Color('#d05cff'), vheat: new THREE.Color('#ff6f3c'), refine: new THREE.Color('#a9e34b'), ballhit: new THREE.Color('#e8e8ee'), gravity: new THREE.Color('#9aa5b1'), centrif: new THREE.Color('#ff7eb6'), bearing: new THREE.Color('#ffb020'), bolt: new THREE.Color('#8fd14f'), temp: new THREE.Color('#e0457b'), heat: new THREE.Color('#ff9f1c'), conv: new THREE.Color('#22b8cf'), rad: new THREE.Color('#b07cff'), volt: new THREE.Color('#ffd43b'), curr: new THREE.Color('#ff6b6b') };
 const MESH_NAME = { hex20: 'HEX20 貼體六面體（二次）', hex8: 'HEX8 貼體六面體', tet: 'TET10 四面體', voxel: 'HEX8 體素', tet10: 'TET10 四面體' };
 const RES_LABEL = { vm: 'von Mises 應力 [MPa]', umag: '總位移 [mm]', ux: '位移 Ux [mm]', uy: '位移 Uy [mm]', uz: '位移 Uz [mm]', pe: '等效塑性應變 PEEQ', cp: '接觸壓力 [MPa]', temp: '溫度 [°C]', hflux: '熱通量 [W/m²]', volt: '電位 [V]', jden: '電流密度 [A/mm²]', life: '疲勞壽命 log₁₀(N)', fsf: '疲勞安全係數', s1: '最大主應力 σ1 [MPa]', s2: '中間主應力 σ2 [MPa]', s3: '最小主應力 σ3 [MPa]', tmax: '最大剪應力 τmax [MPa]', sx: '應力 σx [MPa]', sy: '應力 σy [MPa]', sz: '應力 σz [MPa]', txy: '剪應力 τxy [MPa]', tyz: '剪應力 τyz [MPa]', txz: '剪應力 τxz [MPa]' };
 const SIG_TYPES = ['s1', 's2', 's3', 'tmax', 'sx', 'sy', 'sz', 'txy', 'tyz', 'txz'];
@@ -271,6 +271,8 @@ function repaint() {
     buildSection(range);
     updateLabels();
     updateDeformation(scale);
+    const sb = curStep().ball;
+    if (sb) viewer.addSphere(sb.x, sb.R);
   } else {
     for (const p of state.parts) {
       const col = p.geometry.attributes.color;
@@ -694,7 +696,7 @@ function drawInsertGlyph() {
 function updateLegend(range) {
   $('legend').hidden = !range;
   if (!range) return;
-  $('legendTitle').textContent = RES_LABEL[state.resultType] + (state.results.eigen?.kind === 'harmonic' ? `｜共振 ${fmt(curStep().freq, 4)} Hz` : state.results.eigen?.kind === 'transient' ? `｜t = ${fmt(curStep().time * 1000, 4)} ms` : state.results.eigen ? (state.results.eigen.kind === 'modal' ? `｜模態 ${state.step + 1}：${fmt(curStep().freq, 4)} Hz` : `｜挫屈模態 ${state.step + 1}：倍數 ${fmt(curStep().factor, 4)}`) : state.results.steps.length > 1 ? (state.results.thermal ? `｜t = ${fmt(curStep().time)} s` : `｜λ=${fmt(curStep().lambda)}`) : '');
+  $('legendTitle').textContent = RES_LABEL[state.resultType] + (state.results.impact ? `｜t = ${fmt(curStep().time * 1000, 4)} ms` : state.results.eigen?.kind === 'harmonic' ? `｜共振 ${fmt(curStep().freq, 4)} Hz` : state.results.eigen?.kind === 'transient' ? `｜t = ${fmt(curStep().time * 1000, 4)} ms` : state.results.eigen ? (state.results.eigen.kind === 'modal' ? `｜模態 ${state.step + 1}：${fmt(curStep().freq, 4)} Hz` : `｜挫屈模態 ${state.step + 1}：倍數 ${fmt(curStep().factor, 4)}`) : state.results.steps.length > 1 ? (state.results.thermal ? `｜t = ${fmt(curStep().time)} s` : `｜λ=${fmt(curStep().lambda)}`) : '');
   $('legendBar').style.background = colormapCss(12, +$('bands').value);
   const ticks = [];
   for (let i = 0; i <= 10; i++) ticks.push(`<div>${fmt(range[1] - ((range[1] - range[0]) * i) / 10)}</div>`);
@@ -780,6 +782,7 @@ function bcDesc(bc) {
   if (bc.type === 'curr') return `${fmt(bc.Ic ?? 0)} A`;
   if (bc.type === 'rad') return `ε ${fmt(bc.eps)}・T∞ ${fmt(bc.Tinf)} °C${bc.allExt ? '・全部外表面' : ''}`;
   if (bc.type === 'conv') return `${bc.auto ? 'h 自動（自然對流）' : `h ${fmt(bc.h)} W/m²K`}・T∞ ${fmt(bc.Tinf)} °C${bc.allExt ? '・全部外表面' : ''}`;
+  if (bc.type === 'ballhit') return `Ø${fmt(bc.bd ?? 50)} mm・${fmt(ballMass(bc) * 1000, 4)} g・${bc.bmode === 'v' ? `${fmt(bc.bv ?? 3)} m/s` : `${fmt(bc.bh ?? 500)} mm 高`}`;
   if (bc.type === 'refine') return `目標 ${fmt(bc.hr ?? 1)} mm`;
   if (bc.type === 'vheat') return `${fmt(bc.P)} W${bc.prof && bc.prof.type !== 'const' ? '・時變' : ''}`;
   if (bc.type === 'force') return `${fmt(Math.hypot(...bc.vector))} N`;
@@ -899,6 +902,12 @@ function renderBcEditor() {
       <div class="full" style="font-size:11px;color:var(--text)">→ 發熱量 <b>${fmt(elecPower(bc))} W</b><span style="color:var(--text-dim)">（發熱比例：電阻／加熱片為 100%；馬達、LED、電源等填「1 − 效率」，例如效率 85% 填 15）</span></div>`;
     html += `<div class="grid2" style="margin-top:8px"><label class="full">輸入方式<select data-th="mode"><option value="power" ${bc.mode === 'power' || !bc.mode ? 'selected' : ''}>總發熱量 [W]（依面積分配到所選面）</option><option value="elec" ${bc.mode === 'elec' ? 'selected' : ''}>電壓／電流／電阻（電功率換算）</option><option value="flux" ${bc.mode === 'flux' ? 'selected' : ''}>熱通量 [W/m²]</option></select></label>
       ${bc.mode === 'flux' ? `<label class="full">熱通量 [W/m²]<input type="number" step="any" data-th="qf" value="${bc.qf}"></label>` : bc.mode === 'elec' ? elec : `<label class="full">發熱量 [W]（正值 = 流入）<input type="number" step="any" data-th="P" value="${bc.P}"></label>`}</div>${profEditor(bc)}`;
+  } else if (bc.type === 'ballhit') {
+    const bm = bc.bmode || 'h';
+    html += `<div class="grid2" style="margin-top:8px"><label>鋼球直徑 [mm]<input type="number" step="any" min="0" data-th="bd" value="${bc.bd ?? 50}"></label><label>質量 [g]（空白 = 鋼球）<input type="number" step="any" min="0" data-th="bmass" value="${bc.bmass || ''}" placeholder="${fmt(ballMass({ ...bc, bmass: 0 }) * 1000, 4)}"></label>
+      <label>撞擊速度<select data-th="bmode"><option value="h" ${bm === 'h' ? 'selected' : ''}>自由落下高度</option><option value="v" ${bm === 'v' ? 'selected' : ''}>直接指定速度</option></select></label>
+      ${bm === 'v' ? `<label>速度 [m/s]<input type="number" step="any" min="0" data-th="bv" value="${bc.bv ?? 3}"></label>` : `<label>落下高度 [mm]<input type="number" step="any" min="0" data-th="bh" value="${bc.bh ?? 500}"></label>`}
+      <div class="full" style="font-size:11px;color:var(--text-dim)">選取被撞擊的面，鋼球從面外側沿法向撞入（撞擊點為所選面的形心）。常見規範：Ø50 mm／約 510 g 鋼球自 500～1300 mm 落下（面板、玻璃落球試驗）。分析類型請選「球擊」。</div></div>`;
   } else if (bc.type === 'refine') {
     html += `<div class="grid2" style="margin-top:8px"><label>局部元素尺寸 [mm]<input type="number" step="any" min="0" data-th="hr" value="${bc.hr ?? 1}"></label><label>影響範圍 [mm]<input type="number" step="any" min="0" data-th="hrr" value="${bc.hrr ?? ''}" placeholder="自動（3 倍尺寸）"></label>
       <div class="full" style="font-size:11px;color:var(--text-dim)">所選面附近的元素以「最長邊二分」細分到指定尺寸（網格保持共形）。有局部加密時一律使用 TET10 四面體網格；變更後需重新產生網格。</div></div>`;
@@ -961,9 +970,9 @@ function renderBcEditor() {
   for (const inp of ed.querySelectorAll('[data-th]')) {
     const k = inp.dataset.th;
     inp.onchange = () => {
-      bc[k] = inp.type === 'checkbox' ? inp.checked : k === 'mode' || k === 'eform' || k === 'gdir' ? inp.value : +inp.value || 0;
+      bc[k] = inp.type === 'checkbox' ? inp.checked : k === 'mode' || k === 'eform' || k === 'gdir' || k === 'bmode' ? inp.value : +inp.value || 0;
       changedBc();
-      if (['mode', 'allExt', 'eform', 'V', 'I', 'R', 'eta', 'auto'].includes(k)) renderBcs();
+      if (['mode', 'allExt', 'eform', 'V', 'I', 'R', 'eta', 'auto', 'bmode', 'bd', 'bmass'].includes(k)) renderBcs();
     };
   }
   for (const inp of ed.querySelectorAll('[data-pf]')) inp.onchange = () => {
@@ -1016,7 +1025,8 @@ function renderResults() {
   $('stepSlider').value = state.step;
   $('stepVal').textContent = r.eigen?.kind === 'harmonic' ? `共振 ${state.step + 1} / ${r.steps.length}（${fmt(s.freq, 4)} Hz）` : r.eigen?.kind === 'transient' ? `${state.step + 1} / ${r.steps.length}（t = ${fmt(s.time * 1000, 4)} ms）` : r.eigen ? (r.eigen.kind === 'modal' ? `模態 ${state.step + 1} / ${r.steps.length}（${fmt(s.freq, 4)} Hz）` : `挫屈模態 ${state.step + 1} / ${r.steps.length}（倍數 ${fmt(s.factor, 4)}）`) : `${state.step + 1} / ${r.steps.length}（λ = ${fmt(s.lambda)}）`;
   $('deformScale').value = fmt(state.deformScale);
-  document.body.classList.toggle('res-fatigue', !r.eigen && !r.insertion && !plasticOf(r));
+  document.body.classList.toggle('res-fatigue', !r.eigen && !r.impact && !r.insertion && !plasticOf(r));
+  if (r.impact) { renderImpactResults(r, s); return; }
   if (r.eigen) { renderEigenResults(r, s); return; }
   renderFatigueInfo();
   const plastic = r.stats.plastic;
@@ -1079,6 +1089,30 @@ function renderResults() {
 }
 
 const plasticOf = (r) => !!r.stats?.plastic;
+function renderImpactResults(r, s) {
+  const I = r.impact, drop = I.mode === 'drop';
+  $('stepVal').textContent = `${state.step + 1} / ${r.steps.length}（t = ${fmt(s.time * 1000, 4)} ms）`;
+  let html = `<tr><td colspan="4"><div class="ins-kpi">
+    <div>最大撞擊力<b>${fmt(I.peakForce)} N</b>t = ${fmt(I.tPeakForce * 1000, 4)} ms</div>
+    <div>最大 σvm<b>${fmt(I.peakVM)} MPa</b>t = ${fmt(I.tPeakVM * 1000, 4)} ms</div>
+    ${drop ? `<div>最大加速度<b>${fmt(I.peakG)} G</b>撞擊速度 ${fmt(I.v0 / 1000, 4)} m/s</div><div>反彈速度<b>${fmt(I.reboundV / 1000, 4)} m/s</b>恢復係數 ${fmt(I.reboundV / I.v0, 3)}</div>`
+      : `<div>鋼球反彈速度<b>${fmt(-I.ballV1 / 1000, 4)} m/s</b>恢復係數 ${fmt(I.restitution, 3)}</div><div>接觸時間<b>${I.contactTime ? `${fmt(I.contactTime * 1e6, 4)} µs` : '模擬結束時仍接觸'}</b>衝量 ${fmt(I.impulse * 1000, 4)} N·ms</div>`}
+  </div></td></tr>`;
+  const plastic = r.stats.plastic;
+  html += `<tr><th>零件</th><th class="num">目前 σvm</th><th class="num">${plastic ? 'PEEQ' : '安全係數'}</th><th class="num">變形</th></tr>`;
+  r.partElems.forEach((ne, i) => {
+    if (!ne) return;
+    const p = state.parts[i], vm = s.partMaxVM[i], sf = p.material.sy / Math.max(I.peakVM, 1e-9);
+    html += `<tr><td>${p.name}</td><td class="num">${fmt(vm)} MPa</td><td class="num">${plastic ? (s.partMaxPE[i] > 0 ? s.partMaxPE[i].toExponential(2) : '0') : fmt(p.material.sy / Math.max(vm, 1e-9), 3)}</td><td class="num">${fmt(s.partMaxU[i], 4)} mm</td></tr>`;
+    void sf;
+  });
+  html += `<tr><td colspan="4" style="color:var(--text-dim);font-size:11px;padding-top:8px">${drop ? `落下高度 ${fmt(I.height)} mm・總質量 ${fmt(I.totalMass * 1000, 4)} g` : `鋼球 Ø${fmt(I.R * 2)} mm、${fmt(I.ballMass * 1000, 4)} g、${fmt(I.v0 / 1000, 4)} m/s（動能 ${fmt(I.ballKE0 * 1e-3, 4)} J）`}・顯式中央差分 Δt = ${fmt(I.dt * 1e6, 3)} µs × ${I.nSteps} 步（${fmt(I.Tend * 1000, 4)} ms）・${r.stats.type.toUpperCase()} ${r.stats.elements.toLocaleString()} 元素・${r.stats.seconds.toFixed(1)} s<br>
+    ${drop ? '顯示的變形已扣除剛體平移；' : ''}安全係數 = 降伏強度 ÷ 該時刻最大應力；拖動「負載步」或播放動畫可看撞擊過程。</td></tr>`;
+  $('statsTable').innerHTML = html;
+  $('ldChart').hidden = false;
+  drawCurve($('ldChart'), I.hist.map(([t, f]) => [t * 1000, f]), -1, '時間 [ms]', '撞擊力 [N]', drop ? '地面撞擊力-時間' : '鋼球接觸力-時間');
+}
+
 function renderDynResults(r, s) {
   const E = r.eigen, st = r.stats, dir = 'XYZ'[E.resp.dir];
   let html;
@@ -1263,6 +1297,10 @@ function renderAll() {
   document.body.classList.toggle('nlsteps', plasticUI || $('nlgeom').checked || state.parts.some((p) => p.material.hyper));
   const eig = $('anaType').value;
   document.body.classList.toggle('eigen', ['modal', 'buckling', 'harmonic', 'transient'].includes(eig));
+  document.body.classList.toggle('impm', eig === 'drop' || eig === 'ballimpact');
+  document.body.classList.toggle('dropm', eig === 'drop');
+  document.body.classList.toggle('ballm', eig === 'ballimpact' || state.bcs.some((b) => b.type === 'ballhit'));
+  $('impNote').textContent = eig === 'drop' ? '產品以 √(2gh) 的速度撞擊剛性地面（地面位於撞擊方向最低點），顯式中央差分法逐步積分；不需固定約束與負載。結果顯示撞擊力、加速度（G 值）、應力隨時間變化（變形已扣除剛體平移）。' : eig === 'ballimpact' ? '剛性鋼球撞擊「球擊位置」所選的面（從面外側沿法向撞入）；請設定固定約束（支撐）。局部 Hertz 接觸需極細網格才準，粗網格時接觸力偏大、接觸時間偏短，但整體應力、變形與能量守恆可信。' : '';
   document.body.classList.toggle('dyn', eig === 'harmonic' || eig === 'transient');
   document.body.classList.toggle('harm', eig === 'harmonic');
   document.body.classList.toggle('trn', eig === 'transient');
@@ -1288,7 +1326,7 @@ function renderAll() {
   if (cpOpt.disabled && state.resultType === 'cp') { state.resultType = 'vm'; $('resType').value = 'vm'; }
   $('animType').querySelector('[value=steps]').disabled = !(hasResults() && state.results.steps.length > 1 && (!state.results.eigen || state.results.eigen.kind === 'transient'));
   if ($('animType').querySelector('[value=steps]').disabled && $('animType').value === 'steps') $('animType').value = 'deform';
-  const fatOk = hasResults() && !state.results.eigen && !state.results.thermal && !state.results.insertion && !state.results.stats.plastic;
+  const fatOk = hasResults() && !state.results.eigen && !state.results.impact && !state.results.thermal && !state.results.insertion && !state.results.stats.plastic;
   for (const t of ['life', 'fsf']) $('resType').querySelector(`[value=${t}]`).disabled = !fatOk;
   if (!fatOk && (state.resultType === 'life' || state.resultType === 'fsf')) { state.resultType = 'vm'; $('resType').value = 'vm'; }
   const peOpt = $('resType').querySelector('[value=pe]');
@@ -1480,10 +1518,65 @@ function solvePayload(interfaces) {
   return { bcs: eigenKind === 'modal' ? bcs.filter((b) => b.type === 'fixed') : bcs, setup, contacts, body: eigenKind === 'modal' ? [] : body, eigenKind, plastic, ana };
 }
 
+// ---------- 衝擊（落下、球擊） ----------
+/** 鋼球質量 [kg]（未指定時以鋼 7850 kg/m³ 計） */
+function ballMass(bc) { const d = bc.bd ?? 50; return bc.bmass > 0 ? bc.bmass / 1000 : ((Math.PI / 6) * d ** 3 * 7850) / 1e9; }
+async function runImpact() {
+  if (!state.parts.length) return alert('請先載入模型');
+  const ana = $('anaType').value;
+  const bhit = state.bcs.find((b) => b.type === 'ballhit' && b.faces.size);
+  if (ana === 'ballimpact' && !bhit) return alert('請新增「＋ 球擊位置」並選取被撞擊的面');
+  if (ana === 'ballimpact' && !state.bcs.some((b) => b.type === 'fixed' && b.faces.size)) return alert('球擊需要固定約束（產品的支撐方式）');
+  showProgress(true);
+  try {
+    if (!state.mesh || state.mesh.separate || state.mesh.restored || refineKey() !== state.mesh.refineKey) await generateMesh();
+    const materials = state.parts.map((p) => ({ ...p.material, name: p.name, rho: p.material.rho ?? MATERIALS[p.material.key]?.rho }));
+    const setup = { materials, plastic: $('impPlastic').checked, time: (+$('impTime').value || 0) / 1000, frames: 40 };
+    let bcs = [];
+    if (ana === 'drop') {
+      const h = +$('dropH').value || 0;
+      setup.mode = 'drop';
+      setup.drop = { height: h, dir: $('dropDir').value.split(',').map(Number), mu: +$('dropMu').value || 0 };
+      log(`開始落下衝擊模擬（高度 ${fmt(h)} mm，撞擊速度 ${fmt(Math.sqrt(2 * 9806.65 * h) / 1000, 4)} m/s）…`);
+    } else {
+      // 撞擊點：所選面的面積加權形心；方向：沿平均法向撞入
+      const c = new THREE.Vector3(), n = new THREE.Vector3();
+      let A = 0;
+      for (const key of bhit.faces) { const [pid, fid] = key.split(':').map(Number); const fi = faceInfo(faceSoup(partById(pid), fid)); c.addScaledVector(fi.centroid, fi.area); n.addScaledVector(fi.normal, fi.area); A += fi.area; }
+      c.divideScalar(A); n.normalize();
+      const v = bhit.bmode === 'v' ? (bhit.bv ?? 3) * 1000 : Math.sqrt(2 * 9806.65 * (bhit.bh ?? 500));
+      setup.mode = 'ball';
+      setup.ball = { center: [c.x, c.y, c.z], dir: [-n.x, -n.y, -n.z], R: (bhit.bd ?? 50) / 2, mass: ballMass(bhit), v };
+      bcs = state.bcs.filter((b) => b.type === 'fixed' && b.faces.size).map(bcPayload);
+      log(`開始球擊模擬（Ø${fmt(bhit.bd ?? 50)} mm、${fmt(ballMass(bhit) * 1000, 4)} g、${fmt(v / 1000, 4)} m/s）…`);
+    }
+    const contacts = {};
+    for (const I of state.mesh.interfaces || []) contacts[`${I.a}-${I.b}`] = { type: contactType(I) };
+    const r = await fea.call('impact', { setup, bcs, contacts }, onProgress);
+    state.results = { ...r, page: 'fea', stale: false, view: buildResultView(r) };
+    state.step = r.steps.reduce((b, x, i) => (x.maxVM > r.steps[b].maxVM ? i : b), 0);
+    state.resultType = 'vm'; $('resType').value = 'vm';
+    const mu = Math.max(...r.steps.map((x) => x.maxU));
+    state.deformScale = mu > 0 ? +Math.max(1, (modelSize() * 0.03) / mu).toPrecision(2) : 1;
+    $('deformScale').value = state.deformScale;
+    $('animType').value = 'steps';
+    for (const w of r.warnings) log(w, 'w');
+    const I = r.impact;
+    log(`完成：${r.stats.seconds.toFixed(1)} s（Δt = ${fmt(I.dt * 1e6, 3)} µs × ${I.nSteps} 步），最大撞擊力 ${fmt(I.peakForce)} N、最大 σvm ${fmt(I.peakVM)} MPa（t = ${fmt(I.tPeakVM * 1000, 4)} ms）${I.peakG ? `、最大加速度 ${fmt(I.peakG)} G` : ''}`);
+    setMode('result');
+  } catch (e) {
+    if (e.message !== '已取消') { log(`錯誤：${e.message}`, 'e'); console.error(e); }
+  } finally {
+    showProgress(false);
+    renderAll();
+  }
+}
+
 // ---------- 求解 ----------
 async function runSimulation() {
   if (isInsert()) return runInsertion();
   if (isThermal()) return runThermal();
+  if (['drop', 'ballimpact'].includes($('anaType').value)) return runImpact();
   if (!state.parts.length) return alert('請先載入模型');
   if (!state.bcs.some((b) => (b.type === 'fixed' || b.type === 'disp') && b.faces.size)) return alert('請至少設定一個「固定約束」或「強制位移」並選取面');
   const ana = $('anaType').value;
@@ -1998,7 +2091,7 @@ for (const btn of document.querySelectorAll('[data-add]'))
   btn.onclick = () => {
     const type = btn.dataset.add;
     const n = state.bcs.filter((b) => b.type === type).length + 1;
-    const bc = { id: ++bcSeq, type, name: `${BC_LABEL[type]} ${n}`, faces: new Set(), vector: [0, 0, -1000], p: 1, dirs: [true, true, true], T: 25, mode: 'power', P: 10, qf: 10000, h: 10, Tinf: 25, eps: 0.9, allExt: false, V: 12, I: 1, R: 1, eform: 'VI', eta: 100, dvec: [0, 0, -0.1], Vv: 0, Ic: 10, Tq: 10, axisMode: 'auto', gacc: [0, 0, -1], rpm: 3000, cen: [0, 0, 0], Fb: 10000, hr: 1 };
+    const bc = { id: ++bcSeq, type, name: `${BC_LABEL[type]} ${n}`, faces: new Set(), vector: [0, 0, -1000], p: 1, dirs: [true, true, true], T: 25, mode: 'power', P: 10, qf: 10000, h: 10, Tinf: 25, eps: 0.9, allExt: false, V: 12, I: 1, R: 1, eform: 'VI', eta: 100, dvec: [0, 0, -0.1], Vv: 0, Ic: 10, Tq: 10, axisMode: 'auto', gacc: [0, 0, -1], rpm: 3000, cen: [0, 0, 0], Fb: 10000, hr: 1, bd: 50, bh: 500, bv: 3, bmode: 'h' };
     if (type === 'centrif') bc.axisMode = 'z';
     if (type === 'bearing') bc.vector = [0, 0, -1000];
     if (type === 'disp') bc.dirs = [false, false, true];
@@ -2077,7 +2170,7 @@ $('matRe').onchange = (e) => {
 $('btnMesh').onclick = meshOnly;
 $('btnRun').onclick = runSimulation;
 $('autoMesh').addEventListener('change', () => { clearMesh(); renderAll(); });
-for (const id of ['cpOn', 'phOn', 'cpRa', 'phTime', 'phBeta', 'tetMod', 'nlgeom']) $(id).addEventListener('change', () => { invalidateResults(); renderAll(); });
+for (const id of ['cpOn', 'phOn', 'cpRa', 'phTime', 'phBeta', 'tetMod', 'nlgeom', 'dropH', 'dropDir', 'dropMu', 'impTime', 'impPlastic']) $(id).addEventListener('change', () => { invalidateResults(); renderAll(); });
 
 // ---------- 工況比較 ----------
 /** 結果摘要：[[標籤, 數值, 單位]] */
@@ -2085,6 +2178,7 @@ function summarize(R) {
   if (!R) return [];
   const last = R.eigen ? R.steps[0] : R.steps[R.steps.length - 1];
   if (R.eigen?.kind === 'modal') return R.steps.slice(0, 3).map((x, i) => [`f${i + 1}`, x.freq, 'Hz']);
+  if (R.impact) return [['最大撞擊力', R.impact.peakForce, 'N'], ['最大 σvm', R.impact.peakVM, 'MPa'], ...(R.impact.peakG ? [['最大加速度', R.impact.peakG, 'G']] : [['恢復係數', R.impact.restitution, '']])];
   if (R.eigen?.kind === 'harmonic') return [['第 1 共振', R.steps[0]?.freq, 'Hz'], ['最大振幅', Math.max(...R.steps.map((x) => x.amp)), 'mm'], ['放大倍數', Math.max(...R.steps.map((x) => x.amp)) / Math.abs(R.eigen.resp.static), '']];
   if (R.eigen?.kind === 'transient') return [['最大動態位移', Math.abs(R.eigen.peak), 'mm'], ['動態放大', R.eigen.peak / R.eigen.resp.static, ''], ['最大 σvm', Math.max(...R.steps.map((x) => x.maxVM)), 'MPa']];
   if (R.eigen) return [['挫屈倍數 λ1', R.steps[0].factor, ''], ['λ2', R.steps[1]?.factor, '']].filter((m) => m[1] !== undefined);
@@ -2346,7 +2440,7 @@ async function saveNamed({ title, def, ext, mime, desc, hint, makeBlob }) {
 const projName = () => $('projName').value.trim() || '未命名專案';
 function currentSettings() {
   return {
-    meshMethod: $('meshMethod').value, meshSize: $('meshSize').value, anaType: $('anaType').value, nlgeom: $('nlgeom').checked, dyn: { zeta: $('dynZeta').value, fmin: $('hFmin').value, fmax: $('hFmax').value, prof: $('trProf').value, td: $('trTd').value, time: $('trTime').value, steps: $('trSteps').value, nModes: $('nModes').value }, tetMod: $('tetMod').checked, autoMesh: $('autoMesh').checked,
+    meshMethod: $('meshMethod').value, meshSize: $('meshSize').value, anaType: $('anaType').value, nlgeom: $('nlgeom').checked, impact: { h: $('dropH').value, dir: $('dropDir').value, mu: $('dropMu').value, time: $('impTime').value, plastic: $('impPlastic').checked }, dyn: { zeta: $('dynZeta').value, fmin: $('hFmin').value, fmax: $('hFmax').value, prof: $('trProf').value, td: $('trTd').value, time: $('trTime').value, steps: $('trSteps').value, nModes: $('nModes').value }, tetMod: $('tetMod').checked, autoMesh: $('autoMesh').checked,
     loadFactor: $('loadFactor').value, nSteps: $('nSteps').value, tol: $('tol').value, bands: $('bands').value,
     page: state.page, insertion: getInsertionState(),
     ins3: { ...state.ins3, part: partIndex(state.ins3.partId) },
@@ -2452,7 +2546,7 @@ async function openProject(file) {
   const id = (i) => ordered[i]?.id;
   state.bcs = P.bcs.map((b) => ({
     id: ++bcSeq, type: b.type, name: b.name, dirs: b.dirs || [true, true, true], vector: b.vector || [0, 0, 0], p: b.p ?? 0,
-    T: b.T ?? 25, mode: b.mode || 'power', P: b.P ?? 10, qf: b.qf ?? 10000, h: b.h ?? 10, Tinf: b.Tinf ?? 25, eps: b.eps ?? 0.9, allExt: !!b.allExt, dvec: b.dvec || [0, 0, 0], Tq: b.Tq ?? 10, axisMode: b.axisMode || 'auto', prof: b.prof || { type: 'const' }, auto: !!b.auto, gdir: b.gdir || 'z-', hr: b.hr ?? 1, hrr: b.hrr ?? 0, gacc: b.gacc || [0, 0, -1], rpm: b.rpm ?? 3000, cen: b.cen || [0, 0, 0], Fb: b.Fb ?? 10000, Vv: b.Vv ?? 0, Ic: b.Ic ?? 10, V: b.V ?? 12, I: b.I ?? 1, R: b.R ?? 1, eform: b.eform || 'VI', eta: b.eta ?? 100,
+    T: b.T ?? 25, mode: b.mode || 'power', P: b.P ?? 10, qf: b.qf ?? 10000, h: b.h ?? 10, Tinf: b.Tinf ?? 25, eps: b.eps ?? 0.9, allExt: !!b.allExt, dvec: b.dvec || [0, 0, 0], Tq: b.Tq ?? 10, axisMode: b.axisMode || 'auto', prof: b.prof || { type: 'const' }, auto: !!b.auto, gdir: b.gdir || 'z-', hr: b.hr ?? 1, hrr: b.hrr ?? 0, bd: b.bd ?? 50, bh: b.bh ?? 500, bv: b.bv ?? 3, bmode: b.bmode || 'h', bmass: b.bmass || 0, gacc: b.gacc || [0, 0, -1], rpm: b.rpm ?? 3000, cen: b.cen || [0, 0, 0], Fb: b.Fb ?? 10000, Vv: b.Vv ?? 0, Ic: b.Ic ?? 10, V: b.V ?? 12, I: b.I ?? 1, R: b.R ?? 1, eform: b.eform || 'VI', eta: b.eta ?? 100,
     faces: new Set(b.faces.filter(([pi]) => id(pi) !== undefined).map(([pi, fid]) => `${id(pi)}:${fid}`)),
   }));
   state.contacts = {};
@@ -2469,6 +2563,7 @@ async function openProject(file) {
   viewer.setColormap(colormap, +$('bands').value);
   if (S.tetMod !== undefined) $('tetMod').checked = !!S.tetMod;
   $('nlgeom').checked = !!S.nlgeom;
+  if (S.impact) { $('dropH').value = S.impact.h ?? 1000; $('dropDir').value = S.impact.dir || '0,0,-1'; $('dropMu').value = S.impact.mu ?? 0.3; $('impTime').value = S.impact.time ?? ''; $('impPlastic').checked = !!S.impact.plastic; }
   if (S.dyn) { $('dynZeta').value = S.dyn.zeta ?? 2; $('hFmin').value = S.dyn.fmin ?? 0; $('hFmax').value = S.dyn.fmax ?? ''; $('trProf').value = S.dyn.prof || 'step'; $('trTd').value = S.dyn.td ?? ''; $('trTime').value = S.dyn.time ?? ''; $('trSteps').value = S.dyn.steps ?? 300; $('nModes').value = S.dyn.nModes ?? 6; }
   if (S.autoMesh !== undefined) $('autoMesh').checked = !!S.autoMesh;
   if (S.insertion) setInsertionState(S.insertion);
@@ -2605,6 +2700,7 @@ function reportData(name) {
       `${R.stats.type.toUpperCase()}・元素 ${R.stats.elements.toLocaleString()}・自由度 ${R.stats.dofs.toLocaleString()}・求解 ${R.stats.seconds.toFixed(1)} s`,
       ...(s.reactions ? s.reactions.map((g) => `反作用力「${g.name}」（${BC_LABEL[g.type]}）：Fx ${fmt(g.F[0])}、Fy ${fmt(g.F[1])}、Fz ${fmt(g.F[2])} N，合力 ${fmt(Math.hypot(...g.F))} N${g.M !== undefined ? `，繞扭矩軸反作用扭矩 ${fmt(g.M / 1000)} N·m` : ''}`) : []),
       ...(s.twist ? s.twist.map((t, i) => { const tf = R.torques?.[i]; return `扭矩「${t.name}」：T = ${fmt(t.T / 1000)} N·m，扭轉角 ${fmt((t.theta * 180) / Math.PI, 4)}°（${fmt(t.theta, 4)} rad）${tf ? `，旋轉軸 (${tf.axis.map((v) => fmt(v, 3)).join(', ')})` : ''}`; }) : []),
+      ...(R.impact ? [R.impact.mode === 'drop' ? `落下衝擊：高度 ${fmt(R.impact.height)} mm（撞擊速度 ${fmt(R.impact.v0 / 1000, 4)} m/s），最大撞擊力 ${fmt(R.impact.peakForce)} N，最大加速度 ${fmt(R.impact.peakG)} G，最大 σvm ${fmt(R.impact.peakVM)} MPa（t = ${fmt(R.impact.tPeakVM * 1000, 4)} ms），反彈速度 ${fmt(R.impact.reboundV / 1000, 4)} m/s` : `球擊：鋼球 Ø${fmt(R.impact.R * 2)} mm、${fmt(R.impact.ballMass * 1000, 4)} g、${fmt(R.impact.v0 / 1000, 4)} m/s，最大接觸力 ${fmt(R.impact.peakForce)} N，最大 σvm ${fmt(R.impact.peakVM)} MPa（t = ${fmt(R.impact.tPeakVM * 1000, 4)} ms），恢復係數 ${fmt(R.impact.restitution, 3)}`, '顯式動力學（中央差分、HRZ 集中質量）；局部 Hertz 接觸應力需更細網格才準'] : []),
       ...(R.eigen?.kind === 'harmonic' ? [`頻率響應（阻尼比 ${fmt(R.eigen.zeta * 100)}%）：${R.steps.map((x) => `${fmt(x.freq, 5)} Hz 振幅 ${fmt(x.amp, 4)} mm（${fmt(x.amp / Math.abs(R.eigen.resp.static), 4)} 倍靜力位移）`).join('；')}`] : []),
       ...(R.eigen?.kind === 'transient' ? [`暫態動態：最大動態位移 ${fmt(Math.abs(R.eigen.peak), 4)} mm（t = ${fmt(R.eigen.tPeak * 1000, 4)} ms），動態放大係數 ${fmt(R.eigen.peak / R.eigen.resp.static, 3)}，第 1 自然頻率 ${fmt(R.eigen.f1, 4)} Hz`] : []),
       ...(R.eigen && !['harmonic', 'transient'].includes(R.eigen.kind) ? (R.eigen.kind === 'modal'

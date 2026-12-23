@@ -135,6 +135,8 @@ label.small { background: rgba(27,31,38,.9); padding: 4px 8px; border-radius: 6p
 body:not(.plastic) .plastic-only { display: none !important; }
 body:not(.nlsteps) .steps-only { display: none !important; }
 body:not(.eigen) .eigen-only { display: none !important; }
+body.impm .noimp,
+body:not(.dropm) .drop-only, body:not(.impm) .imp-only, body:not(.ballm) .ball-btn,
 body:not(.dyn) .dyn-only, body:not(.harm) .harm-only, body:not(.trn) .tr-only, body.trn .noTr { display: none !important; }
 body:not(.cp-on) .cp-show, body:not(.ph-on) .ph-show { display: none !important; }
 
@@ -228,6 +230,7 @@ body:not(.th-stress) .th-stress-only { display: none !important; }
 .tag.bearing { background: color-mix(in srgb, #ffb020 28%, transparent); color: #ffd27a; }
 .tag.bolt { background: color-mix(in srgb, #8fd14f 28%, transparent); color: #c2ec9c; }
 .tag.vheat { background: color-mix(in srgb, #ff6f3c 28%, transparent); color: #ffb38f; }
+.tag.ballhit { background: color-mix(in srgb, #e8e8ee 22%, transparent); color: #f0f0f5; }
 .tag.refine { background: color-mix(in srgb, #a9e34b 28%, transparent); color: #d3f59a; }
 .tag.torque { background: color-mix(in srgb, #d05cff 28%, transparent); color: #e3a8ff; }
 .tag.disp { background: color-mix(in srgb, #00c2a8 28%, transparent); color: #7fe8d8; }

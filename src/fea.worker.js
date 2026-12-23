@@ -5,6 +5,7 @@ import { hexMesh } from './fea/mesh-hex.js';
 import { bodyForces } from './fea/bodyload.js';
 import { buildLoads } from './fea/bc.js';
 import { solveStatic } from './fea/solver.js';
+import { explicitImpact } from './fea/explicit.js';
 import { ELEMENTS, precomputeGeometry } from './fea/elements.js';
 import { detectInterfaces, applyInterfaces } from './fea/contact.js';
 import { meshSeparately } from './fea/mesh-separate.js';
@@ -61,6 +62,15 @@ self.onmessage = async (e) => {
       if (!mesh.separate) throw new Error('插入模擬需要「各零件獨立網格」，請重新產生網格');
       const r = solveInsertion(data, progress);
       post({ id, type: 'done', result: r }, r.steps.flatMap((s) => [s.u.buffer, s.vm.buffer, s.pe.buffer, ...(s.cp ? [s.cp.buffer] : [])]));
+    } else if (cmd === 'impact') {
+      if (!mesh) throw new Error('請先產生網格');
+      if (mesh.separate) throw new Error('衝擊分析需要一般（共用介面）網格，請重新產生網格');
+      const { fixed, warnings: w1 } = buildLoads(mesh, data.bcs || []);
+      const r = explicitImpact(mesh, { ...data.setup, fixed }, progress);
+      r.warnings = [...w1, ...r.warnings];
+      if ((mesh.interfaces || []).length && Object.values(data.contacts || {}).some((c) => c.type && c.type !== 'bonded')) r.warnings.push('衝擊分析把零件間的介面一律視為黏合（尚未支援零件間的接觸／分離）');
+      r.totalLoad = [0, 0, 0];
+      post({ id, type: 'done', result: r });
     } else if (cmd === 'solve') {
       if (!mesh) throw new Error('請先產生網格');
       progress({ stage: '套用邊界條件', frac: 0.01 });
