@@ -132,7 +132,8 @@ self.onmessage = async (e) => {
     }
   } catch (err) {
     console.error(err);
-    post({ id, type: 'error', message: err?.message || String(err) });
+    const msg = err?.message || String(err);
+    post({ id, type: 'error', message: err instanceof RangeError || /memory|allocation|array length/i.test(msg) ? `記憶體不足：模型太大。請加大元素尺寸、關閉自動加密，或改用 HEX8（原始訊息：${msg}）` : msg });
   }
 };
 
@@ -407,8 +408,8 @@ function solveThermalJob(data, progress) {
       const dT = new Float64Array(nSt);
       for (let n = 0; n < nSt; n++) dT[n] = st2th[n] >= 0 ? Tn[st2th[n]] - S.Tref : 0;
       const sr = solveStatic(st.work, {
-        materials: mats, plastic: false, steps: 1, loadFactor: 1, tol: 1e-8, fixed, F: new Float64Array(nSt * 3), bbar: !!data.setup.bbar,
-        springs: st.split.springs, thermalLoad: { dT, alpha },
+        materials: mats, plastic: !!S.plastic, steps: S.plastic ? 8 : 1, loadFactor: 1, tol: 1e-8, fixed, F: new Float64Array(nSt * 3), bbar: !!data.setup.bbar,
+        springs: st.split.springs, thermalLoad: { dT, alpha, Tref: S.Tref },
       }, (p) => progress({ ...p, stage: `熱應力 ${j + 1}/${steps.length}：${p.stage}`, frac: 0.6 + (0.4 * (j + (p.frac || 0))) / steps.length }));
       if (j === 0) r.warnings.push(...sr.warnings.map((w) => `熱應力：${w}`));
       const o = sr.steps[sr.steps.length - 1];

@@ -46,11 +46,12 @@ export function topoOptimize(work, setup, opts = {}, progress = () => {}) {
   for (let e = 0; e < ne; e++) if (frozen[e]) x[e] = 1;
   const hist = [];
   let r = null, rho = null;
+  const cache = {}; // 各次迭代共用：幾何、矩陣結構、分解、上次位移
   for (let it = 1; it <= maxIt; it++) {
     rho = filt(x);
     for (let e = 0; e < ne; e++) if (frozen[e]) rho[e] = 1;
     const scale = Float64Array.from(rho, (p) => rhoMin + (1 - rhoMin) * p ** pen);
-    r = solveStatic(work, { ...setup, elemScale: scale, wantEnergy: true, direct: true }, (p) => progress({ ...p, stage: `拓撲最佳化 ${it}/${maxIt}：${p.stage || ''}`, frac: (it - 1 + (p.frac || 0)) / maxIt }));
+    r = solveStatic(work, { ...setup, elemScale: scale, wantEnergy: true, direct: true, cache }, (p) => progress({ ...p, stage: `拓撲最佳化 ${it}/${maxIt}：${p.stage || ''}`, frac: (it - 1 + (p.frac || 0)) / maxIt }));
     const U = r.elemEnergy;
     let c = 0;
     for (let e = 0; e < ne; e++) c += 2 * scale[e] * U[e];

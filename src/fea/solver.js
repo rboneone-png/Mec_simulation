@@ -339,7 +339,10 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   progress({ stage: '元素幾何', frac: 0.03 });
   const actElems = new Int32Array(nA * nen);
   act.forEach((e, i) => actElems.set(elems.subarray(e * nen, e * nen + nen), i * nen));
-  const geo = precomputeGeometry(mesh.type, mesh.nodes, actElems);
+  // 重複求解同一網格（拓撲最佳化）：setup.cache 保留幾何、矩陣結構、分解結果與上次位移
+  const cache = setup.cache || null;
+  const geo = cache?.geo || precomputeGeometry(mesh.type, mesh.nodes, actElems);
+  if (cache) cache.geo = geo;
   if (geo.bad) warnings.push(`${geo.bad} 個元素的 Jacobian 為負或零（網格品質不佳），結果可能失真`);
   // 正交異向材料（玻纖／複合材料）：D 依材料主軸旋轉到全域；只支援線彈性（彈塑性時該零件仍以彈性計算）
   const mats = materials.map((m) => ({
@@ -351,12 +354,19 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   if (nlgeom && materials.some((m) => m.ortho)) warnings.push('大變形分析中，正交異向材料主軸不隨轉動更新（小轉動近似）');
   // 熱應變：ε_th = α·ΔT（積分點以形狀函數內插節點溫差），隨負載因子 λ 線性施加
   const thermal = setup.thermalLoad || null;
+  // 降伏強度隨溫度：σy(T) = σy·(1 + by·(T − 20 °C))，不低於 5%；T 取自熱應力溫度場或指定的分析溫度
+  const tFac = (p, T) => Math.max(0.05, Math.min(2, 1 + (materials[p].by || 0) * (T - 20)));
+  const hasBy = plastic && materials.some((m) => m.by);
+  if (hasBy && !thermal && Number.isFinite(setup.temperature)) mats.forEach((m, p) => { m.rf = tFac(p, setup.temperature); });
+  let minFac = 1;
+  if (hasBy && !thermal && Number.isFinite(setup.temperature)) minFac = Math.min(...mats.map((m) => m.rf));
   const elemScale = setup.elemScale || null;
   const Ng = thermal ? el.gauss.map((g) => el.N(g, new Float64Array(nen))) : null;
   let curLam = 1;
 
   progress({ stage: '建立稀疏矩陣', frac: 0.05 });
-  let A = buildCSR(nNode, elems, nen, act, springs);
+  let A = cache?.A || buildCSR(nNode, elems, nen, act, springs);
+  if (cache) cache.A = A;
 
   // --- 狀態 ---
   const nGp = nA * ng;
@@ -496,7 +506,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       eps[3] = C(0, 1); eps[4] = C(1, 2); eps[5] = C(0, 2);
       if (thermal) {
         const al = thermal.alpha[elemPart[act[ai]]] || 0;
-        if (al) { let dT = 0; const Nn = Ng[g]; for (let a = 0; a < nen; a++) dT += Nn[a] * thermal.dT[actElems[on + a]]; const et = curLam * al * dT; eps[0] -= et; eps[1] -= et; eps[2] -= et; }
+        if (al || hasBy) { let dT = 0; const Nn = Ng[g]; for (let a = 0; a < nen; a++) dT += Nn[a] * thermal.dT[actElems[on + a]]; const et = curLam * al * dT; eps[0] -= et; eps[1] -= et; eps[2] -= et; if (hasBy) { mat.rf = tFac(elemPart[act[ai]], (thermal.Tref || 0) + curLam * dT); if (mat.rf < minFac) minFac = mat.rf; } }
       }
       alphaN[gi] = updateJ2(mat, eps, epsP.subarray(gi * 6, gi * 6 + 6), alpha[gi], Sg, ep6, wantK ? Dt : null);
       J = Fg[0] * (Fg[4] * Fg[8] - Fg[5] * Fg[7]) - Fg[1] * (Fg[3] * Fg[8] - Fg[5] * Fg[6]) + Fg[2] * (Fg[3] * Fg[7] - Fg[4] * Fg[6]);
@@ -562,12 +572,13 @@ export function solveStatic(mesh, setup, progress = () => {}) {
         if (bbE) { const corr = (thBar - eps[0] - eps[1] - eps[2]) / 3; eps[0] += corr; eps[1] += corr; eps[2] += corr; }
         if (thermal) {
           const al = thermal.alpha[elemPart[act[ai]]] || 0;
-          if (al) {
+          if (al || hasBy) {
             let dT = 0;
             const Nn = Ng[g];
             for (let a = 0; a < nen; a++) dT += Nn[a] * thermal.dT[actElems[on + a]];
             const et = curLam * al * dT;
             eps[0] -= et; eps[1] -= et; eps[2] -= et;
+            if (hasBy) { mat.rf = tFac(elemPart[act[ai]], (thermal.Tref || 0) + curLam * dT); if (mat.rf < minFac) minFac = mat.rf; }
           }
         }
         alphaN[gi] = updateJ2(mat, eps, epsP.subarray(gi * 6, gi * 6 + 6), alpha[gi], sig, ep6, wantK ? Dt : null);
@@ -746,6 +757,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
 
   // --- 增量 Newton-Raphson ---
   const u = new Float64Array(nDof);
+  if (cache?.u && !nonlinear && !uPre) u.set(cache.u);
   if (drive) for (let n = 0; n < nNode; n++) if (drive.body[n]) for (let d = 0; d < 3; d++) u[3 * n + d] = drive.d0[d];
   const steps = [];
   let lamDone = 0, totalNewton = 0, totalCG = 0, lastRes = 0;
@@ -825,15 +837,38 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       if (plastic && !drive && !uPre && it === 0 && lastDLam !== 0 && (lam - lamDone) / lastDLam > 0) { const sc = (lam - lamDone) / lastDLam; for (let d = 0; d < nDof; d++) du[d] = lastInc[d] * sc; }
       // 非精確 Newton：線性求解容許誤差隨殘差調整（收斂仍以真實殘差判斷）
       // 強制位移的第一次迭代需精確求解（殘差集中在拘束邊界，粗略解會被誤判為已收斂）
-      const cgTol = nonlinear && !(uPre && it === 0) ? Math.min(1e-2, Math.max(linTol, (0.3 * nlTol) / Math.max(rn, 1e-12))) : linTol;
+      // 暖啟動時殘差已經很小：容許誤差仍以全部負載為基準
+      const cgTol = nonlinear && !(uPre && it === 0) ? Math.min(1e-2, Math.max(linTol, (0.3 * nlTol) / Math.max(rn, 1e-12))) : cache?.u ? Math.min(0.5, linTol / Math.max(rn, 1e-12)) : linTol;
       const cgMax = plastic ? Math.max(3000, Math.round(Math.sqrt(nDof) * 40)) : 50000;
       // 前置條件：每個負載步只分解一次，Newton 迭代間重複使用（切線矩陣變化不大）
       // 直接法前置條件：非線性（多次求解）且非插入（每步重建矩陣）時使用；可用 setup.direct 強制開關
       // 接觸狀態改變（開／閉、黏／滑）時矩陣變化大：重建前置條件，避免 PCG 迭代次數暴增
-      if (it === 0 || !prec || (contactNL && sprChanges > 0)) prec = preferDirect ? makeFastPrec(A, free) : makePreconditioner(A, free);
-      let res = (nts?.nonsymmetric ? bicgstab : pcg)(A, r, du, free, cgTol, autoDirect && !preferDirect ? Math.min(600, cgMax) : cgMax, (ci, cr) =>
+      // 快取的分解：矩陣只小幅改變，沿用舊分解當前置條件（收斂太慢才重新分解）
+      let reused = false;
+      if (cache?.prec && !nonlinear && cache.maxReuse >= 8) { prec = cache.prec; reused = true; }
+      else if (it === 0 || !prec || (contactNL && sprChanges > 0)) {
+        const t1 = Date.now();
+        prec = preferDirect ? makeFastPrec(A, free) : makePreconditioner(A, free);
+        if (cache) cache.tFactor = Date.now() - t1;
+      }
+      const tSolve = Date.now();
+      let res = (nts?.nonsymmetric ? bicgstab : pcg)(A, r, du, free, cgTol, reused ? cache.maxReuse : autoDirect && !preferDirect ? Math.min(600, cgMax) : cgMax, (ci, cr) =>
         progress({ stage: plastic ? `負載步 ${k}/${nSteps}・Newton ${it + 1}` : contactNL ? `接觸迭代 ${it + 1}` : '求解線性系統', frac: 0.08 + (0.85 * (k - 0.5)) / nSteps, iter: ci, residual: cr }), prec);
       totalCG += res.iterations;
+      if (reused && !(res.residual <= cgTol)) {
+        // 舊分解已不適用：重新分解接續求解
+        const t1 = Date.now();
+        prec = preferDirect ? makeFastPrec(A, free) : makePreconditioner(A, free);
+        cache.tFactor = Date.now() - t1;
+        res = pcg(A, r, du, free, cgTol, cgMax, null, prec);
+        totalCG += res.iterations;
+        cache.prec = prec;
+      } else if (cache && !nonlinear && !reused) {
+        cache.prec = prec;
+        // 重用分解划算的迭代上限 ≈ 分解時間 ÷ 單次迭代時間
+        const tIt = (Date.now() - tSolve) / Math.max(1, res.iterations + 1);
+        cache.maxReuse = Math.min(200, Math.floor((0.7 * (cache.tFactor || 0)) / Math.max(tIt, 0.5)));
+      }
       // 迭代法 600 次內未收斂（細長、薄壁件條件數差）：改用直接法前置條件，接續目前的解繼續求解
       if (autoDirect && !preferDirect && res.iterations >= 600 && !(res.residual <= cgTol)) {
         preferDirect = true;
@@ -1157,6 +1192,8 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   }
 
   function finish() {
+  if (minFac < 0.999) warnings.push(`降伏強度已依溫度折減，最低為常溫值的 ${(minFac * 100).toFixed(0)}%（安全係數欄位仍以常溫降伏強度計算）`);
+  if (cache && !nonlinear && !uPre) cache.u = Float64Array.from(u);
   // 各元素應變能（實體材料，未乘 SIMP 倍率）：½∫εᵀDε dV，拓撲最佳化靈敏度用
   let elemEnergy = null;
   if (setup.wantEnergy && !nlgeom && !plastic) {

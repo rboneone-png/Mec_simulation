@@ -120,9 +120,14 @@ label.small { background: rgba(27,31,38,.9); padding: 4px 8px; border-radius: 6p
 
 @media (max-width: 760px) {
   .layout { flex-direction: column; }
-  .panel { width: 100%; max-width: none; height: 45%; }
+  /* 手機：3D 畫面在上、設定面板在下 */
+  .viewport { order: -1; min-height: 0; }
+  .panel { width: 100% !important; min-width: 0; max-width: none; height: 52%; flex: none; border-top: 1px solid var(--line); }
   .splitter { display: none; }
-  .legend-body { height: 160px; }
+  body.panel-closed .panel { display: none; }
+  .legend { right: 6px; top: auto; bottom: 34px; padding: 6px 8px; }
+  .legend-body { height: 120px; }
+  .legend-title { max-width: 100px; }
 }
 
 .btn.block2 { width: 100%; margin-top: 10px; }
@@ -268,3 +273,53 @@ body.noadv .adv-tools { display: none !important; }
 .tpl-guide li { margin: 2px 0; }
 .tpl-guide li.done { color: var(--text-dim); text-decoration: line-through; }
 .tpl-guide .x { float: right; }
+
+/* 與參考值比對 */
+.ref-table select { max-width: 120px; }
+.ref-table input { width: 74px; }
+.ref-ok { color: #2fbf71; font-weight: 600; }
+.ref-bad { color: #ff5a4f; font-weight: 600; }
+
+/* ---------- 淺色主題 ---------- */
+:root[data-theme="light"] {
+  --bg: #eef1f5; --panel: #ffffff; --panel-2: #f1f4f8; --line: #d5dbe4; --text: #1d2733; --text-dim: #5a6676;
+  --accent: #1f6feb; --warn: #9a6200; --ok: #14804a; --load: #d63a30; color-scheme: light;
+}
+[data-theme="light"] .viewport { background: radial-gradient(ellipse at 50% 30%, #ffffff, #cfd6e0 80%); }
+[data-theme="light"] .seg, [data-theme="light"] label.small { background: rgba(255,255,255,.92); }
+[data-theme="light"] .seg button.on { color: #fff; }
+[data-theme="light"] .legend, [data-theme="light"] .statusbar { background: rgba(255,255,255,.9); }
+[data-theme="light"] .tag { filter: brightness(.55) saturate(1.6); }
+
+/* ---------- 版面：頂列換行、手機與觸控 ---------- */
+.panel-toggle { display: none; }
+@media (max-width: 1100px) {
+  .topbar { flex-wrap: wrap; row-gap: 6px; }
+  .brand span { display: none; }
+}
+@media (max-width: 760px) {
+  .topbar { padding: 6px 8px; }
+  .page-tabs { order: 3; width: 100%; margin-left: 0; overflow-x: auto; white-space: nowrap; display: flex; }
+  .page-tabs button { flex: 1 0 auto; }
+  .top-actions { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; }
+  .top-actions .btn { white-space: nowrap; flex: none; }
+  .panel-toggle { display: inline-flex; }
+  .grid2 { grid-template-columns: 1fr; }
+  .view-toolbar { gap: 4px; }
+}
+@media (pointer: coarse) {
+  .btn, .seg button { min-height: 34px; }
+  input[type=checkbox] { width: 18px; height: 18px; }
+  select, input[type=number], input[type=text] { min-height: 32px; font-size: 16px; }
+}
+
+/* ---------- 使用說明 ---------- */
+.help-dlg { width: min(860px, 94vw); max-height: 88vh; display: flex; flex-direction: column; padding: 0; }
+.help-head { display: flex; gap: 8px; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.help-head h4 { margin: 0; flex: none; }
+.help-head input { flex: 1; min-width: 0; }
+.help-body { overflow-y: auto; padding: 6px 18px 18px; font-size: 13px; line-height: 1.7; }
+.help-body details { border-bottom: 1px solid var(--line); padding: 6px 0; }
+.help-body summary { cursor: pointer; font-weight: 600; }
+.help-body ul, .help-body ol { margin: 6px 0; padding-left: 20px; }
+.proj-name { min-width: 140px; }

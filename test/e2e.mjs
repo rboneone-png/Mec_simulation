@@ -1,0 +1,104 @@
+// 瀏覽器端 E2E：以正式建置版本執行匯入→網格→模擬→匯出→儲存/開啟，檢查畫面功能沒有壞掉
+// 用法：npm run build && npm run e2e（需 Playwright 的 Chromium；CHROMIUM=路徑 可指定）
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { chromium } from 'playwright';
+
+const PORT = 4179;
+const URL0 = `http://localhost:${PORT}/`;
+const out = fs.mkdtempSync(path.join(os.tmpdir(), 'mecsim-e2e-'));
+const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--port', String(PORT), '--strictPort'], { stdio: 'ignore' });
+let failed = 0, browser;
+const ok = (cond, name, info = '') => { if (!cond) failed++; console.log(`${cond ? '✔' : '✘'} ${name}${info ? `：${info}` : ''}`); };
+
+try {
+  for (let i = 0; i < 100; i++) { try { if ((await fetch(URL0)).ok) break; } catch { /* 尚未啟動 */ } await new Promise((r) => setTimeout(r, 200)); }
+  browser = await chromium.launch(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {});
+  const ctx = await browser.newContext({ viewport: { width: 1400, height: 950 }, acceptDownloads: true });
+  await ctx.addInitScript(() => { delete window.showSaveFilePicker; });
+  const pg = await ctx.newPage();
+  const errors = [];
+  pg.on('pageerror', (e) => errors.push(e.message));
+  pg.on('console', (m) => { if (m.type() === 'error' && !/favicon/.test(m.location().url)) errors.push(`${m.text()} ${m.location().url}`); });
+  pg.on('dialog', (d) => d.accept());
+  await pg.goto(URL0);
+  await pg.waitForFunction(() => window.mecsim, null, { timeout: 60000 });
+  await pg.waitForTimeout(1500);
+  await pg.waitForFunction(() => window.mecsim, null, { timeout: 60000 });
+  ok(true, '頁面載入');
+
+  const run = async () => {
+    await pg.click('#btnRun');
+    await pg.waitForFunction(() => !document.querySelector('#btnRun').disabled && window.mecsim.state.results && !window.mecsim.state.results.stale, null, { timeout: 600000 });
+    await pg.waitForTimeout(300);
+  };
+  const download = async (click) => {
+    const [d] = await Promise.all([pg.waitForEvent('download', { timeout: 120000 }), click()]);
+    const file = path.join(out, d.suggestedFilename());
+    await d.saveAs(file);
+    return { name: d.suggestedFilename(), size: fs.statSync(file).size, file };
+  };
+
+  await pg.click('#btnDemo');
+  await pg.waitForFunction(() => window.mecsim.state.parts.length >= 3, null, { timeout: 90000 });
+  ok(true, '載入示範組合件（STEP）');
+  await pg.fill('#meshSize', '8');
+  await run();
+  const stats = await pg.$eval('#statsTable', (e) => e.innerText);
+  ok(/MPa|σ|von/i.test(stats) && stats.length > 50, '結構靜力模擬');
+
+  for (const [id, label] of [['#btnCsv', 'CSV'], ['#btnVtk', 'VTK'], ['#btnXlsx', 'Excel'], ['#btnDocx', 'Word'], ['#btnShare', '分享網頁']]) {
+    const d = await download(() => pg.click(id));
+    ok(d.size > 500, `匯出 ${label}`, `${d.name}（${(d.size / 1024).toFixed(0)} KB）`);
+  }
+
+  await pg.click('#btnCase');
+  await pg.click('#refBox [data-ra]');
+  ok((await pg.$$('#refBox .ref-table tr')).length === 2, '工況與參考值比對');
+
+  // 儲存 → 清除 → 開啟
+  const saveP = download(async () => { await pg.click('#btnSave'); await pg.locator('.modal:not([hidden]) button[type=submit], .modal:not([hidden]) .btn.primary').first().click(); });
+  const proj = await saveP;
+  ok(proj.size > 1000, '儲存專案', proj.name);
+  await pg.click('#btnClear');
+  await pg.waitForTimeout(300);
+  await pg.setInputFiles('#fileProj', proj.file);
+  await pg.waitForFunction(() => window.mecsim.state.parts.length >= 3 && window.mecsim.state.results, null, { timeout: 90000 });
+  ok((await pg.$$('#refBox .ref-table tr')).length === 2, '開啟專案（含結果與比對表）');
+
+  // 熱流：通電示範
+  await pg.evaluate(() => window.mecsim.setPage('thermal'));
+  await pg.click('#btnDemoElec');
+  await pg.waitForTimeout(1000);
+  await pg.waitForFunction(() => window.mecsim.state.parts.length >= 1, null, { timeout: 90000 });
+  await run();
+  ok(await pg.evaluate(() => !!window.mecsim.state.results.thermal), '熱流模擬（通電）');
+
+  // 主題、說明、手機版面
+  await pg.click('#btnTheme');
+  ok(await pg.evaluate(() => document.documentElement.dataset.theme === 'light'), '淺色主題');
+  await pg.click('#btnHelp');
+  await pg.fill('#helpSearch', '球擊');
+  ok(await pg.evaluate(() => [...document.querySelectorAll('#helpDlg details')].some((d) => !d.hidden) && [...document.querySelectorAll('#helpDlg details')].some((d) => d.hidden)), '使用說明與搜尋');
+  await pg.click('#helpClose');
+  await pg.evaluate(() => window.mecsim.setPage('fea'));
+  if (process.env.SHOTS) await pg.screenshot({ path: path.join(process.env.SHOTS, 'light.png') });
+  await pg.setViewportSize({ width: 390, height: 780 });
+  await pg.waitForTimeout(500);
+  if (process.env.SHOTS) await pg.screenshot({ path: path.join(process.env.SHOTS, 'phone.png') });
+  const layout = await pg.evaluate(() => ({ over: document.documentElement.scrollWidth - innerWidth, view: document.querySelector('.viewport').getBoundingClientRect().height, run: document.querySelector('#btnRun').getBoundingClientRect().width }));
+  ok(layout.over <= 1 && layout.view > 200 && layout.run > 0, '手機版面（無水平捲動、3D 與面板皆可見）', JSON.stringify(layout));
+
+  ok(!errors.length, '沒有 JavaScript 錯誤', errors.slice(0, 5).join(' | '));
+} catch (e) {
+  failed++;
+  console.log(`✘ E2E 中斷：${e.message}`);
+} finally {
+  await browser?.close();
+  server.kill();
+  fs.rmSync(out, { recursive: true, force: true });
+}
+console.log(failed ? `${failed} 項失敗` : '全部通過');
+process.exit(failed ? 1 : 0);

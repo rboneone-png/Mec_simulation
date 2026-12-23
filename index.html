@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MecSim 應力應變模擬</title>
   <link rel="stylesheet" href="./src/style.css" />
+  <script>try { if (localStorage.getItem('mecsim-theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch { /* 無 localStorage */ }</script>
 </head>
 <body>
   <header class="topbar">
@@ -14,6 +15,9 @@
     <select id="unitSys" class="unit-sel" title="結果顯示單位（輸入值仍為 mm、N、MPa、°C）"><option value="si">SI：mm・N・MPa・°C</option><option value="us">英制：in・lbf・psi・°F</option></select>
     <div class="top-actions">
       <label class="btn ghost" title="開啟 .mecsim 專案檔">📂 開啟<input id="fileProj" type="file" accept=".mecsim,.json" hidden /></label>
+      <button id="btnHelp" class="btn ghost" title="使用說明與常見問題">❓ 說明</button>
+      <button id="btnTheme" class="btn ghost" title="切換深色／淺色主題">☀</button>
+      <button id="btnPanel" class="btn ghost panel-toggle" title="顯示／隱藏設定面板">☰</button>
       <button id="btnSave" class="btn ghost" title="儲存專案（Ctrl+S）">💾 儲存</button>
       <button id="btnUndo" class="btn ghost" title="復原（Ctrl+Z）" disabled>↶</button>
       <button id="btnRedo" class="btn ghost" title="重做（Ctrl+Y）" disabled>↷</button>
@@ -67,6 +71,7 @@
           <label class="thermal-only" title="電阻率隨溫度：ρ(T) = ρ₀·(1 + α_R·(T − 20 °C))；銅約 0.0039、鋁 0.0039、碳鋼 0.005、不鏽鋼 0.001">電阻溫度係數 α_R [1/K]<input id="matAre" type="number" step="any" /></label>
           <label class="thermal-only" title="k(T) = k₀·(1 + βk·(T − 20 °C))；填每升高 100 °C 的變化百分比，例如 −10 表示 100 °C 時 k 降 10%">k 溫度變化 [%/100 °C]<input id="matBk" type="number" step="any" placeholder="0（定值）" /></label>
           <label class="thermal-only" title="cp(T) = cp₀·(1 + βc·(T − 20 °C))；填每升高 100 °C 的變化百分比">cp 溫度變化 [%/100 °C]<input id="matBc" type="number" step="any" placeholder="0（定值）" /></label>
+          <label title="σy(T) = σy·(1 + βy·(T − 20 °C))；填每升高 100 °C 的變化百分比。參考：碳鋼約 −4、鋁合金約 −15、銅約 −8、工程塑膠約 −50。需用於非線性（彈塑性）分析或含塑性的熱應力">降伏強度溫度變化 [%/100 °C]<input id="matBy" type="number" step="any" placeholder="0（不隨溫度）" /></label>
           <label>零件質量<span class="readout" id="matMass">—</span></label>
         </div>
         <div class="note" id="matNote" hidden></div>
@@ -170,6 +175,7 @@
           <label class="check full thermal-only"><input id="thStress" type="checkbox" /> 同時計算熱應力（溫度變化造成的熱膨脹應力）</label>
           <label class="thermal-only th-stress-only">無應力參考溫度 [°C]<input id="thTref" type="number" step="any" value="25" /></label>
           <label class="check thermal-only th-stress-only th-tr" style="align-self:end"><input id="thStressAll" type="checkbox" /> 每個時間步都算</label>
+          <label class="check full thermal-only th-stress-only" title="超過降伏時產生塑性變形；降伏強度依材料的溫度變化設定折減"><input id="thPlastic" type="checkbox" /> 熱應力考慮塑性（含降伏強度隨溫度）</label>
           <div class="full note thermal-only th-stress-only" style="color:var(--text-dim)">熱應力為線彈性分析；拘束請用「＋ 固定約束」（未設定則以 3-2-1 最小拘束自由膨脹），零件結合沿用「結構模擬」的設定。</div>
           <label class="full mech-only">分析類型<select id="anaType">
             <option value="linear">線性靜力（線彈性）</option>
@@ -201,6 +207,7 @@
           <label class="check imp-only fea-sim-only" title="Total Lagrangian：大轉動、嚴重壓潰時結果正確（計算約慢 20%）"><input id="impNl" type="checkbox" checked /> 大變形（壓潰、大轉動）</label>
           <label class="check imp-only fea-sim-only" title="不同零件的外表面互相碰撞（含原本有間隙、不相接觸者，例如內件撞外殼）"><input id="impGc" type="checkbox" checked /> 零件間一般碰撞偵測</label>
           <label class="imp-only fea-sim-only" title="小元素拖慢顯式計算；指定目標時間步後，小於此值的元素加大密度（附加質量建議 ≤ 5%）">質量縮放：目標 Δt [µs]<input id="impMs" type="number" step="any" min="0" placeholder="不使用" /></label>
+          <label class="check imp-only fea-sim-only" title="只加大少數最小元素的密度以放大時間步（總質量增加不超過 1%），通常可快 1.3～2 倍；指定目標 Δt 時不使用"><input id="impAms" type="checkbox" checked /> 自動質量縮放（附加 ≤ 1%）</label>
           <div class="full note imp-only fea-sim-only" style="color:var(--text-dim);font-size:11px" id="impNote"></div>
           <label class="tr-only fea-sim-only">負載時間變化<select id="trProf"><option value="step">突加（步階）</option><option value="halfsine">半正弦脈衝（衝擊）</option><option value="pulse">矩形脈衝</option><option value="ramp">線性上升</option></select></label>
           <label class="tr-only fea-sim-only">脈衝／上升時間 [ms]<input id="trTd" type="number" step="any" min="0" placeholder="自動" /></label>
@@ -208,6 +215,7 @@
           <label class="tr-only fea-sim-only">時間步數<input id="trSteps" type="number" step="1" min="10" max="5000" value="300" /></label>
           <div class="full note eigen-only fea-sim-only" style="color:var(--text-dim);font-size:11px" id="eigenNote"></div>
           <label class="fea-sim-only noimp">負載倍率<input id="loadFactor" type="number" step="any" min="0" value="1" /></label>
+          <label class="plastic-only fea-sim-only" title="零件整體的使用溫度；降伏強度依材料的溫度變化設定折減（不含熱膨脹，熱膨脹應力請用熱流模擬的「熱應力」）">分析溫度 [°C]<input id="nlTemp" type="number" step="any" placeholder="常溫" /></label>
           <label class="steps-only fea-sim-only">負載步數<input id="nSteps" type="number" step="1" min="1" max="100" value="10" /></label>
           <label class="plastic-only fea-sim-only" title="移動硬化：降伏面隨塑性變形移動，反向加載時提早降伏（Bauschinger 效應），反覆負載（卡扣反覆插拔、振動）請用此項">硬化模型<select id="hardening"><option value="iso">等向硬化（單向加載）</option><option value="kinematic">移動硬化（反覆負載）</option></select></label>
           <label class="plastic-only fea-sim-only" title="負載倍率的變化歷程；每段使用上面的負載步數">負載歷程<select id="loadPath"><option value="">單調加載 0 → 1</option><option value="0,1,0">加載後卸載 0 → 1 → 0（看殘留變形）</option><option value="0,1,-1,0">完全反覆 0 → 1 → −1 → 0</option><option value="0,1,-1,1,-1,0">反覆 2 次</option><option value="0,1,0,1,0">脈動 2 次 0 → 1 → 0 → 1 → 0</option></select></label>
@@ -260,6 +268,7 @@
             <option value="life">疲勞壽命 log₁₀(N)</option>
             <option value="fsf">疲勞安全係數</option>
             <option value="cp">接觸壓力 [MPa]</option>
+            <option value="cpmax">接觸壓力歷程最大值 [MPa]</option>
             <option value="temp">溫度 [°C]</option>
             <option value="hflux">熱通量 [W/m²]</option>
             <option value="volt">電位 [V]</option>
@@ -322,6 +331,8 @@
         <div class="subhead">工況比較</div>
         <div class="btn-row"><button id="btnCase" class="btn sm">＋ 目前結果存為工況</button></div>
         <div id="caseList"></div>
+        <div class="subhead">與參考值比對（實測／商用軟體）</div>
+        <div id="refBox"></div>
         <div class="subhead fea-sim-only adv-tools">進階工具（結構靜力）</div>
         <div class="grid2 fea-sim-only adv-tools" style="font-size:12px">
           <div class="full btn-row"><button id="btnConv" class="btn sm" title="以較細網格（0.65 倍）重算並比較，判斷結果是否已收斂">網格收斂檢查</button></div>

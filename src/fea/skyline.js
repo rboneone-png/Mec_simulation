@@ -1,6 +1,8 @@
 // 直接法：RCM 節點重排序 ＋ 變頻寬（skyline）Cholesky 分解
 // 用於需要大量重複求解的情形（特徵值分析）；記憶體過大時回傳 null 改用 PCG
 
+import { simdArena } from './simd.js';
+
 /** 反向 Cuthill-McKee：依區塊 CSR 的節點相鄰關係重新排序（只含 active 節點） */
 function rcm(rowPtr, col, active) {
   const n = rowPtr.length - 1;
@@ -30,6 +32,14 @@ function rcm(rowPtr, col, active) {
     bfs(s, order);
   }
   return order.reverse();
+}
+
+/** Σ L[a+k]·L[b+k]（4 路展開，分解與前代共用） */
+function dot(L, a, b, m) {
+  let s0 = 0, s1 = 0, s2 = 0, s3 = 0, k = 0;
+  for (; k + 3 < m; k += 4) { s0 += L[a + k] * L[b + k]; s1 += L[a + k + 1] * L[b + k + 1]; s2 += L[a + k + 2] * L[b + k + 2]; s3 += L[a + k + 3] * L[b + k + 3]; }
+  for (; k < m; k++) s0 += L[a + k] * L[b + k];
+  return s0 + s1 + s2 + s3;
 }
 
 /**
@@ -69,7 +79,11 @@ export function skylineFactor(A, free, maxEntries = 4e7, maxFlops = Infinity) {
   let flops = 0;
   for (let i = 0; i < ne; i++) { const w = i - fc[i] + 1; flops += w * w; }
   if (flops > maxFlops) return null;
-  const L = new Float64Array(size);
+  // L 與暫存向量放在 wasm 記憶體（SIMD 內積快約 2～3 倍）
+  const wa = simdArena(size + ne);
+  let L;
+  try { L = wa ? wa.data.subarray(0, size) : new Float64Array(size); }
+  catch { return null; } // 記憶體不足：改用迭代法
   const at = (i, j) => off[i] + (j - fc[i]);
   for (let r = 0; r < nNode; r++) {
     if (!active[r]) continue;
@@ -88,21 +102,41 @@ export function skylineFactor(A, free, maxEntries = 4e7, maxFlops = Infinity) {
     for (let j = fi; j < i; j++) {
       const oj = off[j] - fc[j], k0 = Math.max(fi, fc[j]);
       let s = L[oi + j];
-      for (let k = k0; k < j; k++) s -= L[oi + k] * L[oj + k];
+      const m = j - k0;
+      s -= wa && m > 8 ? wa.dot(8 * (oi + k0), 8 * (oj + k0), m) : dot(L, oi + k0, oj + k0, m);
       L[oi + j] = s / L[oj + j];
     }
     let s = L[oi + i];
-    for (let k = fi; k < i; k++) s -= L[oi + k] * L[oi + k];
+    s -= wa && i - fi > 8 ? wa.dot(8 * (oi + fi), 8 * (oi + fi), i - fi) : dot(L, oi + fi, oi + fi, i - fi);
     if (!(s > 0)) return null; // 非正定（例如機構）：改用 PCG
     L[oi + i] = Math.sqrt(s);
   }
-  const y = new Float64Array(ne);
+  const y = wa ? wa.data.subarray(size, size + ne) : new Float64Array(ne);
+  const yb = 8 * size;
   return {
     size,
     solve(bvec, x) {
       for (let i = 0; i < nNode * 3; i++) if (eq[i] >= 0) y[eq[i]] = bvec[i];
-      for (let i = 0; i < ne; i++) { const oi = off[i] - fc[i]; let s = y[i]; for (let k = fc[i]; k < i; k++) s -= L[oi + k] * y[k]; y[i] = s / L[oi + i]; }
-      for (let i = ne - 1; i >= 0; i--) { const oi = off[i] - fc[i]; y[i] /= L[oi + i]; const yi = y[i]; for (let k = fc[i]; k < i; k++) y[k] -= L[oi + k] * yi; }
+      if (wa) {
+        for (let i = 0; i < ne; i++) { const fi = fc[i], m = i - fi, a = off[i]; y[i] = (y[i] - wa.dot(8 * a, yb + 8 * fi, m)) / L[a + m]; }
+        for (let i = ne - 1; i >= 0; i--) { const fi = fc[i], m = i - fi, a = off[i]; y[i] /= L[a + m]; wa.axpy(yb + 8 * fi, 8 * a, y[i], m); }
+      } else {
+        for (let i = 0; i < ne; i++) {
+          const fi = fc[i], oi = off[i] - fi, m = i - fi, a = off[i];
+          let s0 = 0, s1 = 0, s2 = 0, s3 = 0, k = 0;
+          for (; k + 3 < m; k += 4) { s0 += L[a + k] * y[fi + k]; s1 += L[a + k + 1] * y[fi + k + 1]; s2 += L[a + k + 2] * y[fi + k + 2]; s3 += L[a + k + 3] * y[fi + k + 3]; }
+          for (; k < m; k++) s0 += L[a + k] * y[fi + k];
+          y[i] = (y[i] - (s0 + s1 + s2 + s3)) / L[oi + i];
+        }
+        for (let i = ne - 1; i >= 0; i--) {
+          const fi = fc[i], m = i - fi, a = off[i];
+          y[i] /= L[a + m];
+          const yi = y[i];
+          let k = 0;
+          for (; k + 3 < m; k += 4) { y[fi + k] -= L[a + k] * yi; y[fi + k + 1] -= L[a + k + 1] * yi; y[fi + k + 2] -= L[a + k + 2] * yi; y[fi + k + 3] -= L[a + k + 3] * yi; }
+          for (; k < m; k++) y[fi + k] -= L[a + k] * yi;
+        }
+      }
       for (let i = 0; i < nNode * 3; i++) x[i] = eq[i] >= 0 ? y[eq[i]] : 0;
     },
   };
