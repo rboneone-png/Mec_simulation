@@ -151,6 +151,8 @@
       <section>
         <h3>分析設定</h3>
         <div class="grid2">
+          <label class="full noins" title="常見情境一鍵帶入分析設定，並列出還需要完成的步驟">分析範本<select id="tplSel"><option value="">選擇範本…</option></select></label>
+          <div class="full tpl-guide" id="tplGuide" hidden></div>
           <label class="full thermal-only">熱傳分析<select id="thType">
             <option value="steady">穩態（平衡溫度）</option>
             <option value="transient">暫態（溫度隨時間變化）</option>
@@ -171,7 +173,7 @@
           <div class="full note thermal-only th-stress-only" style="color:var(--text-dim)">熱應力為線彈性分析；拘束請用「＋ 固定約束」（未設定則以 3-2-1 最小拘束自由膨脹），零件結合沿用「結構模擬」的設定。</div>
           <label class="full mech-only">分析類型<select id="anaType">
             <option value="linear">線性靜力（線彈性）</option>
-            <option value="plastic">非線性靜力（彈塑性 J2，等向硬化）</option>
+            <option value="plastic">非線性靜力（彈塑性 J2；可選等向／移動硬化、循環負載）</option>
             <option value="modal" class="fea-sim-only">模態分析（自然頻率、振型）</option>
             <option value="buckling" class="fea-sim-only">線性挫屈分析（臨界負載）</option>
             <option value="harmonic" class="fea-sim-only">頻率響應（正弦振動，模態疊加）</option>
@@ -330,7 +332,7 @@
           <label title="長時間受力的塑膠：依等時模數（creep modulus）估算變形隨時間增加（力控制）或應力鬆弛（位移控制）">潛變：受力時間 [h]<input id="crHours" type="number" step="any" min="0.01" value="1000" /></label>
           <div class="btn-row" style="align-self:end"><button id="btnCreep" class="btn sm">潛變分析</button></div>
           <label title="SIMP 法：在保留材料比例下，找出最能承受目前負載的材料分佈（受力、拘束處的元素保留）">拓撲最佳化：保留體積 [%]<input id="toVol" type="number" step="any" min="5" max="95" value="40" /></label>
-          <label>迭代次數<input id="toIter" type="number" step="1" min="5" max="100" value="30" /></label>
+          <label title="每次迭代約等於一次靜力分析的時間">迭代次數<input id="toIter" type="number" step="1" min="5" max="100" value="20" /></label>
           <div class="full btn-row"><button id="btnTopo" class="btn sm">拓撲最佳化</button></div>
           <div class="full" id="advOut"></div>
         </div>
@@ -338,6 +340,9 @@
           <button id="btnShot" class="btn sm ghost">截圖 PNG</button>
           <button id="btnCsv" class="btn sm ghost">匯出 CSV</button>
           <button id="btnVtk" class="btn sm ghost" title="ParaView 等後處理軟體可開啟（含網格、位移、應力分量、溫度…）">匯出 VTK</button>
+          <button id="btnXlsx" class="btn sm ghost" title="結果摘要、各零件結果、曲線數據、節點結果、工況比較（可編輯）">匯出 Excel</button>
+          <button id="btnDocx" class="btn sm ghost" title="與 PDF 報告相同內容的 Word 檔（可編輯）">匯出 Word</button>
+          <button id="btnShare" class="btn sm ghost" title="單一 HTML 檔：同事用瀏覽器即可旋轉、縮放查看 3D 結果（唯讀，不需安裝）">分享結果網頁</button>
         </div>
       </section>
     </aside>

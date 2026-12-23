@@ -1447,6 +1447,7 @@ function renderAll() {
   renderCases();
   renderSweepParams();
   if (isStaticStruct()) renderGoalParams();
+  renderTplGuide();
   document.body.classList.toggle('noadv', !isStaticStruct());
   recordHistory();
 }
@@ -2022,6 +2023,118 @@ $('btnCsv').onclick = () => {
   download('mecsim_results.csv', new Blob(['﻿' + rows.map((x) => x.join(',')).join('\n')], { type: 'text/csv' }));
 };
 
+// ---------- Excel／Word 匯出 ----------
+/** 目前結果的曲線數據：[{ name, head, rows }] */
+function curveSheets(R) {
+  const out = [];
+  if (R.impact) out.push({ name: '撞擊歷程', head: ['時間 [ms]', '接觸力 [N]', R.impact.mode === 'drop' ? '加速度 [G]' : '鋼球速度 [mm/s]'], rows: R.impact.hist.map(([t, f, g]) => [t * 1000, f, g]) });
+  if (R.topo) out.push({ name: '最佳化歷程', head: ['迭代', '柔度 [N·mm]', '體積比', '最大變化'], rows: R.topo.hist });
+  if (R.thermal) out.push({ name: '溫度歷程', head: ['時間 [s]', '最高溫度 [°C]', '最低溫度 [°C]'], rows: R.steps.map((x) => [x.time ?? 0, x.Tmax, x.Tmin]) });
+  if (R.eigen?.kind === 'modal' || R.eigen?.kind === 'buckling') out.push({ name: R.eigen.kind === 'modal' ? '自然頻率' : '挫屈倍數', head: ['模態', R.eigen.kind === 'modal' ? '頻率 [Hz]' : '倍數'], rows: R.steps.map((x, i) => [i + 1, x.freq ?? x.factor]) });
+  if (R.eigen?.kind === 'transient') out.push({ name: '暫態歷程', head: ['時間 [s]', '位移 [mm]'], rows: R.eigen.hist });
+  if (R.insertion) out.push({ name: '插入力曲線', head: ['行程 [mm]', '力 [N]'], rows: R.steps.map((x) => [x.insert?.stroke ?? 0, x.insert?.force ?? 0]) });
+  if (!R.eigen && !R.thermal && !R.impact && !R.insertion && R.steps.length > 1) out.push({ name: '負載步', head: ['負載倍率 λ', '最大位移 [mm]', '最大 σvm [MPa]', '最大 PEEQ', ...(R.steps[0].reactions ? R.steps[0].reactions.map((g) => `${g.name} 反力 [N]`) : [])], rows: R.steps.map((x) => [x.lambda, x.maxU, x.maxVM, x.maxPE ?? 0, ...(x.reactions ? x.reactions.map((g) => Math.hypot(...g.F)) : [])]) });
+  return out;
+}
+$('btnXlsx').onclick = () => withBusy('產生 Excel 中…', async () => {
+  const R = state.results;
+  if (!R) return alert('目前沒有結果');
+  const { makeXlsx } = await import('./office.js');
+  const s = curStep();
+  const sheets = [];
+  const sum = summarize(R);
+  sheets.push({ name: '摘要', rows: [['項目', '數值', '單位'], ['專案', projName(), ''], ['分析', $('anaType').selectedOptions[0]?.textContent || '', ''], ['日期', new Date().toLocaleString('zh-TW', { hour12: false }), ''], ...sum.map(([l, v, u]) => [l, Number.isFinite(v) ? +v.toPrecision(6) : '—', u])] });
+  if (s.partMaxVM) sheets.push({ name: '零件結果', rows: [['零件', '材料', 'E [MPa]', 'ν', 'σy [MPa]', '最大 σvm [MPa]', '最大位移 [mm]', '最大 PEEQ', '安全係數'], ...R.partElems.map((ne, i) => { const m = state.parts[i].material; return [state.parts[i].name, m.name, m.E, m.nu, m.sy, +s.partMaxVM[i].toPrecision(6), +s.partMaxU[i].toPrecision(6), +(s.partMaxPE?.[i] ?? 0).toPrecision(4), s.partMaxVM[i] > 0 ? +(m.sy / s.partMaxVM[i]).toPrecision(4) : '—']; })] });
+  if (s.reactions) sheets.push({ name: '反作用力', rows: [['邊界條件', 'Fx [N]', 'Fy [N]', 'Fz [N]', '合力 [N]'], ...s.reactions.map((g) => [g.name, ...g.F.map((v) => +v.toPrecision(6)), +Math.hypot(...g.F).toPrecision(6)])] });
+  for (const c of curveSheets(R)) sheets.push({ name: c.name, rows: [c.head, ...c.rows.map((r) => r.map((v) => (typeof v === 'number' ? +v.toPrecision(7) : v)))] });
+  const cl = cases.filter((c) => c.page === state.page);
+  if (cl.length) { const labels = [...new Set(cl.flatMap((c) => c.sum.map((m) => m[0])))]; sheets.push({ name: '工況比較', rows: [['工況', ...labels], ...cl.map((c) => [c.name, ...labels.map((l) => { const m = c.sum.find((x) => x[0] === l); return m && Number.isFinite(m[1]) ? +m[1].toPrecision(6) : '—'; })])] }); }
+  // 節點結果（目前步）
+  const N = RV().nodes, used = R.used, nodeRows = [['節點', 'x [mm]', 'y [mm]', 'z [mm]', 'ux [mm]', 'uy [mm]', 'uz [mm]', ...(s.vm ? ['σvm [MPa]'] : []), ...(s.pe ? ['PEEQ'] : []), ...(s.T ? ['溫度 [°C]'] : [])]];
+  for (let n = 0; n < used.length && nodeRows.length < 200001; n++) if (used[n]) nodeRows.push([n + 1, +N[3 * n].toPrecision(6), +N[3 * n + 1].toPrecision(6), +N[3 * n + 2].toPrecision(6), ...(s.u ? [0, 1, 2].map((d) => +s.u[3 * n + d].toPrecision(5)) : [0, 0, 0]), ...(s.vm ? [+s.vm[n].toPrecision(5)] : []), ...(s.pe ? [+s.pe[n].toPrecision(4)] : []), ...(s.T ? [+s.T[n].toPrecision(5)] : [])]);
+  sheets.push({ name: '節點結果', rows: nodeRows });
+  download(`${safeFileName(projName())}_結果.xlsx`, makeXlsx(sheets));
+  log(`已匯出 Excel（${sheets.length} 個工作表）`);
+});
+$('btnDocx').onclick = () => withBusy('產生 Word 報告中…', async () => {
+  if (!state.parts.length) return alert('目前沒有模型可輸出');
+  const { makeDocx } = await import('./office.js');
+  const brand = readBrand();
+  const d = collectReport(`${projName()} 分析報告`);
+  const png = async (cv) => new Uint8Array(await (await new Promise((ok) => cv.toBlob(ok, 'image/png'))).arrayBuffer());
+  const B = [{ h1: d.name }, { p: `${brand.company ? brand.company + '｜' : ''}${d.analysis.typeLabel}｜${d.date}${brand.reportNo ? '｜' + brand.reportNo : ''}${brand.author ? '｜分析者 ' + brand.author : ''}`, color: '5D6878' }];
+  B.push({ h2: '1. 模型與材料' }, { table: { head: ['零件', '分類', '材料', 'E [GPa]', 'ν', 'σy [MPa]', '質量'], rows: d.parts.map((p) => [p.name, p.cat, p.material, fmt(p.E / 1000), fmt(p.nu), fmt(p.sy), p.mass]) } });
+  if (d.mesh) B.push({ h2: '2. 網格' }, { table: { head: ['元素類型', '尺寸 [mm]', '元素數', '節點數'], rows: [[d.mesh.type, fmt(d.mesh.size), d.mesh.elems.toLocaleString(), d.mesh.nodes.toLocaleString()]] } });
+  if (d.bcs.length) B.push({ h2: '3. 邊界條件' }, { table: { head: ['名稱', '類型', '作用面', '數值'], rows: d.bcs.map((b) => [b.name, b.type, b.faces, b.value]) } });
+  if (d.contacts.length) B.push({ h2: '零件結合' }, { table: { head: ['零件組', '接觸面積 [mm²]', '結合方式'], rows: d.contacts.map((c) => [c.pair, fmt(c.area), c.type]) } });
+  B.push({ h2: '4. 分析設定' }, { table: { rows: d.analysis.kv } });
+  B.push({ h2: '5. 結果摘要' });
+  if (d.results) {
+    B.push({ table: { head: d.results.cols.map((c) => c.label), rows: d.results.rows.map((r) => r.map((c) => (typeof c === 'object' && c !== null ? c.t : c))) } });
+    for (const n of d.results.notes) B.push({ p: n, sz: 18, color: '5D6878' });
+    for (const t of d.results.extra || []) B.push({ p: t.title }, { table: { head: t.cols.map((c) => c.label), rows: t.rows } });
+    for (const w of d.results.warnings) B.push({ p: `⚠ ${w}`, color: 'C0392B', sz: 18 });
+  } else B.push({ p: '尚未執行模擬。' });
+  B.push({ h2: '6. 結果圖' });
+  for (const im of [...d.images, ...d.charts]) B.push({ image: await png(im.img), w: im.img.width, h: im.img.height, caption: im.caption + (im.legend ? `（${im.legend.title}：${fmt(im.legend.range[0], 4)} ～ ${fmt(im.legend.range[1], 4)}）` : '') });
+  B.push({ p: '說明：本報告由 MecSim 於瀏覽器端計算產生（有限元素分析）。尖角與拘束邊緣的應力可能為數值奇異點；材料數值為典型值，正式設計請依實際材料規格與相關規範驗證。', sz: 16, color: '5D6878' });
+  if (brand.footer) B.push({ p: brand.footer, sz: 16, color: '5D6878' });
+  download(`${safeFileName(projName())}_分析報告.docx`, makeDocx(B, { title: d.name, author: brand.author }));
+  log('已匯出 Word 報告');
+});
+
+// ---------- 分享結果網頁（單一 HTML 檔，內含 3D 結果，唯讀） ----------
+$('btnShare').onclick = () => withBusy('產生分享網頁中…', async () => {
+  if (!hasResults()) return alert('請先完成分析');
+  const R = state.results, rng = state.range || resultRange();
+  const scale = state.showDeform ? state.deformScale : 0;
+  const meshes = [];
+  for (const rm of state.mesh.resultMeshes) {
+    const g = rm.mesh.geometry, pos = g.attributes.position, idx = g.index;
+    const vn = vnOf(rm), P = new Float32Array(pos.count * 3), C = new Uint8Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      const n = vn[i];
+      for (let k = 0; k < 3; k++) P[3 * i + k] = pos.getComponent(i, k);
+      if (n >= 0) {
+        const c = colormap(Math.max(0, Math.min(1, (valueAt(n) - rng[0]) / (rng[1] - rng[0] || 1))));
+        C[3 * i] = c[0] * 255; C[3 * i + 1] = c[1] * 255; C[3 * i + 2] = c[2] * 255;
+      } else { C[3 * i] = C[3 * i + 1] = C[3 * i + 2] = 140; }
+    }
+    meshes.push({ name: partById(rm.partId)?.name || '', p: b64(new Uint8Array(P.buffer)), c: b64(C), i: idx ? b64(new Uint8Array(Uint32Array.from(idx.array).buffer)) : null });
+  }
+  const sum = summarize(R).map(([l, v, u]) => `<tr><td>${l}</td><td>${Number.isFinite(v) ? fmt(v, 4) : '—'} ${u}</td></tr>`).join('');
+  const title = `${projName()}｜${resLabel(state.resultType)}`;
+  const three = (await import('../node_modules/three/build/three.module.min.js?raw')).default;
+  const html = `<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>
+<style>body{margin:0;font-family:system-ui,"Microsoft JhengHei",sans-serif;background:#1b1f26;color:#e8ecf2;overflow:hidden}#v{position:fixed;inset:0}#p{position:fixed;left:12px;top:12px;background:rgba(20,24,30,.85);padding:10px 14px;border-radius:8px;font-size:13px;max-width:340px}#p h1{font-size:15px;margin:0 0 6px}td{padding:2px 8px 2px 0}.bar{height:12px;border-radius:3px;background:linear-gradient(90deg,${[0, 0.25, 0.5, 0.75, 1].map((t) => { const c = colormap(t); return `rgb(${c.map((x) => Math.round(x * 255)).join(',')})`; }).join(',')});margin:4px 0}.rg{display:flex;justify-content:space-between;font-size:11px}#h{position:fixed;right:12px;bottom:10px;font-size:11px;color:#9aa5b1}</style></head><body><div id="v"></div>
+<div id="p"><h1>${projName()}</h1><div>${resLabel(state.resultType)}${scale ? `（變形 ×${fmt(scale)}）` : ''}</div><div class="bar"></div><div class="rg"><span>${fmt(rng[0], 4)}</span><span>${fmt(rng[1], 4)}</span></div><table>${sum}</table><div style="font-size:11px;color:#9aa5b1;margin-top:6px">MecSim 唯讀結果・${new Date().toLocaleString('zh-TW', { hour12: false })}</div></div>
+<div id="h">左鍵旋轉・右鍵平移・滾輪縮放</div>
+<script type="module">
+const T = await import(URL.createObjectURL(new Blob([${JSON.stringify(three).replace(/<\//g, '<\\/')}], { type: 'text/javascript' })));
+const D = ${JSON.stringify(meshes)};
+const u8 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const el = document.getElementById('v'), R = new T.WebGLRenderer({ antialias: true }); R.setPixelRatio(devicePixelRatio); R.setClearColor(0x2a313b); el.appendChild(R.domElement);
+const S = new T.Scene(), Cm = new T.PerspectiveCamera(40, 1, 0.1, 1e6);
+S.add(new T.HemisphereLight(0xffffff, 0x445566, 1.1)); const dl = new T.DirectionalLight(0xffffff, 1.2); dl.position.set(1, 1.5, 2); S.add(dl);
+const box = new T.Box3();
+for (const m of D) { const g = new T.BufferGeometry(); g.setAttribute('position', new T.BufferAttribute(new Float32Array(u8(m.p).buffer), 3)); g.setAttribute('color', new T.BufferAttribute(new Uint8Array(u8(m.c).buffer), 3, true)); if (m.i) g.setIndex(new T.BufferAttribute(new Uint32Array(u8(m.i).buffer), 1)); g.computeVertexNormals(); const o = new T.Mesh(g, new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.05, side: T.DoubleSide })); S.add(o); box.expandByObject(o); }
+const c = box.getCenter(new T.Vector3()), r = box.getSize(new T.Vector3()).length() / 2 || 1;
+let th = -0.9, ph = 0.9, dist = r * 3; const tgt = c.clone();
+const upd = () => { Cm.position.set(tgt.x + dist * Math.cos(ph) * Math.cos(th), tgt.y + dist * Math.cos(ph) * Math.sin(th), tgt.z + dist * Math.sin(ph)); Cm.up.set(0, 0, 1); Cm.lookAt(tgt); };
+const size = () => { R.setSize(innerWidth, innerHeight); Cm.aspect = innerWidth / innerHeight; Cm.updateProjectionMatrix(); };
+addEventListener('resize', size); size(); upd();
+let drag = null; el.onpointerdown = (e) => { drag = { x: e.clientX, y: e.clientY, b: e.button }; el.setPointerCapture(e.pointerId); };
+el.onpointerup = () => { drag = null; }; el.oncontextmenu = (e) => e.preventDefault();
+el.onpointermove = (e) => { if (!drag) return; const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
+  if (drag.b === 0) { th -= dx * 0.008; ph = Math.max(-1.5, Math.min(1.5, ph + dy * 0.008)); } else { const k = dist * 0.0015, rt = new T.Vector3().subVectors(Cm.position, tgt).cross(Cm.up).normalize(); tgt.addScaledVector(rt, dx * k).addScaledVector(Cm.up, dy * k); } upd(); };
+el.onwheel = (e) => { dist *= Math.exp(e.deltaY * 0.001); upd(); e.preventDefault(); };
+(function loop() { R.render(S, Cm); requestAnimationFrame(loop); })();
+</script></body></html>`;
+  download(`${safeFileName(projName())}_3D結果.html`, new Blob([html], { type: 'text/html' }));
+  log(`已產生分享網頁（${(html.length / 1024 / 1024).toFixed(1)} MB）：用瀏覽器開啟即可查看 3D 結果`);
+});
+function b64(u8) { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
+
 // ---------- VTK 匯出（ParaView：舊版 ASCII Unstructured Grid） ----------
 $('btnVtk').onclick = () => {
   const r = state.results;
@@ -2217,6 +2330,7 @@ async function loadInsertDemo() {
 }
 $('btnClear').onclick = () => { if (!state.parts.length || confirm('清除所有零件與設定？')) clearAll(); };
 
+function addBc(type) { document.querySelector(`[data-add="${type}"]`)?.onclick?.(); }
 for (const btn of document.querySelectorAll('[data-add]'))
   btn.onclick = () => {
     const type = btn.dataset.add;
@@ -2469,8 +2583,63 @@ $('unitSys').onchange = () => { localStorage.setItem('mecsim.units', $('unitSys'
 $('cmpShared').onchange = () => refreshCompare();
 $('cmpClose').onclick = () => { $('cmpDlg').hidden = true; };
 
+// ---------- 分析範本與引導 ----------
+const hasBc = (t) => state.bcs.some((b) => b.type === t && (b.faces.size || b.allExt));
+const setVal = (id, v) => { const e = $(id); if (e.type === 'checkbox') e.checked = v; else e.value = v; };
+const TEMPLATES = {
+  drop: {
+    name: '落下測試（IEC 60068-2-31：1 m、木地板）', page: 'fea',
+    apply() { setVal('anaType', 'drop'); setVal('dropH', 1000); setVal('dropGround', 'wood'); setVal('dropDir', '0,0,-1'); setVal('impPlastic', true); setVal('impRate', true); setVal('impNl', true); setVal('impGc', true); },
+    steps: [['匯入產品 STEP（或載入示範組合件）', () => state.parts.length > 0], ['確認各零件材料（塑膠外殼、金屬內件…）', () => state.parts.length > 0 && state.parts.every((p) => p.material.key || p.material.E)], ['選擇落下姿勢（面、稜邊、角落或自訂角度）', () => true], ['零件結合：卡扣、組裝處設為「摩擦接觸」可看脫開', () => true], ['按「執行模擬」；看最大 G 值、破裂指標與永久變形（PEEQ）', () => hasResults() && !!state.results.impact]],
+  },
+  ball: {
+    name: '球擊測試（IEC 62368-1：Ø50 mm、500 g、1.3 m）', page: 'fea',
+    apply() { setVal('anaType', 'ballimpact'); setVal('impPlastic', true); setVal('impRate', true); setVal('impNl', true); let b = state.bcs.find((x) => x.type === 'ballhit'); if (!b) { addBc('ballhit'); b = state.bcs.at(-1); } Object.assign(b, { bd: 50, bmass: 500, bmode: 'h', bh: 1300 }); },
+    steps: [['匯入產品', () => state.parts.length > 0], ['選取「球擊位置」的面（面板、玻璃、外殼中央）', () => hasBc('ballhit')], ['加「固定約束」：產品的支撐方式（背面或安裝面）', () => hasBc('fixed')], ['執行；看破裂指標（玻璃、PMMA 等脆性材料以 σ1 判斷）', () => hasResults() && !!state.results.impact]],
+  },
+  boss: {
+    name: '螺絲柱（自攻螺絲鎖附：內孔受徑向壓力）', page: 'fea',
+    apply() { setVal('anaType', 'plastic'); setVal('hardening', 'iso'); setVal('loadPath', '0,1,0'); setVal('nSteps', 6); },
+    steps: [['匯入含螺絲柱的塑膠件', () => state.parts.length > 0], ['加「固定約束」：螺絲柱根部或外殼安裝面', () => hasBc('fixed')], ['加「壓力」於螺絲柱內孔面（自攻螺絲干涉：PC／ABS 約 10～30 MPa）', () => hasBc('pressure')], ['執行（彈塑性、加載後卸載）：看柱根部 PEEQ 與殘留變形，PEEQ 超過斷裂應變表示會裂', () => hasResults() && state.results.stats?.plastic]],
+  },
+  snap: {
+    name: '卡扣反覆插拔（移動硬化、反覆負載）', page: 'fea',
+    apply() { setVal('anaType', 'plastic'); setVal('hardening', 'kinematic'); setVal('loadPath', '0,1,-1,1,-1,0'); setVal('nSteps', 5); },
+    steps: [['匯入卡扣零件', () => state.parts.length > 0], ['加「固定約束」：卡扣根部', () => hasBc('fixed')], ['加「強制位移」：卡勾前端的撓曲量（插入時的干涉量）', () => hasBc('disp')], ['執行：看反覆後的殘留變形與 PEEQ 累積；插入力可改用「插入模擬」分頁', () => hasResults() && state.results.stats?.plastic]],
+  },
+  vib: {
+    name: '振動共振檢查（模態分析）', page: 'fea',
+    apply() { setVal('anaType', 'modal'); setVal('nModes', 6); },
+    steps: [['匯入產品，確認密度', () => state.parts.length > 0], ['加「固定約束」：實際的安裝方式（螺絲孔、卡槽）', () => hasBc('fixed')], ['執行：第 1 自然頻率應避開馬達、風扇等激振頻率（一般 > 1.4 倍）', () => hasResults() && state.results.eigen?.kind === 'modal']],
+  },
+  heatsink: {
+    name: '散熱片（自然或強制對流）', page: 'thermal',
+    apply() { setVal('thType', 'steady'); },
+    steps: [['匯入散熱片與熱源零件', () => state.parts.length > 0], ['加「熱流入」：熱源接觸面，輸入功率 W', () => hasBc('heat') || hasBc('vheat')], ['加「對流」：勾「套用到所有外表面」，h 選自動（自然對流或輸入風扇風速）', () => hasBc('conv')], ['執行：看最高溫度與熱阻 R_th（°C/W）', () => hasResults() && !!state.results.thermal]],
+  },
+};
+$('tplSel').innerHTML = '<option value="">選擇範本…</option>' + Object.entries(TEMPLATES).map(([k, t]) => `<option value="${k}">${t.name}</option>`).join('');
+let activeTpl = null;
+function renderTplGuide() {
+  const t = TEMPLATES[activeTpl];
+  $('tplGuide').hidden = !t || (t.page === 'thermal') !== isThermal();
+  if (!t) return;
+  $('tplGuide').innerHTML = `<button class="x" id="tplClose" title="關閉引導">✕</button><b>${t.name}</b><ol>${t.steps.map(([txt, ok]) => `<li class="${ok() ? 'done' : ''}">${txt}</li>`).join('')}</ol>`;
+  $('tplClose').onclick = () => { activeTpl = null; $('tplSel').value = ''; renderTplGuide(); };
+}
+$('tplSel').onchange = () => {
+  const k = $('tplSel').value, t = TEMPLATES[k];
+  if (!t) return;
+  if ((t.page === 'thermal') !== isThermal()) setPage(t.page);
+  activeTpl = k;
+  t.apply();
+  invalidateResults(true);
+  renderAll();
+  log(`已套用範本：${t.name}（請依引導完成其餘步驟）`);
+};
+
 // ---------- 進階工具：網格收斂、目標搜尋、潛變、拓撲最佳化 ----------
-const isStaticStruct = () => !isThermal() && !isInsert() && ['static', 'plastic'].includes($('anaType').value);
+const isStaticStruct = () => !isThermal() && !isInsert() && ['linear', 'plastic'].includes($('anaType').value);
 /** 在背景 Worker 以暫時修改的設定求解（不影響畫面目前的網格與結果）；apply／restore 成對修改設定 */
 async function solveOffline(apply, restore, cmd = 'solve', extra = {}) {
   let mesh, pay;
@@ -2545,7 +2714,7 @@ function creepR1000(m) {
   return /GF/.test(m.name || '') ? 0.75 : 0.55;
 }
 $('btnCreep').onclick = () => withBusy('潛變分析中…', async () => {
-  if (!isStaticStruct() || $('anaType').value !== 'static') return alert('潛變分析用於線性靜力（分析類型選「線性靜力」）');
+  if (!isStaticStruct() || $('anaType').value !== 'linear') return alert('潛變分析用於線性靜力（分析類型選「線性靜力」）');
   const T = Math.max(0.02, +$('crHours').value || 1000);
   const times = [0.01, 0.1, 1, 10, 100, 1000, 10000, 100000].filter((t) => t < T);
   times.push(T);
@@ -3125,6 +3294,26 @@ async function exportPdf() {
   if (!state.parts.length) return alert('目前沒有模型可輸出');
   let pages = 0, kb = 0;
   const build = async (name) => {
+    const data = collectReport(name);
+    const { buildReportPdf, setBrand } = await import('./report.js');
+    setBrand(await brandForReport());
+    const r = await buildReportPdf(data);
+    pages = r.pages; kb = r.blob.size / 1024;
+    return r.blob;
+  };
+  let name = null;
+  try {
+    name = await saveNamed({
+      title: '存 PDF 報告', def: `${projName()} 分析報告`, ext: '.pdf', mime: 'application/pdf', desc: 'PDF 報告',
+      hint: hasResults() ? '包含模型、設定、結果摘要與結果圖。' : '尚未有計算結果，報告將只包含模型與設定。',
+      makeBlob: async (n) => { let blob; await withBusy('產生 PDF 報告中…', async () => { blob = await build(n); }); if (!blob) throw new Error('PDF 產生失敗'); return blob; },
+    });
+  } catch (e) { log(`錯誤：${e.message}`, 'e'); }
+  if (name) log(`已輸出 PDF 報告：${safeFileName(name)}.pdf（${pages} 頁，${kb.toFixed(0)} KB）`);
+}
+
+/** 報告資料＋結果圖與圖表（PDF、Word 共用） */
+function collectReport(name) {
     const data = reportData(name);
     const iso = new THREE.Vector3(1, -1.2, 0.9), front = new THREE.Vector3(0, -1, 0);
     if (hasResults()) {
@@ -3151,21 +3340,7 @@ async function exportPdf() {
     }
     const ss = chartImage($('ssChart'));
     if (ss) data.charts.push({ img: ss, caption: `應力-應變曲線：${partById(state.selectedPartId)?.material.name ?? ''}` });
-    const { buildReportPdf, setBrand } = await import('./report.js');
-    setBrand(await brandForReport());
-    const r = await buildReportPdf(data);
-    pages = r.pages; kb = r.blob.size / 1024;
-    return r.blob;
-  };
-  let name = null;
-  try {
-    name = await saveNamed({
-      title: '存 PDF 報告', def: `${projName()} 分析報告`, ext: '.pdf', mime: 'application/pdf', desc: 'PDF 報告',
-      hint: hasResults() ? '包含模型、設定、結果摘要與結果圖。' : '尚未有計算結果，報告將只包含模型與設定。',
-      makeBlob: async (n) => { let blob; await withBusy('產生 PDF 報告中…', async () => { blob = await build(n); }); if (!blob) throw new Error('PDF 產生失敗'); return blob; },
-    });
-  } catch (e) { log(`錯誤：${e.message}`, 'e'); }
-  if (name) log(`已輸出 PDF 報告：${safeFileName(name)}.pdf（${pages} 頁，${kb.toFixed(0)} KB）`);
+    return data;
 }
 
 $('btnSave').onclick = saveProject;
