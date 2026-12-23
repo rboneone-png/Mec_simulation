@@ -15,6 +15,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # 單元測試分組平行執行（縮短部署時間）
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        group: [core, contact, insert]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+        env:
+          TEST_GROUP: ${{ matrix.group }}
+
   build:
     runs-on: ubuntu-latest
     steps:
@@ -24,9 +41,10 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm test
       - run: npm run build
-      - run: npx playwright install --with-deps chromium
+      # ubuntu-latest 已有 Chromium 需要的系統函式庫：不用 --with-deps（apt 安裝要十幾分鐘）
+      - run: npx playwright install chromium
+        timeout-minutes: 8
       - run: npm run e2e
         timeout-minutes: 15
       - uses: actions/upload-pages-artifact@v3
@@ -34,7 +52,7 @@ jobs:
           path: dist
 
   deploy:
-    needs: build
+    needs: [test, build]
     runs-on: ubuntu-latest
     environment:
       name: github-pages

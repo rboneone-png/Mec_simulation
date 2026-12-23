@@ -76,6 +76,9 @@ const beamBCs = (p) => [
   { name: 'load', type: 'force', vector: [0, 0, -F], faces: [faceAt(p, 0, 1)] },
 ];
 
+// 分組執行（CI 平行化）：TEST_GROUP=core｜contact｜insert；未指定時全部執行
+const inGroup = (g) => !process.env.TEST_GROUP || process.env.TEST_GROUP === g;
+if (inGroup('core')) {
 for (const [label, mesh] of [
   ['HEX8 體素 h=2.5', voxelMesh(beam, 2.5)],
   ['HEX20 貼體 h=5', hexMesh(beam, { size: 5, order: 2 })],
@@ -649,6 +652,8 @@ check('  伸長量 = L(σ/E + εp)', ux, 100 * (sigma / steel.E + epRef), 0.03);
   const ok = hot > 1.5 * cold && hot > 0.002;
   if (!ok) failed++;
   console.log(`${ok ? '✔' : '✘'}   PEEQ 常溫 ${cold.toExponential(2)}、200 °C ${hot.toExponential(2)}`);
+  const lin = solveStatic(mesh, { materials: [st], fixed: ld.fixed, F: ld.F, temperature: 200 }).steps.at(-1);
+  check('  線彈性 200 °C 安全係數 = 0.82·σy ÷ σvm', lin.partSF[0], (0.82 * steel.sy) / lin.partMaxVM[0], 0.01);
 }
 
 // ---------- 2b. 塑性功（熱耦合） ----------
@@ -670,6 +675,9 @@ const ok3 = r3.warnings.some((w) => w.includes('無法收斂'));
 if (!ok3) failed++;
 console.log(`${ok3 ? '✔' : '✘'} 超過極限負載時提前終止（完成 ${r3.steps.length}/4 步）`);
 
+} // core
+
+if (inGroup('contact')) {
 // ---------- 4. 零件結合（兩塊疊放）----------
 {
   const stack = loadStep('test/data/stack.step');
@@ -904,6 +912,9 @@ console.log(`${ok3 ? '✔' : '✘'} 超過極限負載時提前終止（完成 $
   }
 }
 
+} // contact
+
+if (inGroup('insert')) {
 // ---------- 3D 插入／拔出模擬（TET10、點對面摩擦接觸） ----------
 {
   console.log('\n[3D 插入／拔出] 鋼銷 Ø10.2 壓入 POM 軸套（內徑 10、外徑 20、長 10，直徑干涉 0.2 mm），μ = 0.15');
@@ -952,6 +963,8 @@ console.log(`${ok3 ? '✔' : '✘'} 超過極限負載時提前終止（完成 $
   if (!ok) failed++;
   console.log(`${ok ? '✔' : '✘'}   專案檔：網格／結果陣列打包（壓縮）後完整還原`);
 }
+
+} // insert
 
 console.log(failed ? `\n${failed} 項失敗` : '\n全部通過');
 process.exit(failed ? 1 : 0);

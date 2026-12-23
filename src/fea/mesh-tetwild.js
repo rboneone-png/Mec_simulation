@@ -4,6 +4,7 @@
 import { TriGrid, tri6Load } from './geom.js';
 import { TET10_EDGES, ELEMENTS } from './elements.js';
 import { autoSizing } from './autosize.js';
+import { smoothTets } from './mesh-quality.js';
 
 let factoryPromise = null, wasmBinary = null;
 /** 每次產生網格都用新的 WASM 實例：fTetWild 內部亂數狀態歸零，同一模型每次網格相同（結果可重現） */
@@ -199,6 +200,8 @@ export async function tetwildMesh(parts, opts, progress = () => {}) {
     // 自動加密設上限，避免薄壁件元素數暴增
     const rf = refineTets(P0, T4, tetPart, zones, bb, (p) => progress({ stage: `局部加密（${p}）`, frac: 0.72 }), opts.maxTets || (opts.auto ? Math.max(150000, 3 * nT) : 600000));
     P0 = rf.P; T4 = rf.T; tetPart = rf.part; nT = T4.length / 4; midLen = rf.midLen;
+    // 二分細化容易產生扁平元素：移動節點改善最差品質（顯式衝擊的時間步由最差元素決定）
+    if (rf.added) { progress({ stage: '改善網格品質', frac: 0.73 }); smoothTets(P0, T4, tetPart); }
     faceTets.clear();
     for (let e = 0; e < nT; e++)
       for (let k = 0; k < 4; k++) {

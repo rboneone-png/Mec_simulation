@@ -59,6 +59,26 @@ export function buildCSR(nNode, elems, nen, act, springs, extra) {
   return { rowPtr, col, val: new Float64Array(9 * col.length), blk, spBlk, find };
 }
 
+/** 移除全為零的區塊（點對面接觸的候選配對多半沒有接觸）：矩陣乘法與前置條件快約一倍 */
+function compactCSR(A) {
+  const { rowPtr, col, val } = A;
+  const n = rowPtr.length - 1;
+  const rp = new Int32Array(n + 1), c = new Int32Array(col.length), v = new Float64Array(val.length);
+  let m = 0;
+  for (let r = 0; r < n; r++) {
+    for (let k = rowPtr[r]; k < rowPtr[r + 1]; k++) {
+      let nz = col[k] === r;
+      for (let t = 9 * k; !nz && t < 9 * k + 9; t++) nz = val[t] !== 0;
+      if (!nz) continue;
+      c[m] = col[k];
+      for (let t = 0; t < 9; t++) v[9 * m + t] = val[9 * k + t];
+      m++;
+    }
+    rp[r + 1] = m;
+  }
+  return { rowPtr: rp, col: c.subarray(0, m), val: v.subarray(0, 9 * m) };
+}
+
 function csrMul(A, x, y, free) {
   const { rowPtr, col, val } = A;
   const n = rowPtr.length - 1;
@@ -356,7 +376,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   const thermal = setup.thermalLoad || null;
   // 降伏強度隨溫度：σy(T) = σy·(1 + by·(T − 20 °C))，不低於 5%；T 取自熱應力溫度場或指定的分析溫度
   const tFac = (p, T) => Math.max(0.05, Math.min(2, 1 + (materials[p].by || 0) * (T - 20)));
-  const hasBy = plastic && materials.some((m) => m.by);
+  const hasBy = materials.some((m) => m.by) && (!!thermal || Number.isFinite(setup.temperature)); // 線彈性也要：安全係數需用折減值
   if (hasBy && !thermal && Number.isFinite(setup.temperature)) mats.forEach((m, p) => { m.rf = tFac(p, setup.temperature); });
   let minFac = 1;
   if (hasBy && !thermal && Number.isFinite(setup.temperature)) minFac = Math.min(...mats.map((m) => m.rf));
@@ -752,7 +772,21 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       }
     }
     let reaction = [0, 0, 0];
-    return { vm, pe, sig: Float32Array.from(sigN), partMaxVM, partMaxU, partMaxPE, reaction };
+    // 降伏強度隨溫度時：安全係數逐節點用當地溫度的 σy(T) 計算（最危險處不一定是應力最大處）
+    let partSF;
+    if (hasBy) {
+      partSF = new Array(materials.length).fill(1e9);
+      for (let ai = 0; ai < nA; ai++) {
+        const p = elemPart[act[ai]], sy = materials[p].sy;
+        for (let a = 0; a < nen; a++) {
+          const n = actElems[ai * nen + a];
+          if (!(vm[n] > 0)) continue;
+          const T = thermal ? (thermal.Tref || 0) + curLam * thermal.dT[n] : setup.temperature;
+          partSF[p] = Math.min(partSF[p], (sy * tFac(p, T)) / vm[n]);
+        }
+      }
+    }
+    return { vm, pe, sig: Float32Array.from(sigN), partMaxVM, partMaxU, partMaxPE, reaction, ...(partSF ? { partSF } : {}) };
   };
 
   // --- 增量 Newton-Raphson ---
@@ -775,7 +809,8 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   const uSave = new Float64Array(nDof);
   let prec = null;
   // 直接法前置條件（skyline）：線性與大變形預設使用（計算量過大時自動改回 IC）；彈塑性在迭代法太慢時自動切換
-  let preferDirect = setup.direct ?? (nlgeom && !drive && !nts);
+  // 點對面接觸（插入模擬）：滑動摩擦使迭代法收斂慢，直接法前置條件較快（矩陣過大時自動改回 IC）
+  let preferDirect = setup.direct ?? (!!nts || (nlgeom && !drive));
   // 其餘情形先用 IC(0)-PCG；600 次迭代內未收斂（細長、薄壁件條件數差）才改用直接法
   const autoDirect = setup.direct === undefined && !drive && !nts && !uPre && !plastic; // 彈塑性與強制位移維持原本的迭代法（需精確求解）
   const lastInc = new Float64Array(nDof); // 上一收斂步的位移增量（預測用）
@@ -845,22 +880,23 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       // 接觸狀態改變（開／閉、黏／滑）時矩陣變化大：重建前置條件，避免 PCG 迭代次數暴增
       // 快取的分解：矩陣只小幅改變，沿用舊分解當前置條件（收斂太慢才重新分解）
       let reused = false;
+      const As = nts ? compactCSR(A) : A; // 求解用矩陣
       if (cache?.prec && !nonlinear && cache.maxReuse >= 8) { prec = cache.prec; reused = true; }
       else if (it === 0 || !prec || (contactNL && sprChanges > 0)) {
         const t1 = Date.now();
-        prec = preferDirect ? makeFastPrec(A, free) : makePreconditioner(A, free);
+        prec = preferDirect ? makeFastPrec(As, free) : makePreconditioner(As, free);
         if (cache) cache.tFactor = Date.now() - t1;
       }
       const tSolve = Date.now();
-      let res = (nts?.nonsymmetric ? bicgstab : pcg)(A, r, du, free, cgTol, reused ? cache.maxReuse : autoDirect && !preferDirect ? Math.min(600, cgMax) : cgMax, (ci, cr) =>
+      let res = (nts?.nonsymmetric ? bicgstab : pcg)(As, r, du, free, cgTol, reused ? cache.maxReuse : autoDirect && !preferDirect ? Math.min(600, cgMax) : cgMax, (ci, cr) =>
         progress({ stage: plastic ? `負載步 ${k}/${nSteps}・Newton ${it + 1}` : contactNL ? `接觸迭代 ${it + 1}` : '求解線性系統', frac: 0.08 + (0.85 * (k - 0.5)) / nSteps, iter: ci, residual: cr }), prec);
       totalCG += res.iterations;
       if (reused && !(res.residual <= cgTol)) {
         // 舊分解已不適用：重新分解接續求解
         const t1 = Date.now();
-        prec = preferDirect ? makeFastPrec(A, free) : makePreconditioner(A, free);
+        prec = preferDirect ? makeFastPrec(As, free) : makePreconditioner(As, free);
         cache.tFactor = Date.now() - t1;
-        res = pcg(A, r, du, free, cgTol, cgMax, null, prec);
+        res = pcg(As, r, du, free, cgTol, cgMax, null, prec);
         totalCG += res.iterations;
         cache.prec = prec;
       } else if (cache && !nonlinear && !reused) {
@@ -872,12 +908,12 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       // 迭代法 600 次內未收斂（細長、薄壁件條件數差）：改用直接法前置條件，接續目前的解繼續求解
       if (autoDirect && !preferDirect && res.iterations >= 600 && !(res.residual <= cgTol)) {
         preferDirect = true;
-        prec = makeFastPrec(A, free);
+        prec = makeFastPrec(As, free);
         if (prec.direct) {
           progress({ stage: '改用直接法求解', frac: 0.08 + (0.85 * (k - 1)) / nSteps });
-          res = (nts?.nonsymmetric ? bicgstab : pcg)(A, r, du, free, cgTol, cgMax, null, prec);
+          res = (nts?.nonsymmetric ? bicgstab : pcg)(As, r, du, free, cgTol, cgMax, null, prec);
           totalCG += res.iterations;
-        } else res = (nts?.nonsymmetric ? bicgstab : pcg)(A, r, du, free, cgTol, cgMax, null, prec); // 太大無法直接法：繼續迭代
+        } else res = (nts?.nonsymmetric ? bicgstab : pcg)(As, r, du, free, cgTol, cgMax, null, prec); // 太大無法直接法：繼續迭代
       }
       if (plastic && !(res.residual < Math.max(0.05, cgTol * 5))) break; // 切線矩陣近奇異（接近極限負載）
       for (let d = 0; d < nDof; d++) u[d] += du[d];
@@ -972,7 +1008,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       for (let n = 0; n < nNode; n++) if (used[n]) maxU = Math.max(maxU, Math.hypot(uD[3 * n], uD[3 * n + 1], uD[3 * n + 2]));
       steps.push({
         lambda: lam, u: Float32Array.from(u), vm: o.vm, pe: o.pe, sig: o.sig,
-        partMaxVM: Array.from(o.partMaxVM), partMaxU: Array.from(o.partMaxU), partMaxPE: Array.from(o.partMaxPE),
+        partMaxVM: Array.from(o.partMaxVM), partMaxU: Array.from(o.partMaxU), partMaxPE: Array.from(o.partMaxPE), ...(o.partSF ? { partSF: o.partSF } : {}),
         maxU, maxVM: Math.max(...o.partMaxVM), maxPE: Math.max(...o.partMaxPE), newton: it,
         ...(rigid ? { rigid } : {}),
         ...(reactions ? { reactions } : {}),
@@ -1091,7 +1127,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       const o = nodeOut(ph);
       steps.push({
         lambda: res.lambda[i], mode: i + 1, u: Float32Array.from(ph), vm: o.vm, pe: o.pe, sig: o.sig,
-        partMaxVM: Array.from(o.partMaxVM), partMaxU: Array.from(o.partMaxU), partMaxPE: Array.from(o.partMaxPE),
+        partMaxVM: Array.from(o.partMaxVM), partMaxU: Array.from(o.partMaxU), partMaxPE: Array.from(o.partMaxPE), ...(o.partSF ? { partSF: o.partSF } : {}),
         maxU: 1, maxVM: Math.max(...o.partMaxVM), maxPE: 0, newton: 0,
         ...(kind === 'modal' ? { freq: Math.sqrt(res.lambda[i]) / (2 * Math.PI) } : { factor: res.lambda[i] * loadFactor }),
       });
@@ -1192,7 +1228,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   }
 
   function finish() {
-  if (minFac < 0.999) warnings.push(`降伏強度已依溫度折減，最低為常溫值的 ${(minFac * 100).toFixed(0)}%（安全係數欄位仍以常溫降伏強度計算）`);
+  if (minFac < 0.999) warnings.push(`降伏強度已依溫度折減，最低為常溫值的 ${(minFac * 100).toFixed(0)}%（安全係數已用折減後的降伏強度）`);
   if (cache && !nonlinear && !uPre) cache.u = Float64Array.from(u);
   // 各元素應變能（實體材料，未乘 SIMP 倍率）：½∫εᵀDε dV，拓撲最佳化靈敏度用
   let elemEnergy = null;

@@ -4,7 +4,9 @@ import { loadStep } from '../importers.js';
 import { serializeProject, parseProject, packData, unpackData, safeFileName, saveBlob, PROJECT_EXT, hasSavePicker, saveWithPicker } from '../project.js';
 import { colormap } from '../plots.js';
 import { getInsertionState, setInsertionState } from '../insertion-ui.js';
-import { $, buildResultView, clearAll, installMesh, log, newBcId, partIndex, renderAll, renderMeshInfo, setMode, setPage, state, viewer } from '../main.js';
+import { $, clearAll, installMesh, newBcId, partIndex, setPage, state, viewer } from '../main.js';
+import { buildResultView } from './sim.js';
+import { log, renderAll, renderMeshInfo, setMode } from './panels.js';
 import { cases, refCheck } from './compare.js';
 
 // ---------- 檔名對話框 ----------

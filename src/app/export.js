@@ -1,7 +1,8 @@
 // 由 main.js 拆出；initExport() 需在 main.js 原位置呼叫（綁定事件、建立狀態）
 import { safeFileName } from '../project.js';
 import { colormap, fmt } from '../plots.js';
-import { $, RV, curStep, hasResults, log, partById, principalOf, resLabel, resultRange, state, valueAt, viewer, vnOf, withBusy } from '../main.js';
+import { $, RV, curStep, hasResults, partById, principalOf, resLabel, resultRange, state, valueAt, viewer, vnOf, withBusy } from '../main.js';
+import { log } from './panels.js';
 import { cases, readBrand, summarize } from './compare.js';
 import { projName } from './project-ui.js';
 import { collectReport } from './pdf.js';
@@ -58,7 +59,7 @@ export function initExport() {
     const sheets = [];
     const sum = summarize(R);
     sheets.push({ name: '摘要', rows: [['項目', '數值', '單位'], ['專案', projName(), ''], ['分析', $('anaType').selectedOptions[0]?.textContent || '', ''], ['日期', new Date().toLocaleString('zh-TW', { hour12: false }), ''], ...sum.map(([l, v, u]) => [l, Number.isFinite(v) ? +v.toPrecision(6) : '—', u])] });
-    if (s.partMaxVM) sheets.push({ name: '零件結果', rows: [['零件', '材料', 'E [MPa]', 'ν', 'σy [MPa]', '最大 σvm [MPa]', '最大位移 [mm]', '最大 PEEQ', '安全係數'], ...R.partElems.map((ne, i) => { const m = state.parts[i].material; return [state.parts[i].name, m.name, m.E, m.nu, m.sy, +s.partMaxVM[i].toPrecision(6), +s.partMaxU[i].toPrecision(6), +(s.partMaxPE?.[i] ?? 0).toPrecision(4), s.partMaxVM[i] > 0 ? +(m.sy / s.partMaxVM[i]).toPrecision(4) : '—']; })] });
+    if (s.partMaxVM) sheets.push({ name: '零件結果', rows: [['零件', '材料', 'E [MPa]', 'ν', 'σy [MPa]', '最大 σvm [MPa]', '最大位移 [mm]', '最大 PEEQ', '安全係數'], ...R.partElems.map((ne, i) => { const m = state.parts[i].material; return [state.parts[i].name, m.name, m.E, m.nu, m.sy, +s.partMaxVM[i].toPrecision(6), +s.partMaxU[i].toPrecision(6), +(s.partMaxPE?.[i] ?? 0).toPrecision(4), s.partMaxVM[i] > 0 ? +(s.partSF?.[i] ?? m.sy / s.partMaxVM[i]).toPrecision(4) : '—']; })] });
     if (s.reactions) sheets.push({ name: '反作用力', rows: [['邊界條件', 'Fx [N]', 'Fy [N]', 'Fz [N]', '合力 [N]'], ...s.reactions.map((g) => [g.name, ...g.F.map((v) => +v.toPrecision(6)), +Math.hypot(...g.F).toPrecision(6)])] });
     for (const c of curveSheets(R)) sheets.push({ name: c.name, rows: [c.head, ...c.rows.map((r) => r.map((v) => (typeof v === 'number' ? +v.toPrecision(7) : v)))] });
     const cl = cases.filter((c) => c.page === state.page);

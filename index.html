@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MecSim 應力應變模擬</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="./icon-192.png" />
+  <meta name="theme-color" content="#1b1f26" />
   <link rel="stylesheet" href="./src/style.css" />
   <script>try { if (localStorage.getItem('mecsim-theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch { /* 無 localStorage */ }</script>
 </head>
@@ -200,6 +203,8 @@
           <label class="drop-only groundc-only fea-sim-only">地面勁度 k [N/mm³]<input id="groundK" type="number" step="any" min="0" value="25" /></label>
           <label class="drop-only groundc-only fea-sim-only">可壓縮厚度 [mm]（0 = 不限）<input id="groundT" type="number" step="any" min="0" value="0" /></label>
           <label class="drop-only groundc-only fea-sim-only">地面阻尼比 ζ<input id="groundZ" type="number" step="any" min="0" value="0.05" /></label>
+          <label class="drop-only fea-sim-only" title="用實際落下試驗量到的最大加速度，反推地面勁度 k，之後的模擬更接近實測">實測最大加速度 [G]（校正用）<input id="calG" type="number" step="any" min="0" placeholder="選填" /></label>
+          <div class="drop-only fea-sim-only btn-row" style="align-self:end"><button id="btnCal" type="button" class="btn sm">依實測值校正地面</button></div>
           <label class="drop-only fea-sim-only">地面摩擦係數 μ<input id="dropMu" type="number" step="any" min="0" value="0.3" /></label>
           <label class="imp-only fea-sim-only">模擬時間 [ms]<input id="impTime" type="number" step="any" min="0" placeholder="自動" /></label>
           <label class="check imp-only fea-sim-only" style="align-self:end"><input id="impPlastic" type="checkbox" /> 彈塑性（看永久變形）</label>
@@ -215,7 +220,7 @@
           <label class="tr-only fea-sim-only">時間步數<input id="trSteps" type="number" step="1" min="10" max="5000" value="300" /></label>
           <div class="full note eigen-only fea-sim-only" style="color:var(--text-dim);font-size:11px" id="eigenNote"></div>
           <label class="fea-sim-only noimp">負載倍率<input id="loadFactor" type="number" step="any" min="0" value="1" /></label>
-          <label class="plastic-only fea-sim-only" title="零件整體的使用溫度；降伏強度依材料的溫度變化設定折減（不含熱膨脹，熱膨脹應力請用熱流模擬的「熱應力」）">分析溫度 [°C]<input id="nlTemp" type="number" step="any" placeholder="常溫" /></label>
+          <label class="fea-sim-only" title="零件整體的使用溫度；降伏強度與安全係數依材料的溫度變化設定折減（不含熱膨脹，熱膨脹應力請用熱流模擬的「熱應力」）">分析溫度 [°C]<input id="nlTemp" type="number" step="any" placeholder="常溫" /></label>
           <label class="steps-only fea-sim-only">負載步數<input id="nSteps" type="number" step="1" min="1" max="100" value="10" /></label>
           <label class="plastic-only fea-sim-only" title="移動硬化：降伏面隨塑性變形移動，反向加載時提早降伏（Bauschinger 效應），反覆負載（卡扣反覆插拔、振動）請用此項">硬化模型<select id="hardening"><option value="iso">等向硬化（單向加載）</option><option value="kinematic">移動硬化（反覆負載）</option></select></label>
           <label class="plastic-only fea-sim-only" title="負載倍率的變化歷程；每段使用上面的負載步數">負載歷程<select id="loadPath"><option value="">單調加載 0 → 1</option><option value="0,1,0">加載後卸載 0 → 1 → 0（看殘留變形）</option><option value="0,1,-1,0">完全反覆 0 → 1 → −1 → 0</option><option value="0,1,-1,1,-1,0">反覆 2 次</option><option value="0,1,0,1,0">脈動 2 次 0 → 1 → 0 → 1 → 0</option></select></label>
@@ -497,13 +502,16 @@
     </form>
   </div>
   <script>
-    // 啟用跨來源隔離（多執行緒）：註冊服務工作者後重新載入一次
-    if (!self.crossOriginIsolated && 'serviceWorker' in navigator && window.isSecureContext && !sessionStorage.getItem('coi-reload')) {
+    // 服務工作者：跨來源隔離（多執行緒，註冊後重新載入一次）與離線快取
+    if ('serviceWorker' in navigator && window.isSecureContext) {
       navigator.serviceWorker.register('./coi-sw.js').then((reg) => {
-        if (navigator.serviceWorker.controller) return;
-        sessionStorage.setItem('coi-reload', '1');
-        const go = () => location.reload();
-        if (reg.active) go(); else (reg.installing || reg.waiting)?.addEventListener('statechange', (e) => { if (e.target.state === 'activated') go(); });
+        if (!self.crossOriginIsolated && !navigator.serviceWorker.controller && !sessionStorage.getItem('coi-reload')) {
+          sessionStorage.setItem('coi-reload', '1');
+          const go = () => location.reload();
+          if (reg.active) go(); else (reg.installing || reg.waiting)?.addEventListener('statechange', (e) => { if (e.target.state === 'activated') go(); });
+          return;
+        }
+        addEventListener('load', () => setTimeout(() => navigator.serviceWorker.ready.then((r) => r.active?.postMessage({ type: 'precache' })), 3000));
       }).catch(() => {});
     }
   </script>
