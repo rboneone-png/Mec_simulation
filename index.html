@@ -179,9 +179,9 @@
           <label class="tr-only fea-sim-only">總時間 [ms]<input id="trTime" type="number" step="any" min="0" placeholder="自動（約 10 個週期）" /></label>
           <label class="tr-only fea-sim-only">時間步數<input id="trSteps" type="number" step="1" min="10" max="5000" value="300" /></label>
           <div class="full note eigen-only fea-sim-only" style="color:var(--text-dim);font-size:11px" id="eigenNote"></div>
-          <label class="fea-sim-only">負載倍率<input id="loadFactor" type="number" step="any" min="0" value="1" /></label>
+          <label class="fea-sim-only noimp">負載倍率<input id="loadFactor" type="number" step="any" min="0" value="1" /></label>
           <label class="steps-only fea-sim-only">負載步數<input id="nSteps" type="number" step="1" min="1" max="100" value="10" /></label>
-          <label>線性求解容許誤差<select id="tol"><option value="1e-5">1e-5</option><option value="1e-6" selected>1e-6</option><option value="1e-7">1e-7</option></select></label>
+          <label class="noimp">線性求解容許誤差<select id="tol"><option value="1e-5">1e-5</option><option value="1e-6" selected>1e-6</option><option value="1e-7">1e-7</option></select></label>
         </div>
         <div class="btn-row" style="margin-top:10px">
           <button id="btnRun" class="btn primary grow">▶ 執行模擬</button>

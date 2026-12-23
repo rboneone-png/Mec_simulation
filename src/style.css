@@ -135,6 +135,7 @@ label.small { background: rgba(27,31,38,.9); padding: 4px 8px; border-radius: 6p
 body:not(.plastic) .plastic-only { display: none !important; }
 body:not(.nlsteps) .steps-only { display: none !important; }
 body:not(.eigen) .eigen-only { display: none !important; }
+body.impm .noimp,
 body:not(.dropm) .drop-only, body:not(.impm) .imp-only, body:not(.ballm) .ball-btn,
 body:not(.dyn) .dyn-only, body:not(.harm) .harm-only, body:not(.trn) .tr-only, body.trn .noTr { display: none !important; }
 body:not(.cp-on) .cp-show, body:not(.ph-on) .ph-show { display: none !important; }
