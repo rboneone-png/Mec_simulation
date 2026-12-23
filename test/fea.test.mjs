@@ -353,6 +353,11 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   const rb = explicitImpact(mesh, { materials: [st], fixed: fx.fixed, mode: 'ball', ball: { center: [100, 10, 20], dir: [0, 0, -1], R: 5, v: 1000 }, frames: 30, damping: 0 });
   const B = rb.impact;
   check('  能量守恆：鋼球動能 = 反彈動能 + 結構動能 + 應變能', B.ballKE1 + B.targetKE + B.SE, B.ballKE0, 0.02);
+  // 接觸壓力：僅撞擊區有值
+  const cpEnd = rb.steps.at(-1).cpmax, iMax = cpEnd.indexOf(Math.max(...cpEnd)), dC = Math.hypot(mesh.nodes[3 * iMax] - 100, mesh.nodes[3 * iMax + 1] - 10, mesh.nodes[3 * iMax + 2] - 20);
+  const okCp = B.peakCp > 0 && dC < 6;
+  if (!okCp) failed++;
+  console.log(`${okCp ? '✔' : '✘'}   最大接觸壓力 ${B.peakCp.toFixed(0)} MPa，位於撞擊點 ${dC.toFixed(1)} mm 內`);
 
   console.log('[落下・彈性地面] 鋼塊 20×20×20 以 1 m/s 平摔在 k = 10 N/mm³ 的軟地面（剛體-彈簧：F = v0·√(K·M)、接觸時間 π·√(M/K)）');
   const blk = loadStep('test/data/stack.step');
@@ -631,6 +636,19 @@ check('  伸長量 = L(σ/E + εp)', ux, 100 * (sigma / steel.E + epRef), 0.03);
   const S11 = mu * (1 - 1 / (l1 * l1)) + (la * Math.log(l1 * l2 * l2)) / (l1 * l1);
   check('  拉力 = A·λ·S11（解析解）', Fx, l1 * S11 * 100, 1e-3);
   console.log(`    Newton ${rr.stats.newton} 次（${rr.steps.length} 步）、${rr.stats.seconds}s`);
+}
+
+// ---------- 2c. 降伏強度隨溫度 ----------
+{
+  console.log('\n[溫度相關塑性] 200 °C 時降伏強度折減 18%（−10%/100 °C）：單軸拉伸塑性應變比常溫大');
+  const mesh = hexMesh(beam, { size: 5, order: 1 });
+  const ld = buildLoads(mesh, [{ name: 'fix', type: 'fixed', faces: [faceAt(beam[0], 0, -1)] }, { name: 'F', type: 'force', vector: [110000, 0, 0], faces: [faceAt(beam[0], 0, 1)] }]);
+  const st = { ...steel, by: -0.001 };
+  const run = (T) => solveStatic(mesh, { materials: [st], fixed: ld.fixed, F: ld.F, plastic: true, temperature: T, steps: 5, tol: 1e-8 }).steps.at(-1).maxPE;
+  const cold = run(20), hot = run(200);
+  const ok = hot > 1.5 * cold && hot > 0.002;
+  if (!ok) failed++;
+  console.log(`${ok ? '✔' : '✘'}   PEEQ 常溫 ${cold.toExponential(2)}、200 °C ${hot.toExponential(2)}`);
 }
 
 // ---------- 2b. 塑性功（熱耦合） ----------
