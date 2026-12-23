@@ -15,6 +15,7 @@ import { createNTS } from '../src/fea/nts.js';
 import { MATERIALS } from '../src/materials.js';
 import { packData, unpackData } from '../src/project.js';
 import { bodyForces, G0 } from '../src/fea/bodyload.js';
+import { explicitImpact, G_ACC } from '../src/fea/explicit.js';
 
 const require = createRequire(import.meta.url);
 const occt = await require('occt-import-js')();
@@ -246,6 +247,33 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   console.log(`${okQ ? '✔' : '✘'}   頻率響應：第 1 共振放大 ${(pk / Math.abs(E.resp.static)).toFixed(2)} 倍（≈ 1/(2ζ) = 25 × 模態參與比例）`);
   const rt = solveStatic(mesh, { materials: [st], fixed: ld.fixed, F: ld.F, tol: 1e-10, eigen: { kind: 'transient', zeta: 0, time: 3 / f1, steps: 300, profile: 'step' } });
   check('  暫態：突加負載（無阻尼）動態放大係數 = 2', rt.eigen.peak / rt.eigen.resp.static, 2, 0.03);
+}
+
+// ---------- 1e3. 落下衝擊與球擊（顯式動力學） ----------
+{
+  console.log('\n[落下衝擊] 鋼方桿 20×20×200 沿軸向以 1 m/s 撞擊剛性地面（1D 波動理論：σ = ρ·c·v0、接觸時間 2L/c、衝量 2mv0）');
+  const st = { ...steel, rho: 7850 };
+  const mesh = hexMesh(beam, { size: 5, order: 2 });
+  const v0 = 1000;
+  const r = explicitImpact(mesh, { materials: [st], mode: 'drop', drop: { height: (v0 * v0) / (2 * G_ACC), dir: [-1, 0, 0], gravity: false }, time: 200e-6, frames: 60, damping: 0 });
+  const R = r.impact, c = Math.sqrt(steel.E / 7850e-12), m = 7850e-12 * 80000;
+  const X = mesh.nodes;
+  let pl = 0, pc = 0;
+  for (const s2 of r.steps) {
+    if (!(s2.time > 25e-6 && s2.time < 55e-6)) continue;
+    let sum = 0, n = 0;
+    for (let k = 0; k < X.length / 3; k++) if (Math.abs(X[3 * k] - 100) < 1e-6) { sum += s2.sig[6 * k]; n++; }
+    pl += sum / n; pc++;
+  }
+  check('  中段壓應力平台 σ = ρ·c·v0 [MPa]', -pl / pc, 7850e-12 * c * v0, 0.03);
+  check('  接觸時間 2L/c [µs]', R.contactTime * 1e6, (2 * 200 * 1e6) / c, 0.06);
+  check('  衝量 2·m·v0 [N·s]', R.impulse, 2 * m * v0, 0.04);
+  console.log(`    Δt = ${(R.dt * 1e6).toFixed(3)} µs × ${R.nSteps} 步、${r.stats.seconds}s、反彈速度 ${(R.reboundV / 1000).toFixed(3)} m/s`);
+  console.log('[球擊] Ø10 鋼球以 1 m/s 撞擊方桿側面中央（底面固定，無阻尼）：能量守恆');
+  const fx = buildLoads(mesh, [{ name: 'fix', type: 'fixed', faces: [faceAt(beam[0], 2, -1)] }]);
+  const rb = explicitImpact(mesh, { materials: [st], fixed: fx.fixed, mode: 'ball', ball: { center: [100, 10, 20], dir: [0, 0, -1], R: 5, v: 1000 }, frames: 30, damping: 0 });
+  const B = rb.impact;
+  check('  能量守恆：鋼球動能 = 反彈動能 + 結構動能 + 應變能', B.ballKE1 + B.targetKE + B.SE, B.ballKE0, 0.02);
 }
 
 // ---------- 1f. 熱流補強：體積發熱、溫度相關 k、時變熱源、自然對流 ----------

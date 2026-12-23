@@ -310,6 +310,13 @@ export class Viewer {
     this.overlay.add(g);
   }
 
+  /** 半透明球（球擊的鋼球） */
+  addSphere(center, R, color = 0xc0c8d4, opacity = 0.55) {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(R, 32, 16), new THREE.MeshStandardMaterial({ color, metalness: 0.6, roughness: 0.3, transparent: true, opacity }));
+    m.position.set(...center);
+    this.overlay.add(m);
+  }
+
   addFixMarker(point, size) {
     const m = new THREE.Mesh(new THREE.ConeGeometry(size * 0.5, size, 4), new THREE.MeshBasicMaterial({ color: 0x2f7bff }));
     m.position.copy(point);

@@ -106,6 +106,7 @@
           <button class="btn sm fea-sim-only" data-add="centrif" title="旋轉件的離心力（rpm），可點選軸孔取旋轉軸">＋ 離心力</button>
           <button class="btn sm fea-sim-only" data-add="bearing" title="孔面上依 cosθ 分布的軸承（銷）負載">＋ 軸承負載</button>
           <button class="btn sm fea-sim-only" data-add="bolt" title="螺栓預緊（夾緊）力：選取螺栓頭與螺帽下方的承壓面">＋ 螺栓預緊力</button>
+          <button class="btn sm fea-sim-only ball-btn" data-add="ballhit" title="球擊分析的撞擊位置：選取產品表面（鋼球從面外側撞進來）">＋ 球擊位置</button>
           <button class="btn sm fea-sim-only" data-add="disp" title="指定面的位移（例如壓下 0.5 mm），由此推算所需的力（反作用力）">＋ 強制位移</button>
           <button class="btn sm ins3d-only" data-add="push">＋ 推動面</button>
         </div>
@@ -159,12 +160,20 @@
             <option value="buckling" class="fea-sim-only">線性挫屈分析（臨界負載）</option>
             <option value="harmonic" class="fea-sim-only">頻率響應（正弦振動，模態疊加）</option>
             <option value="transient" class="fea-sim-only">暫態動態（衝擊、突加負載，Newmark）</option>
+            <option value="drop" class="fea-sim-only">落下衝擊（摔落到剛性地面，顯式動力學）</option>
+            <option value="ballimpact" class="fea-sim-only">球擊（鋼球撞擊，顯式動力學）</option>
           </select></label>
           <label class="check full mech-only" title="Total Lagrangian：Green-Lagrange 應變＋第二 Piola-Kirchhoff 應力，含幾何勁度；適用卡扣、彈片、大撓度。橡膠材料自動啟用"><input id="nlgeom" type="checkbox" /> 大變形（幾何非線性：卡扣、彈片、大撓度、橡膠）</label>
           <label class="eigen-only fea-sim-only noTr">模態數<input id="nModes" type="number" step="1" min="1" max="30" value="6" /></label>
           <label class="dyn-only fea-sim-only">阻尼比 ζ [%]<input id="dynZeta" type="number" step="any" min="0" value="2" /></label>
           <label class="harm-only fea-sim-only">頻率下限 [Hz]<input id="hFmin" type="number" step="any" min="0" value="0" /></label>
           <label class="harm-only fea-sim-only">頻率上限 [Hz]<input id="hFmax" type="number" step="any" min="0" placeholder="自動" /></label>
+          <label class="drop-only fea-sim-only">落下高度 [mm]<input id="dropH" type="number" step="any" min="0" value="1000" /></label>
+          <label class="drop-only fea-sim-only">落下姿勢（撞擊面）<select id="dropDir"><option value="0,0,-1">底面朝下（−Z）</option><option value="0,0,1">頂面朝下（+Z）</option><option value="-1,0,0">−X 面</option><option value="1,0,0">+X 面</option><option value="0,-1,0">−Y 面</option><option value="0,1,0">+Y 面</option><option value="-1,0,-1">邊角（−X−Z 稜邊）</option><option value="-1,-1,-1">角落（−X−Y−Z 角）</option></select></label>
+          <label class="drop-only fea-sim-only">地面摩擦係數 μ<input id="dropMu" type="number" step="any" min="0" value="0.3" /></label>
+          <label class="imp-only fea-sim-only">模擬時間 [ms]<input id="impTime" type="number" step="any" min="0" placeholder="自動" /></label>
+          <label class="check imp-only fea-sim-only" style="align-self:end"><input id="impPlastic" type="checkbox" /> 彈塑性（看永久變形）</label>
+          <div class="full note imp-only fea-sim-only" style="color:var(--text-dim);font-size:11px" id="impNote"></div>
           <label class="tr-only fea-sim-only">負載時間變化<select id="trProf"><option value="step">突加（步階）</option><option value="halfsine">半正弦脈衝（衝擊）</option><option value="pulse">矩形脈衝</option><option value="ramp">線性上升</option></select></label>
           <label class="tr-only fea-sim-only">脈衝／上升時間 [ms]<input id="trTd" type="number" step="any" min="0" placeholder="自動" /></label>
           <label class="tr-only fea-sim-only">總時間 [ms]<input id="trTime" type="number" step="any" min="0" placeholder="自動（約 10 個週期）" /></label>
