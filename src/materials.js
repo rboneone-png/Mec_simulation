@@ -95,3 +95,35 @@ export function stressStrainCurve(m, n = 200) {
   }
   return { pts, ey, eu, ef };
 }
+
+/**
+ * Cowper–Symonds 應變率參數（σy,dyn = σy·[1 + (ε̇/C)^(1/p)]），依材料類別取文獻典型值：
+ * 碳鋼 C = 40.4/s、p = 5（Jones）；不鏽鋼 C = 100、p = 10；鋁合金 C = 6500、p = 4；
+ * 銅合金 C = 1e4、p = 4；鈦合金 C = 1e5、p = 3；鎂合金 C = 6500、p = 4；熱塑性塑膠概估 C = 50、p = 3.5
+ */
+export function cowperSymonds(m) {
+  if (m.csC > 0 && m.csP > 0) return { C: m.csC, p: m.csP };
+  const g = m.group || MATERIALS[m.key]?.group || '', cat = m.cat || MATERIALS[m.key]?.cat;
+  if (/不鏽鋼/.test(g)) return { C: 100, p: 10 };
+  if (/碳鋼|合金鋼|鑄鐵/.test(g)) return { C: 40.4, p: 5 };
+  if (/鋁/.test(g)) return { C: 6500, p: 4 };
+  if (/鎂/.test(g)) return { C: 6500, p: 4 };
+  if (/銅/.test(g)) return { C: 1e4, p: 4 };
+  if (/鈦|鎳/.test(g)) return { C: 1e5, p: 3 };
+  if (cat === 'plastic') return { C: 50, p: 3.5 };
+  if (cat === 'rubber') return { C: 0, p: 0 };
+  return { C: 40.4, p: 5 };
+}
+
+/** 落下地面材質：k = 等效彈性層勁度 E/厚度 [N/mm³]、t = 可壓縮厚度 [mm]、zeta = 阻尼比（典型值，僅供比較） */
+export const GROUNDS = {
+  rigid: { name: '理想剛性地面（最嚴苛）', k: 0, t: 0, zeta: 0 },
+  steel: { name: '鋼板／大理石', k: 2000, t: 0, zeta: 0.02 },
+  concrete: { name: '水泥地', k: 300, t: 0, zeta: 0.03 },
+  tile: { name: '磁磚地（含黏著層）', k: 150, t: 0, zeta: 0.04 },
+  wood: { name: '木地板（IEC 60068-2-31 常用）', k: 25, t: 0, zeta: 0.06 },
+  vinyl: { name: '塑膠地磚／PVC 地板', k: 8, t: 3, zeta: 0.1 },
+  carpet: { name: '地毯', k: 0.1, t: 8, zeta: 0.3 },
+  foam: { name: 'EPE 泡棉（包裝緩衝）', k: 0.02, t: 20, zeta: 0.35 },
+  custom: { name: '自訂', k: 25, t: 0, zeta: 0.05 },
+};

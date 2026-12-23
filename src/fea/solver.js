@@ -1,7 +1,7 @@
 // 通用靜力求解器：線彈性 / J2 彈塑性（Newton-Raphson、負載增量、自動減步）
 // 單位：mm、N、MPa
 import { ELEMENTS, precomputeGeometry } from './elements.js';
-import { updateJ2, elasticD, hardeningTable, vonMises, neoHookean } from './plasticity.js';
+import { updateJ2, elasticD, hardeningTable, vonMises, neoHookean, orthoD } from './plasticity.js';
 import { subspaceEigen } from './eigen.js';
 import { skylineFactor } from './skyline.js';
 
@@ -338,9 +338,12 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   act.forEach((e, i) => actElems.set(elems.subarray(e * nen, e * nen + nen), i * nen));
   const geo = precomputeGeometry(mesh.type, mesh.nodes, actElems);
   if (geo.bad) warnings.push(`${geo.bad} 個元素的 Jacobian 為負或零（網格品質不佳），結果可能失真`);
+  // 正交異向材料（玻纖／複合材料）：D 依材料主軸旋轉到全域；只支援線彈性（彈塑性時該零件仍以彈性計算）
   const mats = materials.map((m) => ({
-    E: m.E, nu: m.nu, D: elasticD(m.E, m.nu), tab: plastic && !m.hyper ? hardeningTable(m) : null, sy: m.sy, hyper: !!m.hyper,
+    E: m.E, nu: m.nu, D: m.ortho ? orthoD(m.ortho) : elasticD(m.E, m.nu), tab: plastic && !m.hyper && !m.ortho ? hardeningTable(m) : null, sy: m.sy, hyper: !!m.hyper, ortho: !!m.ortho,
   }));
+  if (plastic && materials.some((m) => m.ortho)) warnings.push('正交異向材料只支援線彈性：彈塑性分析中這些零件以彈性計算');
+  if (nlgeom && materials.some((m) => m.ortho)) warnings.push('大變形分析中，正交異向材料主軸不隨轉動更新（小轉動近似）');
   // 熱應變：ε_th = α·ΔT（積分點以形狀函數內插節點溫差），隨負載因子 λ 線性施加
   const thermal = setup.thermalLoad || null;
   const Ng = thermal ? el.gauss.map((g) => el.N(g, new Float64Array(nen))) : null;
@@ -388,6 +391,84 @@ export function solveStatic(mesh, setup, progress = () => {}) {
     }
   }
   const Bm = bbarOn ? new Float64Array(6 * 3 * nen) : null;
+  // ---------- 實體殼（HEX8 非協調模式，Wilson–Taylor / C3D8I）：薄壁 1 層即可正確承受彎曲 ----------
+  // 每個元素加 9 個內部自由度（u,v,w 各 3 個泡泡模式 1−ξ²），靜態凝聚後只保留 24 個節點自由度
+  const inc = mesh.type === 'hex8' && !!mesh.incompatible && !plastic && !nlgeom && !thermal;
+  if (mesh.incompatible && !inc) warnings.push('實體殼（HEX8 非協調）只支援線彈性：彈塑性／大變形／熱應力改以一般 HEX8 計算（彎曲偏硬）');
+  let incKc = null, incR = null, incG = null;
+  if (inc) {
+    incKc = new Float64Array(nA * 576); incR = new Float64Array(nA * 216); incG = new Float64Array(nA * ng * 9);
+    const dN0 = el.dN([0, 0, 0], new Float64Array(24));
+    const K = new Float64Array(33 * 33), Bf = new Float64Array(6 * 33), DBf = new Float64Array(6 * 33);
+    for (let ai = 0; ai < nA; ai++) {
+      const on = ai * nen, D = mats[elemPart[act[ai]]].D;
+      // 元素中心 Jacobian
+      const J = new Float64Array(9);
+      for (let a = 0; a < 8; a++) { const p = 3 * actElems[on + a]; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) J[3 * i + j] += mesh.nodes[p + i] * dN0[3 * a + j]; }
+      const det0 = J[0] * (J[4] * J[8] - J[5] * J[7]) - J[1] * (J[3] * J[8] - J[5] * J[6]) + J[2] * (J[3] * J[7] - J[4] * J[6]);
+      const Ji = [(J[4] * J[8] - J[5] * J[7]) / det0, (J[2] * J[7] - J[1] * J[8]) / det0, (J[1] * J[5] - J[2] * J[4]) / det0, (J[5] * J[6] - J[3] * J[8]) / det0, (J[0] * J[8] - J[2] * J[6]) / det0, (J[2] * J[3] - J[0] * J[5]) / det0, (J[3] * J[7] - J[4] * J[6]) / det0, (J[1] * J[6] - J[0] * J[7]) / det0, (J[0] * J[4] - J[1] * J[3]) / det0];
+      K.fill(0);
+      for (let g = 0; g < ng; g++) {
+        const gi = ai * ng + g, w = geo.wdet[gi], xi = el.gauss[g];
+        const dn = geo.dNdx.subarray(gi * nen * 3, gi * nen * 3 + nen * 3);
+        // 泡泡模式的物理導數：dP_k/dx_i = (det0/det)·Σ_j Ji[j][i]·dP_k/dξ_j，dP_k/dξ_j = −2ξ_k·δ_kj
+        const sc = det0 / (w / el.weights[g]);
+        for (let k = 0; k < 3; k++) for (let i = 0; i < 3; i++) incG[gi * 9 + 3 * k + i] = sc * Ji[3 * k + i] * (-2 * xi[k]);
+        // 擴充 B（6 × 33）：8 個節點 + 3 個泡泡「節點」
+        Bf.fill(0);
+        for (let a = 0; a < 11; a++) {
+          const dx = a < 8 ? dn[3 * a] : incG[gi * 9 + 3 * (a - 8)], dy = a < 8 ? dn[3 * a + 1] : incG[gi * 9 + 3 * (a - 8) + 1], dz = a < 8 ? dn[3 * a + 2] : incG[gi * 9 + 3 * (a - 8) + 2];
+          const j = 3 * a;
+          Bf[j] = dx; Bf[33 + j + 1] = dy; Bf[66 + j + 2] = dz;
+          Bf[99 + j] = dy; Bf[99 + j + 1] = dx;
+          Bf[132 + j + 1] = dz; Bf[132 + j + 2] = dy;
+          Bf[165 + j] = dz; Bf[165 + j + 2] = dx;
+        }
+        for (let k = 0; k < 6; k++) for (let j = 0; j < 33; j++) { let v = 0; for (let m = 0; m < 6; m++) v += D[6 * k + m] * Bf[m * 33 + j]; DBf[k * 33 + j] = v; }
+        for (let i = 0; i < 33; i++) for (let j = 0; j < 33; j++) { let v = 0; for (let k = 0; k < 6; k++) v += Bf[k * 33 + i] * DBf[k * 33 + j]; K[i * 33 + j] += w * v; }
+      }
+      // 凝聚：Kc = Kuu − Kua·Kaa⁻¹·Kau、R = −Kaa⁻¹·Kau
+      const Kaa = new Float64Array(81), X = new Float64Array(9 * 24);
+      for (let i = 0; i < 9; i++) { for (let j = 0; j < 9; j++) Kaa[9 * i + j] = K[(24 + i) * 33 + 24 + j]; for (let j = 0; j < 24; j++) X[24 * i + j] = K[(24 + i) * 33 + j]; }
+      // 高斯消去解 Kaa·Y = Kau
+      for (let c = 0; c < 9; c++) {
+        let p = c; for (let r = c + 1; r < 9; r++) if (Math.abs(Kaa[9 * r + c]) > Math.abs(Kaa[9 * p + c])) p = r;
+        if (p !== c) { for (let j = 0; j < 9; j++) { const t = Kaa[9 * c + j]; Kaa[9 * c + j] = Kaa[9 * p + j]; Kaa[9 * p + j] = t; } for (let j = 0; j < 24; j++) { const t = X[24 * c + j]; X[24 * c + j] = X[24 * p + j]; X[24 * p + j] = t; } }
+        const d = Kaa[9 * c + c];
+        for (let j = 0; j < 9; j++) Kaa[9 * c + j] /= d;
+        for (let j = 0; j < 24; j++) X[24 * c + j] /= d;
+        for (let r = 0; r < 9; r++) if (r !== c) { const f = Kaa[9 * r + c]; if (!f) continue; for (let j = 0; j < 9; j++) Kaa[9 * r + j] -= f * Kaa[9 * c + j]; for (let j = 0; j < 24; j++) X[24 * r + j] -= f * X[24 * c + j]; }
+      }
+      for (let i = 0; i < 9; i++) for (let j = 0; j < 24; j++) incR[ai * 216 + 24 * i + j] = -X[24 * i + j];
+      for (let i = 0; i < 24; i++) for (let j = 0; j < 24; j++) {
+        let v = K[i * 33 + j];
+        for (let k = 0; k < 9; k++) v -= K[i * 33 + 24 + k] * X[24 * k + j];
+        incKc[ai * 576 + 24 * i + j] = v;
+      }
+    }
+  }
+  const ue = new Float64Array(24), alI = new Float64Array(9);
+  const incElem = (ai, on, u, fint, wantK, mat) => {
+    for (let a = 0; a < 8; a++) { const p = 3 * actElems[on + a]; ue[3 * a] = u[p]; ue[3 * a + 1] = u[p + 1]; ue[3 * a + 2] = u[p + 2]; }
+    for (let i = 0; i < 9; i++) { let v = 0; for (let j = 0; j < 24; j++) v += incR[ai * 216 + 24 * i + j] * ue[j]; alI[i] = v; }
+    for (let g = 0; g < ng; g++) {
+      const gi = ai * ng + g, dn = geo.dNdx.subarray(gi * nen * 3, gi * nen * 3 + nen * 3);
+      eps.fill(0);
+      for (let a = 0; a < 11; a++) {
+        const dx = a < 8 ? dn[3 * a] : incG[gi * 9 + 3 * (a - 8)], dy = a < 8 ? dn[3 * a + 1] : incG[gi * 9 + 3 * (a - 8) + 1], dz = a < 8 ? dn[3 * a + 2] : incG[gi * 9 + 3 * (a - 8) + 2];
+        const ux = a < 8 ? ue[3 * a] : alI[3 * (a - 8)], uy = a < 8 ? ue[3 * a + 1] : alI[3 * (a - 8) + 1], uz = a < 8 ? ue[3 * a + 2] : alI[3 * (a - 8) + 2];
+        eps[0] += dx * ux; eps[1] += dy * uy; eps[2] += dz * uz;
+        eps[3] += dy * ux + dx * uy; eps[4] += dz * uy + dy * uz; eps[5] += dz * ux + dx * uz;
+      }
+      updateJ2(mat, eps, ep6.fill(0), 0, sig, ep6, null);
+      alphaN[gi] = 0;
+      epsPN.fill(0, gi * 6, gi * 6 + 6);
+      sigGp.set(sig, gi * 6);
+    }
+    const Kc = incKc.subarray(ai * 576, ai * 576 + 576);
+    for (let i = 0; i < 24; i++) { let v = 0; for (let j = 0; j < 24; j++) v += Kc[24 * i + j] * ue[j]; fint[3 * actElems[on + (i / 3 | 0)] + (i % 3)] += v; }
+    if (wantK) Ke.set(Kc);
+  };
   // ---------- 大變形積分點（Total Lagrangian：Green-Lagrange 應變 E、第二 Piola-Kirchhoff 應力 S） ----------
   const Fg = new Float64Array(9), Sg = new Float64Array(6), BL = nlgeom ? new Float64Array(6 * 3 * nen) : null;
   const gaussNL = (ai, on, g, gi, dn, w, u, fint, wantK, mat) => {
@@ -457,7 +538,8 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       const bbE = bbarOn && bbPart[elemPart[act[ai]]];
       const bb = bbE ? bbArr.subarray(ai * nen * 3, ai * nen * 3 + nen * 3) : null;
       if (bbE) for (let a = 0; a < nen; a++) { const p = 3 * actElems[on + a]; thBar += bb[3 * a] * u[p] + bb[3 * a + 1] * u[p + 1] + bb[3 * a + 2] * u[p + 2]; }
-      for (let g = 0; g < ng; g++) {
+      if (inc) incElem(ai, on, u, fint, wantK, mat);
+      else for (let g = 0; g < ng; g++) {
         const gi = ai * ng + g;
         const dn = geo.dNdx.subarray(gi * nen * 3, gi * nen * 3 + nen * 3);
         const w = geo.wdet[gi];
@@ -688,8 +770,9 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       A = buildCSR(nNode, elems, nen, act, springs, pr);
       prec = null;
     }
-    // 大變形＋強制位移：線性預測步（以上一收斂狀態的切線求內部節點跟隨位移），避免邊界元素被瞬間拉開而發散
-    if (nlgeom && uPre) {
+    // 大變形或彈塑性＋強制位移：線性預測步（以上一收斂狀態的切線求內部節點跟隨位移），
+    // 避免邊界元素被瞬間拉開（大變形發散、彈塑性在錯誤的塑性切線上 Newton 發散）
+    if ((nlgeom || plastic) && uPre) {
       const dup = new Float64Array(nDof);
       let any = false;
       for (let d = 0; d < nDof; d++) if (!free[d] && uPre[d]) { dup[d] = u[d] - uSave[d]; if (dup[d]) any = true; }
@@ -700,7 +783,8 @@ export function solveStatic(mesh, setup, progress = () => {}) {
         const rhs = new Float64Array(nDof);
         for (let d = 0; d < nDof; d++) if (free[d]) rhs[d] = lam * Fe[d] - fint0[d] - y[d];
         const du = new Float64Array(nDof);
-        const res = pcg(A, rhs, du, free, 1e-8, 50000, null, makeFastPrec(A, free));
+        prec = preferDirect || plastic ? makeFastPrec(A, free) : makePreconditioner(A, free);
+        const res = pcg(A, rhs, du, free, 1e-8, 50000, null, prec);
         totalCG += res.iterations;
         for (let d = 0; d < nDof; d++) if (free[d]) u[d] = uSave[d] + du[d];
       }

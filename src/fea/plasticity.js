@@ -18,14 +18,14 @@ export function hardeningTable(m, n = 24) {
   return { ep: Float64Array.from(ep), sy: Float64Array.from(sy) };
 }
 
-function yieldAt(tab, a) {
+export function yieldAt(tab, a, f = 1) {
   const { ep, sy } = tab;
   const n = ep.length;
-  if (a >= ep[n - 1]) return [sy[n - 1], 0]; // 超出表格：理想塑性
+  if (a >= ep[n - 1]) return [f * sy[n - 1], 0]; // 超出表格：理想塑性
   let i = 1;
   while (ep[i] < a) i++;
   const H = (sy[i] - sy[i - 1]) / (ep[i] - ep[i - 1]);
-  return [sy[i - 1] + H * (a - ep[i - 1]), H];
+  return [f * (sy[i - 1] + H * (a - ep[i - 1])), f * H];
 }
 
 export function elasticD(E, nu, out = new Float64Array(36)) {
@@ -55,18 +55,19 @@ export function updateJ2(mat, eps, epsP, alpha, sig, epsPNew, Dt) {
   const s0 = sig[0] - p, s1 = sig[1] - p, s2 = sig[2] - p, s3 = sig[3], s4 = sig[4], s5 = sig[5];
   const snorm = Math.sqrt(s0 * s0 + s1 * s1 + s2 * s2 + 2 * (s3 * s3 + s4 * s4 + s5 * s5));
   const q = Math.sqrt(1.5) * snorm;
-  let [sy, H] = yieldAt(tab, alpha);
+  const rf = mat.rf || 1; // 應變率強化倍率（顯式衝擊用 Cowper–Symonds）
+  let [sy, H] = yieldAt(tab, alpha, rf);
   if (q - sy <= 1e-10 * sy) { if (Dt) Dt.set(D); return alpha; }
 
   // 局部 Newton 求 Δγ
   let dg = 0;
   for (let it = 0; it < 50; it++) {
-    [sy, H] = yieldAt(tab, alpha + dg);
+    [sy, H] = yieldAt(tab, alpha + dg, rf);
     const f = q - 3 * G * dg - sy;
     if (Math.abs(f) < 1e-10 * sy) break;
     dg += f / (3 * G + H);
   }
-  [sy, H] = yieldAt(tab, alpha + dg);
+  [sy, H] = yieldAt(tab, alpha + dg, rf);
   const fac = 1 - (3 * G * dg) / q;
   const s = [s0, s1, s2, s3, s4, s5];
   for (let i = 0; i < 6; i++) sig[i] = s[i] * fac + (i < 3 ? p : 0);
@@ -120,4 +121,70 @@ export function neoHookean(E, nu, F, S, Dt) {
     }
   }
   return J;
+}
+
+/**
+ * 正交異向線彈性 D（全域座標，Voigt [xx, yy, zz, xy, yz, zx]、工程剪應變）
+ * o: { E1, E2, E3, G12, G13, G23, n12, n13, n23, axis: [3]（材料 1 方向，如纖維／流動方向）, axis2?: [3] }
+ */
+export function orthoD(o, out = new Float64Array(36)) {
+  const S = new Float64Array(36);
+  S[0] = 1 / o.E1; S[7] = 1 / o.E2; S[14] = 1 / o.E3;
+  S[1] = S[6] = -o.n12 / o.E1; S[2] = S[12] = -o.n13 / o.E1; S[8] = S[13] = -o.n23 / o.E2;
+  S[21] = 1 / o.G12; S[28] = 1 / o.G23; S[35] = 1 / o.G13;
+  const Dl = inv6(S);
+  // 材料座標軸（列 = 局部軸在全域的分量）
+  const nz = (v) => { const l = Math.hypot(...v) || 1; return v.map((x) => x / l); };
+  const a1 = nz(o.axis || [1, 0, 0]);
+  let t = o.axis2 ? nz(o.axis2) : Math.abs(a1[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  const dt = t[0] * a1[0] + t[1] * a1[1] + t[2] * a1[2];
+  let a2 = nz([t[0] - dt * a1[0], t[1] - dt * a1[1], t[2] - dt * a1[2]]);
+  if (!o.axis2) { // 未指定第 2 軸：取與 a1 垂直、最接近全域水平的方向
+    const a3t = nz([a1[1] * t[2] - a1[2] * t[1], a1[2] * t[0] - a1[0] * t[2], a1[0] * t[1] - a1[1] * t[0]]);
+    a2 = a3t;
+  }
+  const a3 = [a1[1] * a2[2] - a1[2] * a2[1], a1[2] * a2[0] - a1[0] * a2[2], a1[0] * a2[1] - a1[1] * a2[0]];
+  const Q = [a1, a2, a3];
+  // 應變轉換 Tε：ε_local = Tε·ε_global（數值建立）
+  const V = [[0, 0], [1, 1], [2, 2], [0, 1], [1, 2], [0, 2]];
+  const T = new Float64Array(36);
+  for (let J = 0; J < 6; J++) {
+    const e = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+    const [k, l] = V[J];
+    if (k === l) e[k][k] = 1; else { e[k][l] = 0.5; e[l][k] = 0.5; }
+    for (let I = 0; I < 6; I++) {
+      const [i, j] = V[I];
+      let s = 0;
+      for (let p = 0; p < 3; p++) for (let q = 0; q < 3; q++) s += Q[i][p] * Q[j][q] * e[p][q];
+      T[I * 6 + J] = i === j ? s : 2 * s;
+    }
+  }
+  // D_g = Tεᵀ·D_l·Tε
+  for (let i = 0; i < 6; i++) for (let j = 0; j < 6; j++) {
+    let s = 0;
+    for (let k = 0; k < 6; k++) for (let m = 0; m < 6; m++) s += T[k * 6 + i] * Dl[k * 6 + m] * T[m * 6 + j];
+    out[i * 6 + j] = s;
+  }
+  return out;
+}
+
+function inv6(M) {
+  const n = 6, A = Array.from({ length: n }, (_, i) => [...Array.from(M.subarray(i * n, i * n + n)), ...Array.from({ length: n }, (_, j) => (i === j ? 1 : 0))]);
+  for (let c = 0; c < n; c++) {
+    let p = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+    [A[c], A[p]] = [A[p], A[c]];
+    const d = A[c][c];
+    for (let j = 0; j < 2 * n; j++) A[c][j] /= d;
+    for (let r = 0; r < n; r++) if (r !== c) { const f = A[r][c]; if (f) for (let j = 0; j < 2 * n; j++) A[r][j] -= f * A[c][j]; }
+  }
+  const out = new Float64Array(36);
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) out[i * n + j] = A[i][n + j];
+  return out;
+}
+
+/** 由等向值估計短玻纖強化塑膠的正交異向常數（流動方向 1 = 標稱 E；橫向約 0.55E；厚度方向同橫向） */
+export function orthoFromIso(m, ratio = 0.55) {
+  const E1 = m.E, E2 = ratio * m.E, nu = m.nu;
+  return { E1, E2, E3: E2, G12: E2 / (2 * (1 + nu)) * 1.1, G13: E2 / (2 * (1 + nu)) * 1.1, G23: E2 / (2 * (1 + 0.45)), n12: nu, n13: nu, n23: 0.45, axis: [1, 0, 0] };
 }

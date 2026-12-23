@@ -11,12 +11,14 @@
     <div class="brand">MecSim <span>結構分析・線性／彈塑性</span></div>
     <div class="seg page-tabs" id="pageTabs"><button data-page="fea" class="on">🧊 結構模擬</button><button data-page="ins3d">📌 插入模擬</button><button data-page="thermal">🔥 熱流模擬</button><button data-page="ins">🧮 解析估算</button></div>
     <input id="projName" class="proj-name" type="text" value="未命名專案" title="專案名稱（儲存與報告的預設檔名）" />
+    <select id="unitSys" class="unit-sel" title="結果顯示單位（輸入值仍為 mm、N、MPa、°C）"><option value="si">SI：mm・N・MPa・°C</option><option value="us">英制：in・lbf・psi・°F</option></select>
     <div class="top-actions">
       <label class="btn ghost" title="開啟 .mecsim 專案檔">📂 開啟<input id="fileProj" type="file" accept=".mecsim,.json" hidden /></label>
       <button id="btnSave" class="btn ghost" title="儲存專案（Ctrl+S）">💾 儲存</button>
       <button id="btnUndo" class="btn ghost" title="復原（Ctrl+Z）" disabled>↶</button>
       <button id="btnRedo" class="btn ghost" title="重做（Ctrl+Y）" disabled>↷</button>
       <button id="btnPdf" class="btn ghost" title="匯出 PDF 報告">📄 存 PDF</button>
+      <button id="btnBrand" class="btn ghost" title="報告模板：公司名稱、Logo、作者、報告編號、頁尾、主色">⚙</button>
       <span class="tb-sep fea-only"></span>
       <label class="btn fea-only">匯入 STEP<input id="fileStep" type="file" accept=".step,.stp" multiple hidden /></label>
       <button id="btnDemoElec" class="btn ghost thermal-top">通電示範（銅排）</button>
@@ -44,6 +46,19 @@
           <label>ν 蒲松比<input id="matNu" type="number" step="0.01" min="0" max="0.49" /></label>
           <label>σy 降伏強度 [MPa]<input id="matSy" type="number" step="any" /></label>
           <label>σu 抗拉強度 [MPa]<input id="matSu" type="number" step="any" /></label>
+          <label class="check full mech-mat" title="玻纖強化塑膠（射出流動方向較硬）、複合材料、木材等：三個主軸方向勁度不同（線彈性）"><input id="matOrtho" type="checkbox" /> 正交異向（玻纖／複合材料）</label>
+          <div class="full grid3" id="orthoBox" hidden>
+            <label>主軸 1（纖維／流動方向）<select id="oAxis"><option value="1,0,0">X</option><option value="0,1,0">Y</option><option value="0,0,1">Z</option></select></label>
+            <label>E1 [GPa]<input id="oE1" type="number" step="any" min="0" /></label>
+            <label>E2 [GPa]<input id="oE2" type="number" step="any" min="0" /></label>
+            <label>E3 [GPa]<input id="oE3" type="number" step="any" min="0" /></label>
+            <label>G12 [GPa]<input id="oG12" type="number" step="any" min="0" /></label>
+            <label>G13 [GPa]<input id="oG13" type="number" step="any" min="0" /></label>
+            <label>G23 [GPa]<input id="oG23" type="number" step="any" min="0" /></label>
+            <label>ν12<input id="on12" type="number" step="0.01" min="0" max="0.49" /></label>
+            <label>ν13<input id="on13" type="number" step="0.01" min="0" max="0.49" /></label>
+            <label>ν23<input id="on23" type="number" step="0.01" min="0" max="0.49" /></label>
+          </div>
           <label>ρ 密度 [kg/m³]<input id="matRho" type="number" step="any" /></label>
           <label class="thermal-only">k 熱傳導係數 [W/m·K]<input id="matK" type="number" step="any" /></label>
           <label class="thermal-only">cp 比熱 [J/kg·K]<input id="matCp" type="number" step="any" /></label>
@@ -121,6 +136,7 @@
           <label class="full noins">網格方法<select id="meshMethod">
             <option value="hex20">六面體 HEX20（貼體二次元素，建議）</option>
             <option value="hex8">六面體 HEX8（貼體一次元素）</option>
+            <option value="hex8i">實體殼 HEX8I（非協調模式：薄壁件 1 層即可，線彈性最快）</option>
             <option value="tet">四面體 TET10（fTetWild）</option>
           </select></label>
           <label>元素尺寸 [mm]<input id="meshSize" type="number" step="any" min="0" placeholder="自動" /></label>
@@ -169,10 +185,18 @@
           <label class="harm-only fea-sim-only">頻率下限 [Hz]<input id="hFmin" type="number" step="any" min="0" value="0" /></label>
           <label class="harm-only fea-sim-only">頻率上限 [Hz]<input id="hFmax" type="number" step="any" min="0" placeholder="自動" /></label>
           <label class="drop-only fea-sim-only">落下高度 [mm]<input id="dropH" type="number" step="any" min="0" value="1000" /></label>
-          <label class="drop-only fea-sim-only">落下姿勢（撞擊面）<select id="dropDir"><option value="0,0,-1">底面朝下（−Z）</option><option value="0,0,1">頂面朝下（+Z）</option><option value="-1,0,0">−X 面</option><option value="1,0,0">+X 面</option><option value="0,-1,0">−Y 面</option><option value="0,1,0">+Y 面</option><option value="-1,0,-1">邊角（−X−Z 稜邊）</option><option value="-1,-1,-1">角落（−X−Y−Z 角）</option></select></label>
+          <label class="drop-only fea-sim-only">落下姿勢（撞擊面）<select id="dropDir"><option value="0,0,-1">底面朝下（−Z）</option><option value="0,0,1">頂面朝下（+Z）</option><option value="-1,0,0">−X 面</option><option value="1,0,0">+X 面</option><option value="0,-1,0">−Y 面</option><option value="0,1,0">+Y 面</option><option value="-1,0,-1">邊角（−X−Z 稜邊）</option><option value="-1,-1,-1">角落（−X−Y−Z 角）</option><option value="custom">自訂傾斜角度…</option></select></label>
+          <label class="drop-only dropc-only fea-sim-only">繞 X 軸傾斜 [°]<input id="dropAx" type="number" step="any" value="15" /></label>
+          <label class="drop-only dropc-only fea-sim-only">繞 Y 軸傾斜 [°]<input id="dropAy" type="number" step="any" value="0" /></label>
+          <label class="drop-only fea-sim-only">地面材質<select id="dropGround"></select></label>
+          <label class="drop-only groundc-only fea-sim-only">地面勁度 k [N/mm³]<input id="groundK" type="number" step="any" min="0" value="25" /></label>
+          <label class="drop-only groundc-only fea-sim-only">可壓縮厚度 [mm]（0 = 不限）<input id="groundT" type="number" step="any" min="0" value="0" /></label>
+          <label class="drop-only groundc-only fea-sim-only">地面阻尼比 ζ<input id="groundZ" type="number" step="any" min="0" value="0.05" /></label>
           <label class="drop-only fea-sim-only">地面摩擦係數 μ<input id="dropMu" type="number" step="any" min="0" value="0.3" /></label>
           <label class="imp-only fea-sim-only">模擬時間 [ms]<input id="impTime" type="number" step="any" min="0" placeholder="自動" /></label>
           <label class="check imp-only fea-sim-only" style="align-self:end"><input id="impPlastic" type="checkbox" /> 彈塑性（看永久變形）</label>
+          <label class="check imp-only fea-sim-only" title="Cowper–Symonds：高速撞擊時材料降伏強度提高（需勾選彈塑性）"><input id="impRate" type="checkbox" checked /> 應變率效應（高速變硬）</label>
+          <label class="imp-only fea-sim-only" title="小元素拖慢顯式計算；指定目標時間步後，小於此值的元素加大密度（附加質量建議 ≤ 5%）">質量縮放：目標 Δt [µs]<input id="impMs" type="number" step="any" min="0" placeholder="不使用" /></label>
           <div class="full note imp-only fea-sim-only" style="color:var(--text-dim);font-size:11px" id="impNote"></div>
           <label class="tr-only fea-sim-only">負載時間變化<select id="trProf"><option value="step">突加（步階）</option><option value="halfsine">半正弦脈衝（衝擊）</option><option value="pulse">矩形脈衝</option><option value="ramp">線性上升</option></select></label>
           <label class="tr-only fea-sim-only">脈衝／上升時間 [ms]<input id="trTd" type="number" step="any" min="0" placeholder="自動" /></label>
@@ -225,6 +249,7 @@
             <option value="uy">位移 Uy [mm]</option>
             <option value="uz">位移 Uz [mm]</option>
             <option value="pe">等效塑性應變 PEEQ</option>
+            <option value="dmg">破裂指標（≥ 1 可能破裂）</option>
             <option value="life">疲勞壽命 log₁₀(N)</option>
             <option value="fsf">疲勞安全係數</option>
             <option value="cp">接觸壓力 [MPa]</option>
@@ -245,7 +270,9 @@
         <div class="fatigue-box">
         <div class="subhead">疲勞壽命（高週疲勞估算）</div>
         <div class="grid2">
-          <label>負載比 R = σmin/σmax<select id="fatR"><option value="0">0（單向脈動）</option><option value="-1">−1（完全反覆）</option><option value="0.5">0.5</option></select></label>
+          <label>負載比 R = σmin/σmax<select id="fatR"><option value="0">0（單向脈動）</option><option value="-1">−1（完全反覆）</option><option value="0.5">0.5</option><option value="va">變幅負載歷程（雨流計數）</option></select></label>
+          <label class="full fat-va" hidden>負載歷程（負載倍率序列，1 = 目前分析的負載；逗號或換行分隔）<textarea id="fatHist" rows="3" style="width:100%;font-family:monospace">0, 1, -0.3, 0.8, 0.1, 1.2, -0.5, 0.6, 0</textarea></label>
+          <label class="fat-va" hidden>歷程重複次數（目標）<input id="fatRep" type="number" step="any" min="1" value="10000" /></label>
           <label>表面／尺寸修正係數<input id="fatKf" type="number" step="0.05" min="0.1" max="1" value="0.8" /></label>
           <div class="full" id="fatInfo" style="font-size:11px;color:var(--text)"></div>
           <div class="full note" style="color:var(--text-dim);font-size:11px">以目前結果為循環負載的最大值，Goodman 平均應力修正＋S-N 曲線（10³ 次：0.9σu；耐久限：鋼／鈦 0.5σu@10⁶、其他金屬 0.4σu@5×10⁸、塑膠 0.3σu@10⁷，乘上修正係數）。僅供初步估算。</div>
@@ -387,6 +414,40 @@
       <div class="card wide method" id="insMethod"></div>
     </section>
   </main>
+  <div id="cmpDlg" class="modal" hidden>
+    <div class="dlg cmp-dlg">
+      <h4 id="cmpTitle">結果並排比較</h4>
+      <div class="cmp-row"><figure><figcaption id="cmpCapA"></figcaption><img id="cmpImgA" /></figure><figure><figcaption id="cmpCapB"></figcaption><img id="cmpImgB" /></figure></div>
+      <div id="cmpLegend" class="cmp-legend"></div>
+      <div id="cmpTable"></div>
+      <div class="btn-row dlg-btns">
+        <label class="check" style="margin-right:auto"><input id="cmpShared" type="checkbox" checked /> 共用色階</label>
+        <button type="button" class="btn ghost" id="cmpRefresh" title="先關閉視窗調整 3D 視角或顯示量，再按此更新">以目前視角／顯示量更新</button>
+        <button type="button" class="btn" id="cmpClose">關閉</button>
+      </div>
+    </div>
+  </div>
+  <div id="brandDlg" class="modal" hidden>
+    <form class="dlg" id="brandForm" style="width:min(520px,92vw)">
+      <h4>報告模板</h4>
+      <div class="grid2">
+        <label class="full">公司／單位名稱<input id="bCompany" type="text" placeholder="（空白 = MecSim）" /></label>
+        <label>分析者<input id="bAuthor" type="text" /></label>
+        <label>審核<input id="bReviewer" type="text" /></label>
+        <label>報告編號<input id="bNo" type="text" placeholder="例：RPT-2026-001" /></label>
+        <label>主色<input id="bColor" type="color" value="#16324f" /></label>
+        <label class="full">頁尾文字<input id="bFooter" type="text" placeholder="例：機密文件，僅供內部使用" /></label>
+        <label class="full">Logo 圖檔（PNG／JPG，建議橫式）<input id="bLogo" type="file" accept="image/*" /></label>
+        <div class="full" id="bLogoPrev" style="min-height:40px"></div>
+      </div>
+      <div class="dlg-hint">設定存在此瀏覽器，套用到之後產生的所有 PDF 報告（結構、熱流、插入）。</div>
+      <div class="btn-row dlg-btns">
+        <button type="button" class="btn ghost" id="bClearLogo">移除 Logo</button>
+        <button type="button" class="btn ghost" id="bCancel">取消</button>
+        <button type="submit" class="btn">儲存</button>
+      </div>
+    </form>
+  </div>
   <div id="nameDlg" class="modal" hidden>
     <form class="dlg" id="nameForm">
       <h4 id="dlgTitle">儲存</h4>
