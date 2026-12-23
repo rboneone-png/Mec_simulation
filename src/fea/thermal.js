@@ -286,6 +286,12 @@ export function buildThermalLoads(mesh, bcs) {
         const c = natConvCoef(face.soup, bc.gdir || [0, 0, -1], bc.Tinf ?? 25);
         mesh.mapFace(face, (nw, area) => tris.push({ nw, area, c }));
       }
+    } else if (bc.type === 'conv' && bc.forced) {
+      // 強制對流：依風速與各面尺寸求 h（不隨溫差變化）
+      for (const face of bc.faces) {
+        const hf = forcedConvCoef(face.soup, bc.vel ?? 2, bc.Lc || 0, bc.Tinf ?? 25);
+        mesh.mapFace(face, (nw, area) => tris.push({ nw, area, hf }));
+      }
     } else for (const face of bc.faces) mesh.mapFace(face, (nw, area, n) => tris.push({ nw, area }));
     if (!tris.length) { warnings.push(`邊界條件「${bc.name}」對應不到網格節點（面太小或網格太粗）`); continue; }
     const Atot = tris.reduce((s, t) => s + t.area, 0);
@@ -305,8 +311,8 @@ export function buildThermalLoads(mesh, bcs) {
     } else if (bc.type === 'conv' && bc.auto) {
       for (const t of tris) for (const [n, w] of pos(t.nw)) { acCoef[n] += t.c * 1e-6 * t.area * w; acTa[n] = bc.Tinf ?? 25; }
     } else if (bc.type === 'conv') {
-      const h = (bc.h || 0) * 1e-6; // W/m²K → W/mm²K
-      for (const t of tris) for (const [n, w] of pos(t.nw)) { convDiag[n] += h * t.area * w; convRhs[n] += h * t.area * w * (bc.Tinf ?? 20); }
+      const h0 = (bc.h || 0) * 1e-6; // W/m²K → W/mm²K
+      for (const t of tris) { const h = t.hf !== undefined ? t.hf * 1e-6 : h0; for (const [n, w] of pos(t.nw)) { convDiag[n] += h * t.area * w; convRhs[n] += h * t.area * w * (bc.Tinf ?? 20); } }
     }
   }
   // 固定溫度節點不參與對流（已知）
@@ -338,6 +344,27 @@ export function natConvCoef(soup, gdir, Tinf = 25) {
   L = Math.max(L, 5) / 1000; // m
   const k = 0.0262, nu = 1.57e-5, alpha = 2.22e-5, beta = 1 / (Tinf + 273.15);
   return ((C * k) / L) * Math.pow((9.81 * beta * L ** 3) / (nu * alpha), 0.25);
+}
+
+/**
+ * 空氣強制對流（平板關聯式）：h [W/m²K]
+ * L：流動方向長度 [mm]（0 = 取面外框最大尺寸）；層流 Nu = 0.664·Re^½·Pr^⅓，紊流 Nu = (0.037·Re^0.8 − 871)·Pr^⅓
+ */
+export function forcedConvCoef(soup, v, Lmm = 0, Tinf = 25) {
+  let L = Lmm;
+  if (!(L > 0)) {
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < soup.length; i += 3) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], soup[i + k]); hi[k] = Math.max(hi[k], soup[i + k]); }
+    L = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+  }
+  return forcedH(v, L, Tinf);
+}
+export function forcedH(v, Lmm, Tinf = 25) {
+  const L = Math.max(Lmm, 1) / 1000, T = Tinf + 273.15;
+  const k = 0.0241 * (T / 273.15) ** 0.81, nu = 1.33e-5 * (T / 273.15) ** 1.75, Pr = 0.71; // 空氣物性（隨溫度）
+  const Re = (Math.max(v, 0) * L) / nu;
+  const Nu = Re < 5e5 ? 0.664 * Math.sqrt(Re) * Math.cbrt(Pr) : (0.037 * Re ** 0.8 - 871) * Math.cbrt(Pr);
+  return (Nu * k) / L;
 }
 
 /** 體積發熱：總功率 P [W] 依體積均勻分布於指定零件（∫N dV 一致性分配） */

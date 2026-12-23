@@ -207,6 +207,8 @@
           <div class="full note eigen-only fea-sim-only" style="color:var(--text-dim);font-size:11px" id="eigenNote"></div>
           <label class="fea-sim-only noimp">負載倍率<input id="loadFactor" type="number" step="any" min="0" value="1" /></label>
           <label class="steps-only fea-sim-only">負載步數<input id="nSteps" type="number" step="1" min="1" max="100" value="10" /></label>
+          <label class="plastic-only fea-sim-only" title="移動硬化：降伏面隨塑性變形移動，反向加載時提早降伏（Bauschinger 效應），反覆負載（卡扣反覆插拔、振動）請用此項">硬化模型<select id="hardening"><option value="iso">等向硬化（單向加載）</option><option value="kinematic">移動硬化（反覆負載）</option></select></label>
+          <label class="plastic-only fea-sim-only" title="負載倍率的變化歷程；每段使用上面的負載步數">負載歷程<select id="loadPath"><option value="">單調加載 0 → 1</option><option value="0,1,0">加載後卸載 0 → 1 → 0（看殘留變形）</option><option value="0,1,-1,0">完全反覆 0 → 1 → −1 → 0</option><option value="0,1,-1,1,-1,0">反覆 2 次</option><option value="0,1,0,1,0">脈動 2 次 0 → 1 → 0 → 1 → 0</option></select></label>
           <label class="noimp">線性求解容許誤差<select id="tol"><option value="1e-5">1e-5</option><option value="1e-6" selected>1e-6</option><option value="1e-7">1e-7</option></select></label>
         </div>
         <div class="btn-row" style="margin-top:10px">
@@ -252,6 +254,7 @@
             <option value="uz">位移 Uz [mm]</option>
             <option value="pe">等效塑性應變 PEEQ</option>
             <option value="dmg">破裂指標（≥ 1 可能破裂）</option>
+            <option value="dens">拓撲最佳化密度（1 = 保留）</option>
             <option value="life">疲勞壽命 log₁₀(N)</option>
             <option value="fsf">疲勞安全係數</option>
             <option value="cp">接觸壓力 [MPa]</option>
@@ -317,6 +320,20 @@
         <div class="subhead">工況比較</div>
         <div class="btn-row"><button id="btnCase" class="btn sm">＋ 目前結果存為工況</button></div>
         <div id="caseList"></div>
+        <div class="subhead fea-sim-only adv-tools">進階工具（結構靜力）</div>
+        <div class="grid2 fea-sim-only adv-tools" style="font-size:12px">
+          <div class="full btn-row"><button id="btnConv" class="btn sm" title="以較細網格（0.65 倍）重算並比較，判斷結果是否已收斂">網格收斂檢查</button></div>
+          <label>目標搜尋：調整參數<select id="gsParam"></select></label>
+          <label>使結果<select id="gsMetric"><option>最小安全係數</option><option>最大 σvm</option><option>最大位移</option></select></label>
+          <label>等於<input id="gsTarget" type="number" step="any" value="2" /></label>
+          <div class="btn-row" style="align-self:end"><button id="btnGoal" class="btn sm">開始搜尋</button></div>
+          <label title="長時間受力的塑膠：依等時模數（creep modulus）估算變形隨時間增加（力控制）或應力鬆弛（位移控制）">潛變：受力時間 [h]<input id="crHours" type="number" step="any" min="0.01" value="1000" /></label>
+          <div class="btn-row" style="align-self:end"><button id="btnCreep" class="btn sm">潛變分析</button></div>
+          <label title="SIMP 法：在保留材料比例下，找出最能承受目前負載的材料分佈（受力、拘束處的元素保留）">拓撲最佳化：保留體積 [%]<input id="toVol" type="number" step="any" min="5" max="95" value="40" /></label>
+          <label>迭代次數<input id="toIter" type="number" step="1" min="5" max="100" value="30" /></label>
+          <div class="full btn-row"><button id="btnTopo" class="btn sm">拓撲最佳化</button></div>
+          <div class="full" id="advOut"></div>
+        </div>
         <div class="btn-row">
           <button id="btnShot" class="btn sm ghost">截圖 PNG</button>
           <button id="btnCsv" class="btn sm ghost">匯出 CSV</button>

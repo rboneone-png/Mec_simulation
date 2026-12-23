@@ -7,6 +7,7 @@ import { buildLoads } from './fea/bc.js';
 import { solveStatic } from './fea/solver.js';
 import { explicitImpactAsync } from './fea/explicit.js';
 import { getPool, poolReason } from './fea/explicit-pool.js';
+import { topoOptimize } from './fea/topo.js';
 import { ELEMENTS, precomputeGeometry } from './fea/elements.js';
 import { detectInterfaces, applyInterfaces } from './fea/contact.js';
 import { meshSeparately } from './fea/mesh-separate.js';
@@ -84,6 +85,16 @@ self.onmessage = async (e) => {
       r.warnings = [...w1, ...r.warnings];
       if (work0 > 6e4 && !pool) r.warnings.push(`多執行緒未啟用：${poolReason || '不明原因'}（改用單執行緒）`);
       r.totalLoad = [0, 0, 0];
+      post({ id, type: 'done', result: r });
+    } else if (cmd === 'topo') {
+      if (!mesh) throw new Error('請先產生網格');
+      if (mesh.separate) throw new Error('拓撲最佳化需要一般（共用介面）網格，請重新產生網格');
+      const work = { type: mesh.type, incompatible: mesh.incompatible, nodes: mesh.nodes, elems: mesh.elems, elemPart: mesh.elemPart, mapFace: mesh.mapFace };
+      const { fixed, F, total, warnings: w1, uPre } = buildLoads(work, data.bcs);
+      if (data.body && data.body.length) { const rho = data.setup.materials.map((m) => m.rho || 0); const body = bodyForces(work, rho, data.body); for (let i = 0; i < F.length; i++) F[i] += body.F[i]; }
+      const r = topoOptimize(work, { ...data.setup, plastic: false, nlgeom: false, eigen: null, fixed, F, uPre, h: mesh.info?.size || 1 }, data.topo, progress);
+      r.warnings = [...w1, ...r.warnings];
+      r.totalLoad = total;
       post({ id, type: 'done', result: r });
     } else if (cmd === 'solve') {
       if (!mesh) throw new Error('請先產生網格');

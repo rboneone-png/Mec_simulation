@@ -17,6 +17,8 @@ import { packData, unpackData } from '../src/project.js';
 import { bodyForces, G0 } from '../src/fea/bodyload.js';
 import { explicitImpact, G_ACC } from '../src/fea/explicit.js';
 import { rainflow, blockDamage, snLife, goodman } from '../src/fatigue.js';
+import { topoOptimize } from '../src/fea/topo.js';
+import { forcedH } from '../src/fea/thermal.js';
 
 const require = createRequire(import.meta.url);
 const occt = await require('occt-import-js')();
@@ -248,6 +250,65 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   console.log(`${okQ ? '✔' : '✘'}   頻率響應：第 1 共振放大 ${(pk / Math.abs(E.resp.static)).toFixed(2)} 倍（≈ 1/(2ζ) = 25 × 模態參與比例）`);
   const rt = solveStatic(mesh, { materials: [st], fixed: ld.fixed, F: ld.F, tol: 1e-10, eigen: { kind: 'transient', zeta: 0, time: 3 / f1, steps: 300, profile: 'step' } });
   check('  暫態：突加負載（無阻尼）動態放大係數 = 2', rt.eigen.peak / rt.eigen.resp.static, 2, 0.03);
+}
+
+// ---------- 1e5. 移動硬化與循環負載 ----------
+{
+  console.log('\n[移動硬化] 純剪：加載超過降伏後反向，Bauschinger 效應（反向降伏於 τmax − 2τy；等向硬化為 −τmax）');
+  const { updateJ2, elasticD, hardeningTable, kinematicH } = await import('../src/fea/plasticity.js');
+  const m0 = { E: 200000, nu: 0.3, sy: 250, su: 400, eu: 0.18 };
+  const tab = hardeningTable(m0);
+  const mk = { ...m0, D: elasticD(m0.E, m0.nu), tab, kin: true, Hk: kinematicH(tab) };
+  const G = m0.E / 2.6, ty = 250 / Math.sqrt(3);
+  const path = (mat) => {
+    let ep = new Float64Array(6), al = 0;
+    const sig = new Float64Array(6), epn = new Float64Array(6);
+    const g1 = (3 * ty) / G; // 加載到 3 倍降伏剪應變
+    let tmax = 0, trev = null;
+    const N = 300;
+    for (let i = 1; i <= 2 * N; i++) {
+      const g = i <= N ? (g1 * i) / N : g1 - (2 * g1 * (i - N)) / N;
+      const prevAl = al;
+      al = updateJ2(mat, new Float64Array([0, 0, 0, g, 0, 0]), ep, al, sig, epn, null);
+      ep = Float64Array.from(epn);
+      if (i === N) tmax = sig[3];
+      if (i > N && trev === null && al > prevAl + 1e-12) trev = sig[3];
+    }
+    return { tmax, trev };
+  };
+  const K = path(mk), I = path({ ...m0, D: mk.D, tab });
+  check('  移動硬化：反向降伏剪應力 = τmax − 2τy', K.trev, K.tmax - 2 * ty, 0.02);
+  check('  等向硬化：反向降伏剪應力 = −τmax', I.trev, -I.tmax, 0.02);
+  console.log('[循環負載] 懸臂樑端點負載 0 → +P → −P → 0（彈塑性、移動硬化），每段 4 步：負載歷程正確、結束時有殘留變形');
+  const mesh = hexMesh(beam, { size: 5, order: 2 });
+  const P = 2500;
+  const ld = buildLoads(mesh, [{ name: 'fix', type: 'fixed', faces: [faceAt(beam[0], 0, -1)] }, { name: 'F', type: 'force', vector: [0, 0, -P], faces: [faceAt(beam[0], 0, 1)] }]);
+  const rc = solveStatic(mesh, { materials: [steel], fixed: ld.fixed, F: ld.F, plastic: true, hardening: 'kinematic', steps: 4, loadPath: [0, 1, -1, 0], tol: 1e-8 });
+  const lams = rc.steps.map((s2) => +s2.lambda.toFixed(3));
+  const okC = rc.steps.length === 12 && lams[3] === 1 && lams[7] === -1 && lams[11] === 0 && rc.steps[11].maxPE > 0;
+  if (!okC) failed++;
+  console.log(`${okC ? '✔' : '✘'}   λ 歷程 ${lams.join(', ')}；最終 PEEQ ${rc.steps[11].maxPE.toExponential(2)}`);
+}
+
+// ---------- 1e6. 拓撲最佳化、強制對流 ----------
+{
+  console.log('\n[拓撲最佳化] 懸臂樑（SIMP，體積 50%）：柔度單調下降並收斂、體積符合限制、密度趨向 0／1');
+  const mesh = hexMesh(beam, { size: 5, order: 1 });
+  const ld = buildLoads(mesh, [{ name: 'fix', type: 'fixed', faces: [faceAt(beam[0], 0, -1)] }, { name: 'F', type: 'force', vector: [0, 0, -100], faces: [faceAt(beam[0], 0, 1)] }]);
+  const t0 = Date.now();
+  const r = topoOptimize(mesh, { materials: [steel], fixed: ld.fixed, F: ld.F, tol: 1e-9 }, { volfrac: 0.5, iters: 25 });
+  const H = r.topo.hist, c0 = H[0][1], c1 = H[H.length - 1][1];
+  // 彎曲：材料應集中在上下緣（離中性軸遠處），中段（根部附近）
+  let outS = 0, outN = 0, inS = 0, inN = 0;
+  const X = mesh.nodes, zc = (beam[0].bbox[2] + beam[0].bbox[5]) / 2;
+  r.topo.elemDens.forEach((p, e) => { let z = 0, x = 0; for (let a2 = 0; a2 < 8; a2++) { z += X[3 * mesh.elems[8 * e + a2] + 2] / 8; x += X[3 * mesh.elems[8 * e + a2]] / 8; } if (x > 150) return; if (Math.abs(z - zc) > 5) { outS += p; outN++; } else { inS += p; inN++; } });
+  check('  最終體積比', H[H.length - 1][2], 0.5, 0.03);
+  const okT = c1 < 0.5 * c0 && outS / outN > 1.5 * (inS / inN);
+  if (!okT) failed++;
+  console.log(`${okT ? '✔' : '✘'}   柔度 ${c0.toFixed(1)} → ${c1.toFixed(1)} N·mm（${H.length} 次迭代、${((Date.now() - t0) / 1000).toFixed(1)}s）；平均密度：上下緣 ${(outS / outN).toFixed(2)}、中性軸附近 ${(inS / inN).toFixed(2)}`);
+  console.log('[強制對流] 平板 L = 100 mm、2 m/s 空氣（Re ≈ 1.3×10⁴ 層流）：h = 0.664·Re^½·Pr^⅓·k/L');
+  const Re = (2 * 0.1) / 1.33e-5 / (298.15 / 273.15) ** 1.75, kA = 0.0241 * (298.15 / 273.15) ** 0.81;
+  check('  h [W/m²K]', forcedH(2, 100, 25), (0.664 * Math.sqrt(Re) * Math.cbrt(0.71) * kA) / 0.1, 1e-9);
 }
 
 // ---------- 1e4. 變幅疲勞（雨流計數＋Miner） ----------

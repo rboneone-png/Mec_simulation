@@ -53,6 +53,7 @@ export function updateJ2(mat, eps, epsP, alpha, sig, epsPNew, Dt) {
 
   const p = (sig[0] + sig[1] + sig[2]) / 3;
   const s0 = sig[0] - p, s1 = sig[1] - p, s2 = sig[2] - p, s3 = sig[3], s4 = sig[4], s5 = sig[5];
+  if (mat.kin) return kinematicJ2(mat, G, p, [s0, s1, s2, s3, s4, s5], epsP, alpha, sig, epsPNew, Dt);
   const snorm = Math.sqrt(s0 * s0 + s1 * s1 + s2 * s2 + 2 * (s3 * s3 + s4 * s4 + s5 * s5));
   const q = Math.sqrt(1.5) * snorm;
   const rf = mat.rf || 1; // 應變率強化倍率（顯式衝擊用 Cowper–Symonds）
@@ -187,4 +188,38 @@ function inv6(M) {
 export function orthoFromIso(m, ratio = 0.55) {
   const E1 = m.E, E2 = ratio * m.E, nu = m.nu;
   return { E1, E2, E3: E2, G12: E2 / (2 * (1 + nu)) * 1.1, G13: E2 / (2 * (1 + nu)) * 1.1, G23: E2 / (2 * (1 + 0.45)), n12: nu, n13: nu, n23: 0.45, axis: [1, 0, 0] };
+}
+
+/**
+ * 線性移動硬化（Prager，背應力 β = ⅔·H·εp）：降伏面大小固定、位置隨塑性應變移動，
+ * 反向加載時提早降伏（Bauschinger 效應），適用反覆負載。H 取硬化曲線的平均斜率（雙線性）。
+ */
+function kinematicJ2(mat, G, p, s, epsP, alpha, sig, epsPNew, Dt) {
+  const { D } = mat, H = mat.Hk, sy = mat.sy * (mat.rf || 1);
+  const c = (2 / 3) * H;
+  // ξ = s − β（剪力分量 β_ij = ⅔H·εp_ij = ⅔H·γp/2）
+  const xi = [s[0] - c * epsP[0], s[1] - c * epsP[1], s[2] - c * epsP[2], s[3] - (c * epsP[3]) / 2, s[4] - (c * epsP[4]) / 2, s[5] - (c * epsP[5]) / 2];
+  const xn = Math.sqrt(xi[0] ** 2 + xi[1] ** 2 + xi[2] ** 2 + 2 * (xi[3] ** 2 + xi[4] ** 2 + xi[5] ** 2));
+  const q = Math.sqrt(1.5) * xn;
+  if (q - sy <= 1e-10 * sy) { if (Dt) Dt.set(D); return alpha; }
+  const dg = (q - sy) / (3 * G + H);
+  const fac = (3 * G * dg) / q;
+  for (let i = 0; i < 6; i++) sig[i] = s[i] - fac * xi[i] + (i < 3 ? p : 0);
+  const r = (1.5 * dg) / q;
+  for (let i = 0; i < 6; i++) epsPNew[i] = epsP[i] + r * xi[i] * (i < 3 ? 1 : 2);
+  if (Dt) {
+    Dt.set(D);
+    const a = 2 * G * fac, b = 6 * G * G * (dg / q - 1 / (3 * G + H));
+    const n = xi.map((v) => v / xn);
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) Dt[i * 6 + j] -= a * ((i === j ? 1 : 0) - 1 / 3);
+    for (let i = 3; i < 6; i++) Dt[i * 6 + i] -= a * 0.5;
+    for (let i = 0; i < 6; i++) for (let j = 0; j < 6; j++) Dt[i * 6 + j] += b * n[i] * n[j];
+  }
+  return alpha + dg;
+}
+
+/** 移動硬化斜率 H（硬化曲線起點到終點的平均斜率） */
+export function kinematicH(tab) {
+  const n = tab.ep.length;
+  return n > 1 && tab.ep[n - 1] > 0 ? (tab.sy[n - 1] - tab.sy[0]) / tab.ep[n - 1] : 0;
 }

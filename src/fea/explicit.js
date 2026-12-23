@@ -6,7 +6,7 @@
 // 單位：mm、N、MPa、t（質量）、s
 import { ELEMENTS, precomputeGeometry } from './elements.js';
 import { elementFaces } from './contact.js';
-import { elasticD, hardeningTable, vonMises, orthoD } from './plasticity.js';
+import { elasticD, hardeningTable, vonMises, orthoD, kinematicH } from './plasticity.js';
 import { elementForces, prepMats, principalMax } from './explicit-kernel.js';
 export { principalMax };
 
@@ -72,6 +72,7 @@ function* explicitRun(mesh, setup, progress) {
     return { E: Em, nu: m.nu, rho: m.rho * 1e-12, D: m.ortho ? orthoD(m.ortho) : elasticD(m.E, m.nu), ortho: !!m.ortho, tab: plastic && !m.ortho ? hardeningTable(m) : null, sy: m.sy, su: m.su || m.sy, ef: m.ef || m.eu || 0.1, brittle: !!m.brittle, csC: m.csC || 0, csP: m.csP || 0, rf: 1 };
   });
   const rate = plastic && !!setup.rate;
+  if (setup.hardening === 'kinematic') for (const m of mats) if (m.tab) { m.kin = true; m.Hk = kinematicH(m.tab); }
   progress({ stage: '元素幾何與集中質量', frac: 0.02 });
   const geo = precomputeGeometry(mesh.type, X, elems);
   const used = new Uint8Array(nNode);
