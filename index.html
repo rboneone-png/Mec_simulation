@@ -151,6 +151,8 @@
       <section>
         <h3>分析設定</h3>
         <div class="grid2">
+          <label class="full noins" title="常見情境一鍵帶入分析設定，並列出還需要完成的步驟">分析範本<select id="tplSel"><option value="">選擇範本…</option></select></label>
+          <div class="full tpl-guide" id="tplGuide" hidden></div>
           <label class="full thermal-only">熱傳分析<select id="thType">
             <option value="steady">穩態（平衡溫度）</option>
             <option value="transient">暫態（溫度隨時間變化）</option>
@@ -171,7 +173,7 @@
           <div class="full note thermal-only th-stress-only" style="color:var(--text-dim)">熱應力為線彈性分析；拘束請用「＋ 固定約束」（未設定則以 3-2-1 最小拘束自由膨脹），零件結合沿用「結構模擬」的設定。</div>
           <label class="full mech-only">分析類型<select id="anaType">
             <option value="linear">線性靜力（線彈性）</option>
-            <option value="plastic">非線性靜力（彈塑性 J2，等向硬化）</option>
+            <option value="plastic">非線性靜力（彈塑性 J2；可選等向／移動硬化、循環負載）</option>
             <option value="modal" class="fea-sim-only">模態分析（自然頻率、振型）</option>
             <option value="buckling" class="fea-sim-only">線性挫屈分析（臨界負載）</option>
             <option value="harmonic" class="fea-sim-only">頻率響應（正弦振動，模態疊加）</option>
@@ -196,6 +198,8 @@
           <label class="imp-only fea-sim-only">模擬時間 [ms]<input id="impTime" type="number" step="any" min="0" placeholder="自動" /></label>
           <label class="check imp-only fea-sim-only" style="align-self:end"><input id="impPlastic" type="checkbox" /> 彈塑性（看永久變形）</label>
           <label class="check imp-only fea-sim-only" title="Cowper–Symonds：高速撞擊時材料降伏強度提高（需勾選彈塑性）"><input id="impRate" type="checkbox" checked /> 應變率效應（高速變硬）</label>
+          <label class="check imp-only fea-sim-only" title="Total Lagrangian：大轉動、嚴重壓潰時結果正確（計算約慢 20%）"><input id="impNl" type="checkbox" checked /> 大變形（壓潰、大轉動）</label>
+          <label class="check imp-only fea-sim-only" title="不同零件的外表面互相碰撞（含原本有間隙、不相接觸者，例如內件撞外殼）"><input id="impGc" type="checkbox" checked /> 零件間一般碰撞偵測</label>
           <label class="imp-only fea-sim-only" title="小元素拖慢顯式計算；指定目標時間步後，小於此值的元素加大密度（附加質量建議 ≤ 5%）">質量縮放：目標 Δt [µs]<input id="impMs" type="number" step="any" min="0" placeholder="不使用" /></label>
           <div class="full note imp-only fea-sim-only" style="color:var(--text-dim);font-size:11px" id="impNote"></div>
           <label class="tr-only fea-sim-only">負載時間變化<select id="trProf"><option value="step">突加（步階）</option><option value="halfsine">半正弦脈衝（衝擊）</option><option value="pulse">矩形脈衝</option><option value="ramp">線性上升</option></select></label>
@@ -205,6 +209,8 @@
           <div class="full note eigen-only fea-sim-only" style="color:var(--text-dim);font-size:11px" id="eigenNote"></div>
           <label class="fea-sim-only noimp">負載倍率<input id="loadFactor" type="number" step="any" min="0" value="1" /></label>
           <label class="steps-only fea-sim-only">負載步數<input id="nSteps" type="number" step="1" min="1" max="100" value="10" /></label>
+          <label class="plastic-only fea-sim-only" title="移動硬化：降伏面隨塑性變形移動，反向加載時提早降伏（Bauschinger 效應），反覆負載（卡扣反覆插拔、振動）請用此項">硬化模型<select id="hardening"><option value="iso">等向硬化（單向加載）</option><option value="kinematic">移動硬化（反覆負載）</option></select></label>
+          <label class="plastic-only fea-sim-only" title="負載倍率的變化歷程；每段使用上面的負載步數">負載歷程<select id="loadPath"><option value="">單調加載 0 → 1</option><option value="0,1,0">加載後卸載 0 → 1 → 0（看殘留變形）</option><option value="0,1,-1,0">完全反覆 0 → 1 → −1 → 0</option><option value="0,1,-1,1,-1,0">反覆 2 次</option><option value="0,1,0,1,0">脈動 2 次 0 → 1 → 0 → 1 → 0</option></select></label>
           <label class="noimp">線性求解容許誤差<select id="tol"><option value="1e-5">1e-5</option><option value="1e-6" selected>1e-6</option><option value="1e-7">1e-7</option></select></label>
         </div>
         <div class="btn-row" style="margin-top:10px">
@@ -250,6 +256,7 @@
             <option value="uz">位移 Uz [mm]</option>
             <option value="pe">等效塑性應變 PEEQ</option>
             <option value="dmg">破裂指標（≥ 1 可能破裂）</option>
+            <option value="dens">拓撲最佳化密度（1 = 保留）</option>
             <option value="life">疲勞壽命 log₁₀(N)</option>
             <option value="fsf">疲勞安全係數</option>
             <option value="cp">接觸壓力 [MPa]</option>
@@ -315,10 +322,27 @@
         <div class="subhead">工況比較</div>
         <div class="btn-row"><button id="btnCase" class="btn sm">＋ 目前結果存為工況</button></div>
         <div id="caseList"></div>
+        <div class="subhead fea-sim-only adv-tools">進階工具（結構靜力）</div>
+        <div class="grid2 fea-sim-only adv-tools" style="font-size:12px">
+          <div class="full btn-row"><button id="btnConv" class="btn sm" title="以較細網格（0.65 倍）重算並比較，判斷結果是否已收斂">網格收斂檢查</button></div>
+          <label>目標搜尋：調整參數<select id="gsParam"></select></label>
+          <label>使結果<select id="gsMetric"><option>最小安全係數</option><option>最大 σvm</option><option>最大位移</option></select></label>
+          <label>等於<input id="gsTarget" type="number" step="any" value="2" /></label>
+          <div class="btn-row" style="align-self:end"><button id="btnGoal" class="btn sm">開始搜尋</button></div>
+          <label title="長時間受力的塑膠：依等時模數（creep modulus）估算變形隨時間增加（力控制）或應力鬆弛（位移控制）">潛變：受力時間 [h]<input id="crHours" type="number" step="any" min="0.01" value="1000" /></label>
+          <div class="btn-row" style="align-self:end"><button id="btnCreep" class="btn sm">潛變分析</button></div>
+          <label title="SIMP 法：在保留材料比例下，找出最能承受目前負載的材料分佈（受力、拘束處的元素保留）">拓撲最佳化：保留體積 [%]<input id="toVol" type="number" step="any" min="5" max="95" value="40" /></label>
+          <label title="每次迭代約等於一次靜力分析的時間">迭代次數<input id="toIter" type="number" step="1" min="5" max="100" value="20" /></label>
+          <div class="full btn-row"><button id="btnTopo" class="btn sm">拓撲最佳化</button></div>
+          <div class="full" id="advOut"></div>
+        </div>
         <div class="btn-row">
           <button id="btnShot" class="btn sm ghost">截圖 PNG</button>
           <button id="btnCsv" class="btn sm ghost">匯出 CSV</button>
           <button id="btnVtk" class="btn sm ghost" title="ParaView 等後處理軟體可開啟（含網格、位移、應力分量、溫度…）">匯出 VTK</button>
+          <button id="btnXlsx" class="btn sm ghost" title="結果摘要、各零件結果、曲線數據、節點結果、工況比較（可編輯）">匯出 Excel</button>
+          <button id="btnDocx" class="btn sm ghost" title="與 PDF 報告相同內容的 Word 檔（可編輯）">匯出 Word</button>
+          <button id="btnShare" class="btn sm ghost" title="單一 HTML 檔：同事用瀏覽器即可旋轉、縮放查看 3D 結果（唯讀，不需安裝）">分享結果網頁</button>
         </div>
       </section>
     </aside>
@@ -461,6 +485,17 @@
       </div>
     </form>
   </div>
+  <script>
+    // 啟用跨來源隔離（多執行緒）：註冊服務工作者後重新載入一次
+    if (!self.crossOriginIsolated && 'serviceWorker' in navigator && window.isSecureContext && !sessionStorage.getItem('coi-reload')) {
+      navigator.serviceWorker.register('./coi-sw.js').then((reg) => {
+        if (navigator.serviceWorker.controller) return;
+        sessionStorage.setItem('coi-reload', '1');
+        const go = () => location.reload();
+        if (reg.active) go(); else (reg.installing || reg.waiting)?.addEventListener('statechange', (e) => { if (e.target.state === 'activated') go(); });
+      }).catch(() => {});
+    }
+  </script>
   <script type="module" src="./src/main.js"></script>
 </body>
 </html>

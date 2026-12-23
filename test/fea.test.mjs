@@ -17,6 +17,8 @@ import { packData, unpackData } from '../src/project.js';
 import { bodyForces, G0 } from '../src/fea/bodyload.js';
 import { explicitImpact, G_ACC } from '../src/fea/explicit.js';
 import { rainflow, blockDamage, snLife, goodman } from '../src/fatigue.js';
+import { topoOptimize } from '../src/fea/topo.js';
+import { forcedH } from '../src/fea/thermal.js';
 
 const require = createRequire(import.meta.url);
 const occt = await require('occt-import-js')();
@@ -250,6 +252,65 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   check('  暫態：突加負載（無阻尼）動態放大係數 = 2', rt.eigen.peak / rt.eigen.resp.static, 2, 0.03);
 }
 
+// ---------- 1e5. 移動硬化與循環負載 ----------
+{
+  console.log('\n[移動硬化] 純剪：加載超過降伏後反向，Bauschinger 效應（反向降伏於 τmax − 2τy；等向硬化為 −τmax）');
+  const { updateJ2, elasticD, hardeningTable, kinematicH } = await import('../src/fea/plasticity.js');
+  const m0 = { E: 200000, nu: 0.3, sy: 250, su: 400, eu: 0.18 };
+  const tab = hardeningTable(m0);
+  const mk = { ...m0, D: elasticD(m0.E, m0.nu), tab, kin: true, Hk: kinematicH(tab) };
+  const G = m0.E / 2.6, ty = 250 / Math.sqrt(3);
+  const path = (mat) => {
+    let ep = new Float64Array(6), al = 0;
+    const sig = new Float64Array(6), epn = new Float64Array(6);
+    const g1 = (3 * ty) / G; // 加載到 3 倍降伏剪應變
+    let tmax = 0, trev = null;
+    const N = 300;
+    for (let i = 1; i <= 2 * N; i++) {
+      const g = i <= N ? (g1 * i) / N : g1 - (2 * g1 * (i - N)) / N;
+      const prevAl = al;
+      al = updateJ2(mat, new Float64Array([0, 0, 0, g, 0, 0]), ep, al, sig, epn, null);
+      ep = Float64Array.from(epn);
+      if (i === N) tmax = sig[3];
+      if (i > N && trev === null && al > prevAl + 1e-12) trev = sig[3];
+    }
+    return { tmax, trev };
+  };
+  const K = path(mk), I = path({ ...m0, D: mk.D, tab });
+  check('  移動硬化：反向降伏剪應力 = τmax − 2τy', K.trev, K.tmax - 2 * ty, 0.02);
+  check('  等向硬化：反向降伏剪應力 = −τmax', I.trev, -I.tmax, 0.02);
+  console.log('[循環負載] 懸臂樑端點負載 0 → +P → −P → 0（彈塑性、移動硬化），每段 4 步：負載歷程正確、結束時有殘留變形');
+  const mesh = hexMesh(beam, { size: 5, order: 2 });
+  const P = 2500;
+  const ld = buildLoads(mesh, [{ name: 'fix', type: 'fixed', faces: [faceAt(beam[0], 0, -1)] }, { name: 'F', type: 'force', vector: [0, 0, -P], faces: [faceAt(beam[0], 0, 1)] }]);
+  const rc = solveStatic(mesh, { materials: [steel], fixed: ld.fixed, F: ld.F, plastic: true, hardening: 'kinematic', steps: 4, loadPath: [0, 1, -1, 0], tol: 1e-8 });
+  const lams = rc.steps.map((s2) => +s2.lambda.toFixed(3));
+  const okC = rc.steps.length === 12 && lams[3] === 1 && lams[7] === -1 && lams[11] === 0 && rc.steps[11].maxPE > 0;
+  if (!okC) failed++;
+  console.log(`${okC ? '✔' : '✘'}   λ 歷程 ${lams.join(', ')}；最終 PEEQ ${rc.steps[11].maxPE.toExponential(2)}`);
+}
+
+// ---------- 1e6. 拓撲最佳化、強制對流 ----------
+{
+  console.log('\n[拓撲最佳化] 懸臂樑（SIMP，體積 50%）：柔度單調下降並收斂、體積符合限制、密度趨向 0／1');
+  const mesh = hexMesh(beam, { size: 5, order: 1 });
+  const ld = buildLoads(mesh, [{ name: 'fix', type: 'fixed', faces: [faceAt(beam[0], 0, -1)] }, { name: 'F', type: 'force', vector: [0, 0, -100], faces: [faceAt(beam[0], 0, 1)] }]);
+  const t0 = Date.now();
+  const r = topoOptimize(mesh, { materials: [steel], fixed: ld.fixed, F: ld.F, tol: 1e-9 }, { volfrac: 0.5, iters: 25 });
+  const H = r.topo.hist, c0 = H[0][1], c1 = H[H.length - 1][1];
+  // 彎曲：材料應集中在上下緣（離中性軸遠處），中段（根部附近）
+  let outS = 0, outN = 0, inS = 0, inN = 0;
+  const X = mesh.nodes, zc = (beam[0].bbox[2] + beam[0].bbox[5]) / 2;
+  r.topo.elemDens.forEach((p, e) => { let z = 0, x = 0; for (let a2 = 0; a2 < 8; a2++) { z += X[3 * mesh.elems[8 * e + a2] + 2] / 8; x += X[3 * mesh.elems[8 * e + a2]] / 8; } if (x > 150) return; if (Math.abs(z - zc) > 5) { outS += p; outN++; } else { inS += p; inN++; } });
+  check('  最終體積比', H[H.length - 1][2], 0.5, 0.03);
+  const okT = c1 < 0.5 * c0 && outS / outN > 1.5 * (inS / inN);
+  if (!okT) failed++;
+  console.log(`${okT ? '✔' : '✘'}   柔度 ${c0.toFixed(1)} → ${c1.toFixed(1)} N·mm（${H.length} 次迭代、${((Date.now() - t0) / 1000).toFixed(1)}s）；平均密度：上下緣 ${(outS / outN).toFixed(2)}、中性軸附近 ${(inS / inN).toFixed(2)}`);
+  console.log('[強制對流] 平板 L = 100 mm、2 m/s 空氣（Re ≈ 1.3×10⁴ 層流）：h = 0.664·Re^½·Pr^⅓·k/L');
+  const Re = (2 * 0.1) / 1.33e-5 / (298.15 / 273.15) ** 1.75, kA = 0.0241 * (298.15 / 273.15) ** 0.81;
+  check('  h [W/m²K]', forcedH(2, 100, 25), (0.664 * Math.sqrt(Re) * Math.cbrt(0.71) * kA) / 0.1, 1e-9);
+}
+
 // ---------- 1e4. 變幅疲勞（雨流計數＋Miner） ----------
 {
   console.log('\n[變幅疲勞] ASTM E1049 雨流計數範例 [−2, 1, −3, 5, −1, 3, −4, 4, −2]');
@@ -328,6 +389,38 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   console.log(`${okS ? '✔' : '✘'}   介面最大分離量：無摩擦接觸 ${rs.impact.maxSep.toExponential(2)} mm、黏合 ${rb2.impact.maxSep.toExponential(2)} mm`);
   const Bs = rs.impact;
   check('  能量守恆（含零件間接觸）', Bs.ballKE1 + Bs.targetKE + Bs.SE, Bs.ballKE0, 0.03);
+
+  console.log('[一般碰撞] 兩塊上下相距 0.05 mm（不接觸）以 1 m/s 落下：下塊反彈後與上塊相撞，上塊應被彈回（無碰撞偵測時會穿過）');
+  const upS = { ...blk[up], positions: Float32Array.from(blk[up].positions, (x, i) => (i % 3 === 2 ? x + 0.05 : x)), bbox: blk[up].bbox.map((x, i) => (i === 2 || i === 5 ? x + 0.05 : x)) };
+  const mG = hexMesh([blk[lo], upS], { size: 5, order: 2 });
+  const runG = (on) => explicitImpact(mG, { materials: [st, st], mode: 'drop', contactAll: on, drop: { height: (v0 * v0) / (2 * G_ACC), dir: [0, 0, -1], gravity: false }, time: 90e-6, frames: 10, damping: 0 });
+  const g1 = runG(true), g0 = runG(false);
+  const okG = g1.impact.partVel[1] < -0.3 * v0 && g0.impact.partVel[1] > 0.9 * v0 && g1.impact.genContact.maxActive > 0;
+  if (!okG) failed++;
+  console.log(`${okG ? '✔' : '✘'}   上塊結束速度（正 = 朝地面）：有碰撞偵測 ${(g1.impact.partVel[1] / 1000).toFixed(3)} m/s、無 ${(g0.impact.partVel[1] / 1000).toFixed(3)} m/s；最大穿透 ${g1.impact.genContact.maxPen.toExponential(2)} mm`);
+  check('  一般碰撞動量守恆：Σm·v（結束）= 地面衝量 − 初始動量', (() => { const M1 = 7850e-12 * 8000; return -(M1 * (g1.impact.partVel[0] + g1.impact.partVel[1])); })(), g1.impact.impulse - 2 * 7850e-12 * 8000 * v0, 0.05);
+
+  console.log('[大變形] 剛體轉動 30°：大變形公式應力 ≈ 0（小應變公式會產生假應力）');
+  {
+    const { elementForces, prepMats } = await import('../src/fea/explicit-kernel.js');
+    const { precomputeGeometry } = await import('../src/fea/elements.js');
+    const { elasticD } = await import('../src/fea/plasticity.js');
+    const geo = precomputeGeometry(meshB.type, meshB.nodes, meshB.elems);
+    const th = Math.PI / 6, X = meshB.nodes, uR = new Float64Array(X.length);
+    for (let k = 0; k < X.length / 3; k++) { const x = X[3 * k], y = X[3 * k + 1]; uR[3 * k] = x * Math.cos(th) - y * Math.sin(th) - x; uR[3 * k + 1] = x * Math.sin(th) + y * Math.cos(th) - y; }
+    const ne = meshB.elemPart.length, ng = 8;
+    const run = (nl) => {
+      const ctx = { nen: 20, ng, elems: meshB.elems, elemPart: meshB.elemPart, dNdx: geo.dNdx, wdet: geo.wdet, mats: prepMats([{ E: 200000, nu: 0.3, D: elasticD(200000, 0.3), su: 400 }]), plastic: false, rate: false, nlgeom: nl, u: uR, dt: 1e-7, trackDmg: false, sigGp: new Float64Array(ne * ng * 6), dmgGp: new Float64Array(ne * ng) };
+      const f = new Float64Array(X.length);
+      elementForces(ctx, 0, ne, f);
+      let m = 0; for (let i = 0; i < ctx.sigGp.length; i++) m = Math.max(m, Math.abs(ctx.sigGp[i]));
+      return m;
+    };
+    const sNL = run(true), sSS = run(false);
+    const okR2 = sNL < 1e-6 * sSS && sSS > 1000;
+    if (!okR2) failed++;
+    console.log(`${okR2 ? '✔' : '✘'}   最大應力：大變形 ${sNL.toExponential(2)} MPa、小應變 ${sSS.toFixed(0)} MPa（假應力）`);
+  }
 }
 
 // ---------- 1f. 熱流補強：體積發熱、溫度相關 k、時變熱源、自然對流 ----------
