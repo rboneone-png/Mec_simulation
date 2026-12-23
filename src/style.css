@@ -135,7 +135,7 @@ label.small { background: rgba(27,31,38,.9); padding: 4px 8px; border-radius: 6p
 body:not(.plastic) .plastic-only { display: none !important; }
 body:not(.nlsteps) .steps-only { display: none !important; }
 body:not(.eigen) .eigen-only { display: none !important; }
-body.impm .noimp,
+body.impm .noimp, body:not(.dropcm) .dropc-only, body:not(.groundcm) .groundc-only,
 body:not(.dropm) .drop-only, body:not(.impm) .imp-only, body:not(.ballm) .ball-btn,
 body:not(.dyn) .dyn-only, body:not(.harm) .harm-only, body:not(.trn) .tr-only, body.trn .noTr { display: none !important; }
 body:not(.cp-on) .cp-show, body:not(.ph-on) .ph-show { display: none !important; }
@@ -248,3 +248,5 @@ body:not(.res-fatigue) .fatigue-box { display: none; }
 .case-name { width: 90px; background: transparent; border: 1px solid transparent; color: inherit; font: inherit; padding: 1px 3px; }
 .case-name:focus { border-color: var(--line); }
 #caseList .x { background: none; border: 0; color: var(--text-dim); cursor: pointer; }
+
+.grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px 8px; }

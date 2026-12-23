@@ -16,6 +16,7 @@ import { MATERIALS } from '../src/materials.js';
 import { packData, unpackData } from '../src/project.js';
 import { bodyForces, G0 } from '../src/fea/bodyload.js';
 import { explicitImpact, G_ACC } from '../src/fea/explicit.js';
+import { rainflow, blockDamage, snLife, goodman } from '../src/fatigue.js';
 
 const require = createRequire(import.meta.url);
 const occt = await require('occt-import-js')();
@@ -249,6 +250,23 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   check('  暫態：突加負載（無阻尼）動態放大係數 = 2', rt.eigen.peak / rt.eigen.resp.static, 2, 0.03);
 }
 
+// ---------- 1e4. 變幅疲勞（雨流計數＋Miner） ----------
+{
+  console.log('\n[變幅疲勞] ASTM E1049 雨流計數範例 [−2, 1, −3, 5, −1, 3, −4, 4, −2]');
+  const h = {};
+  for (const c of rainflow([-2, 1, -3, 5, -1, 3, -4, 4, -2])) h[c.range] = (h[c.range] || 0) + c.count;
+  const ref = { 3: 0.5, 4: 1.5, 6: 0.5, 8: 1, 9: 0.5 };
+  const okRF = Object.keys(ref).every((k) => h[k] === ref[k]) && Object.keys(h).length === 5;
+  if (!okRF) failed++;
+  console.log(`${okRF ? '✔' : '✘'}   循環分布 ${JSON.stringify(h)}（ASTM：3→0.5、4→1.5、6→0.5、8→1、9→0.5）`);
+  const sp = { su: 400, Se: 160, S3: 360, Ne: 1e6 };
+  const s0 = 250, N0 = snLife(goodman(s0 / 2, s0 / 2, 400), sp);
+  const b1 = blockDamage(s0, rainflow([0, 1, 0]), sp);
+  check('  歷程 [0,1,0] 的 Miner 壽命 = 定幅 R=0 壽命 [次]', 1 / b1.D, N0, 1e-9);
+  const b2 = blockDamage(s0, rainflow([0, 1, 0, 1, 0, 1, 0]), sp);
+  check('  重複 3 次的歷程損傷 = 3 倍', b2.D, 3 * b1.D, 1e-9);
+}
+
 // ---------- 1e3. 落下衝擊與球擊（顯式動力學） ----------
 {
   console.log('\n[落下衝擊] 鋼方桿 20×20×200 沿軸向以 1 m/s 撞擊剛性地面（1D 波動理論：σ = ρ·c·v0、接觸時間 2L/c、衝量 2mv0）');
@@ -274,6 +292,42 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   const rb = explicitImpact(mesh, { materials: [st], fixed: fx.fixed, mode: 'ball', ball: { center: [100, 10, 20], dir: [0, 0, -1], R: 5, v: 1000 }, frames: 30, damping: 0 });
   const B = rb.impact;
   check('  能量守恆：鋼球動能 = 反彈動能 + 結構動能 + 應變能', B.ballKE1 + B.targetKE + B.SE, B.ballKE0, 0.02);
+
+  console.log('[落下・彈性地面] 鋼塊 20×20×20 以 1 m/s 平摔在 k = 10 N/mm³ 的軟地面（剛體-彈簧：F = v0·√(K·M)、接觸時間 π·√(M/K)）');
+  const blk = loadStep('test/data/stack.step');
+  const meshB = hexMesh([blk[0]], { size: 5, order: 2 });
+  const bb = blk[0].bbox, A0 = (bb[3] - bb[0]) * (bb[4] - bb[1]), M0 = 7850e-12 * A0 * (bb[5] - bb[2]);
+  const kg = 10, K0 = kg * A0;
+  const rg = explicitImpact(meshB, { materials: [st], mode: 'drop', drop: { height: (v0 * v0) / (2 * G_ACC), dir: [0, 0, -1], gravity: false, ground: { k: kg, t: 0, zeta: 0 } }, frames: 30, damping: 0 });
+  check('  最大撞擊力 v0·√(K·M) [N]', rg.impact.peakForce, v0 * Math.sqrt(K0 * M0), 0.05);
+  check('  接觸時間 π·√(M/K) [ms]', rg.impact.contactTime * 1000, Math.PI * Math.sqrt(M0 / K0) * 1000, 0.05);
+  console.log('[質量縮放] 目標時間步 = 2×臨界值（均勻網格）：時間步放大 2 倍、附加質量 = 2² − 1 = 3 倍');
+  const rm = explicitImpact(mesh, { materials: [st], mode: 'drop', drop: { height: 10, dir: [-1, 0, 0], gravity: false }, time: 20e-6, frames: 10, damping: 0, massScaleDt: 4 * R.dt });
+  check('  時間步 ÷ 臨界時間步', rm.impact.dt / rm.impact.dtCrit, 2, 0.03);
+  check('  附加質量比', rm.impact.addedMass, 3, 0.05);
+  console.log('[應變率] 鋼 Cowper–Symonds（C = 40.4/s、p = 5）彈塑性 5 m/s 平摔：降伏強度提高、應力較高');
+  const stR = { ...st, sy: 250, su: 400, eu: 0.18, ef: 0.25, csC: 40.4, csP: 5 };
+  const dropP = (rate) => explicitImpact(mesh, { materials: [stR], plastic: true, rate, mode: 'drop', drop: { height: 5000 ** 2 / (2 * G_ACC), dir: [-1, 0, 0], gravity: false }, time: 60e-6, frames: 10, damping: 0 });
+  const r0 = dropP(false), r1 = dropP(true);
+  const okR = r1.impact.maxRf > 1.2 && r1.impact.peakVM > r0.impact.peakVM * 1.1 && r1.impact.fracture.max < r0.impact.fracture.max;
+  if (!okR) failed++;
+  console.log(`${okR ? '✔' : '✘'}   最大應變率 ${r1.impact.maxRate.toFixed(0)}/s、強化倍率 ×${r1.impact.maxRf.toFixed(2)}、σvm ${r0.impact.peakVM.toFixed(0)} → ${r1.impact.peakVM.toFixed(0)} MPa、破裂指標 ${r0.impact.fracture.max.toFixed(3)} → ${r1.impact.fracture.max.toFixed(3)}`);
+  console.log('[零件間碰撞] 兩塊疊放（無摩擦接觸），鋼球從下方撞擊下塊：上塊被彈開（介面分離）、動量守恆');
+  const [lo, up] = blk[0].com[2] < blk[1].com[2] ? [0, 1] : [1, 0];
+  const mS = hexMesh([blk[lo], blk[up]], { size: 5, order: 2 });
+  const IS = detectInterfaces(mS);
+  const runS = (type) => {
+    const sp = applyInterfaces(mS, IS, { '0-1': type }, [st, st], 5);
+    const w = { type: mS.type, nodes: sp.nodes, elems: sp.elems, elemPart: mS.elemPart };
+    const b0 = blk[lo].bbox;
+    return explicitImpact(w, { materials: [st, st], springs: sp.springs, mode: 'ball', ball: { center: [(b0[0] + b0[3]) / 2, (b0[1] + b0[4]) / 2, b0[2]], dir: [0, 0, 1], R: 5, v: 1000 }, time: 150e-6, frames: 20, damping: 0 });
+  };
+  const rs = runS('frictionless'), rb2 = runS('bonded');
+  const okS = rs.impact.maxSep > 1e-4 && rs.impact.maxSep > 20 * Math.max(rb2.impact.maxSep, 1e-9) && rs.impact.interfaces > 0;
+  if (!okS) failed++;
+  console.log(`${okS ? '✔' : '✘'}   介面最大分離量：無摩擦接觸 ${rs.impact.maxSep.toExponential(2)} mm、黏合 ${rb2.impact.maxSep.toExponential(2)} mm`);
+  const Bs = rs.impact;
+  check('  能量守恆（含零件間接觸）', Bs.ballKE1 + Bs.targetKE + Bs.SE, Bs.ballKE0, 0.03);
 }
 
 // ---------- 1f. 熱流補強：體積發熱、溫度相關 k、時變熱源、自然對流 ----------
@@ -399,6 +453,31 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   const Ip = (40 * 8) / 12;
   check('  薄板端點撓度 PL³/(3EI)', r.steps[0].maxU, (10 * 200 ** 3) / (3 * steel.E * Ip), 0.03);
   console.log(`    ${m.elemPart.length} 元素、${r.stats.dofs} 自由度、PCG ${r.stats.cg} 次、${r.stats.seconds}s（直接法前置條件）`);
+  console.log('[實體殼] 同一薄板改用 HEX8 非協調（C3D8I 類）厚度方向 1 層：一般 HEX8 會剪力鎖死');
+  const m8 = hexMesh(plate, { size: 2, order: 1 });
+  const ld8 = buildLoads(m8, [{ name: 'fix', type: 'fixed', faces: [faceAt(plate[0], 0, -1)] }, { name: 'F', type: 'force', vector: [0, 0, -10], faces: [faceAt(plate[0], 0, 1)] }]);
+  const r8 = solveStatic(m8, { materials: [steel], fixed: ld8.fixed, F: ld8.F, tol: 1e-9 });
+  const r8i = solveStatic({ ...m8, incompatible: true }, { materials: [steel], fixed: ld8.fixed, F: ld8.F, tol: 1e-9 });
+  const dTh = (10 * 200 ** 3) / (3 * steel.E * Ip);
+  check('  HEX8 非協調端點撓度 PL³/(3EI)', r8i.steps[0].maxU, dTh, 0.03);
+  console.log(`    一般 HEX8：${(r8.steps[0].maxU / dTh * 100).toFixed(1)}%（鎖死）；非協調：${r8i.stats.dofs} 自由度（HEX20 的 ${(r8i.stats.dofs / r.stats.dofs * 100).toFixed(0)}%）、${r8i.stats.seconds}s`);
+  // 根部彎曲應力 σ = M·c/I = P·L·(t/2)/I
+  check('  根部附近彎曲應力（x = 20 mm 上表面 σx = P(L−x)c/I）', (() => { const X = m8.nodes; let v = 0, n = 0; for (let k = 0; k < X.length / 3; k++) if (Math.abs(X[3 * k] - 20) < 1e-6 && Math.abs(X[3 * k + 2] - plate[0].bbox[5]) < 1e-6 && Math.abs(X[3 * k + 1] - 20) < 15) { v += r8i.steps[0].sig[6 * k]; n++; } return Math.abs(v / n); })(), (10 * 180 * 1) / Ip, 0.05);
+  console.log('[正交異向] 單軸拉伸方桿：主軸沿 X 與沿 Y 的伸長量比 = E2/E1');
+  const oc = { E1: 9500, E2: 5000, E3: 5000, G12: 1900, G13: 1900, G23: 1700, n12: 0.35, n13: 0.35, n23: 0.45 };
+  const barO = loadStep('test/data/bar.step');
+  const runO = (axis) => {
+    const mb = hexMesh(barO, { size: 2.5, order: 2 });
+    const ldb = buildLoads(mb, [
+      { name: 'x0', type: 'fixed', dirs: [true, false, false], faces: [faceAt(barO[0], 0, -1)] },
+      { name: 'y0', type: 'fixed', dirs: [false, true, false], faces: [faceAt(barO[0], 1, -1)] },
+      { name: 'z0', type: 'fixed', dirs: [false, false, true], faces: [faceAt(barO[0], 2, -1)] },
+      { name: 'pull', type: 'force', vector: [1000, 0, 0], faces: [faceAt(barO[0], 0, 1)] }]);
+    return solveStatic(mb, { materials: [{ ...steel, E: 9500, nu: 0.35, ortho: { ...oc, axis } }], fixed: ldb.fixed, F: ldb.F, tol: 1e-10 }).steps[0].maxU;
+  };
+  const u1 = runO([1, 0, 0]), u2 = runO([0, 1, 0]);
+  check('  沿 X 伸長 = F·L/(E1·A)', u1, (1000 * (barO[0].bbox[3] - barO[0].bbox[0])) / (9500 * 100), 0.02);
+  check('  伸長比 u(主軸 Y)/u(主軸 X) = E1/E2', u2 / u1, 9500 / 5000, 0.02);
 }
 
 // ---------- 2. 單軸拉伸（彈塑性，TET10） ----------

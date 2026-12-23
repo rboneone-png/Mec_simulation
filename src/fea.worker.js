@@ -25,19 +25,20 @@ self.onmessage = async (e) => {
       mesh = null;
       const one = (parts, prog) => {
         if (data.method === 'tet') return tetwildMesh(parts, { size: data.size, refine: data.refine, auto: data.auto }, prog);
-        if (data.method === 'hex20' || data.method === 'hex8') return hexMesh(parts, { size: data.size, order: data.method === 'hex20' ? 2 : 1 }, prog);
+        if (data.method === 'hex20' || data.method === 'hex8' || data.method === 'hex8i') return hexMesh(parts, { size: data.size, order: data.method === 'hex20' ? 2 : 1 }, prog);
         prog({ stage: '體素化', frac: 0.2 });
         return voxelMesh(parts, data.size);
       };
       // 插入模擬：各零件獨立網格（允許干涉重疊，零件間以接觸傳力）
       mesh = data.separate ? await meshSeparately(data.parts, one, progress) : await one(data.parts, progress);
       if (!mesh.elems.length) throw new Error('網格沒有任何元素（元素尺寸可能大於零件厚度）');
+      if (data.method === 'hex8i' && mesh.type === 'hex8') mesh.incompatible = true;
       progress({ stage: '偵測零件接觸面', frac: 0.95 });
       mesh.interfaces = mesh.separate ? [] : detectInterfaces(mesh);
       const counts = new Array(data.parts.length).fill(0);
       for (const p of mesh.elemPart) counts[p]++;
       const result = {
-        type: mesh.type,
+        type: mesh.type, incompatible: !!mesh.incompatible,
         nodes: Float32Array.from(mesh.nodes),
         nodeCount: mesh.nodes.length / 3,
         elemCount: mesh.elemPart.length,
@@ -65,10 +66,18 @@ self.onmessage = async (e) => {
     } else if (cmd === 'impact') {
       if (!mesh) throw new Error('請先產生網格');
       if (mesh.separate) throw new Error('衝擊分析需要一般（共用介面）網格，請重新產生網格');
-      const { fixed, warnings: w1 } = buildLoads(mesh, data.bcs || []);
-      const r = explicitImpact(mesh, { ...data.setup, fixed }, progress);
+      // 零件間介面：依結合設定拆開節點，非黏合者以接觸（可分離／滑動）傳力
+      const h = mesh.info?.size || 1;
+      const split = applyInterfaces(mesh, mesh.interfaces || [], data.contacts, data.setup.materials, h);
+      const copyMap = split.copies.map(([from, to]) => new Map(Array.from(from, (n, i) => [n, to[i]])));
+      const work = {
+        type: mesh.type, incompatible: mesh.incompatible, nodes: split.nodes, elems: split.elems, elemPart: mesh.elemPart,
+        mapFace: (face, cb) => mesh.mapFace(face, (nw, area, n) => cb(nw.map(([nd, w]) => [copyMap[face.part]?.get(nd) ?? nd, w]), area, n)),
+      };
+      const { fixed, warnings: w1 } = buildLoads(work, data.bcs || []);
+      const r = explicitImpact(work, { ...data.setup, fixed, springs: split.springs }, progress);
+      if (split.nodes !== mesh.nodes) r.split = { nodes: Float32Array.from(split.nodes), elems: split.elems, copies: split.copies };
       r.warnings = [...w1, ...r.warnings];
-      if ((mesh.interfaces || []).length && Object.values(data.contacts || {}).some((c) => c.type && c.type !== 'bonded')) r.warnings.push('衝擊分析把零件間的介面一律視為黏合（尚未支援零件間的接觸／分離）');
       r.totalLoad = [0, 0, 0];
       post({ id, type: 'done', result: r });
     } else if (cmd === 'solve') {
@@ -79,7 +88,7 @@ self.onmessage = async (e) => {
       const split = applyInterfaces(mesh, mesh.interfaces || [], data.contacts, data.setup.materials, h);
       const copyMap = split.copies.map(([from, to]) => new Map(Array.from(from, (n, i) => [n, to[i]])));
       const work = {
-        type: mesh.type, nodes: split.nodes, elems: split.elems, elemPart: mesh.elemPart,
+        type: mesh.type, incompatible: mesh.incompatible, nodes: split.nodes, elems: split.elems, elemPart: mesh.elemPart,
         mapFace: (face, cb) => mesh.mapFace(face, (nw, area, n) => cb(nw.map(([nd, w]) => [copyMap[face.part]?.get(nd) ?? nd, w]), area, n)),
       };
       const { fixed, F, total, warnings: w1, uPre, groups, torques, bolts } = buildLoads(work, data.bcs);
@@ -173,7 +182,7 @@ function splitWork(settings, materials, kFactor) {
   const split = applyInterfaces(mesh, mesh.interfaces || [], settings, materials, kFactor ? 1 : h, kFactor ? 1 : 10);
   const copyMap = split.copies.map(([from, to]) => new Map(Array.from(from, (n, i) => [n, to[i]])));
   const work = {
-    type: mesh.type, nodes: split.nodes, elems: split.elems, elemPart: mesh.elemPart, info: mesh.info,
+    type: mesh.type, incompatible: mesh.incompatible, nodes: split.nodes, elems: split.elems, elemPart: mesh.elemPart, info: mesh.info,
     mapFace: (face, cb) => mesh.mapFace(face, (nw, area, n) => cb(nw.map(([nd, w]) => [copyMap[face.part]?.get(nd) ?? nd, w]), area, n)),
   };
   return { split, work };
