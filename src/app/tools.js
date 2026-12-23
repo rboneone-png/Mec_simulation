@@ -2,7 +2,9 @@
 import * as THREE from 'three';
 import { MATERIALS } from '../materials.js';
 import { drawCurve, drawXY, fmt } from '../plots.js';
-import { $, PoolClient, THERMAL_BC, addBc, autoMeshSize, buildResultView, contactMu, contactType, fea, generateMesh, hasResults, invalidateResults, isInsert, isThermal, log, meshPayload, meshStale, onProgress, probes, renderAll, renderFatigueInfo, renderMaterial, renderMeshInfo, renderProbes, renderResults, repaint, runSimulation, setMode, setPage, showProgress, solvePayload, state, viewer, withBusy } from '../main.js';
+import { $, PoolClient, THERMAL_BC, addBc, autoMeshSize, contactMu, contactType, fea, generateMesh, hasResults, impactPayload, invalidateResults, isInsert, isThermal, meshPayload, meshStale, onProgress, probes, renderProbes, repaint, runSimulation, setPage, showProgress, solvePayload, state, viewer, withBusy } from '../main.js';
+import { buildResultView } from './sim.js';
+import { log, renderAll, renderFatigueInfo, renderMaterial, renderMeshInfo, renderResults, setMode } from './panels.js';
 import { cases, renderCases, saveCase, summarize } from './compare.js';
 
 let TEMPLATES;
@@ -275,6 +277,43 @@ export function initTools() {
     advOut(`<table class="stats"><tr><th>時間 [h]</th><th class="num">最大位移 [mm]</th><th class="num">最大 σvm [MPa]</th>${hasDisp ? '<th class="num">反作用力 [N]</th>' : ''}</tr>${rows.map((r) => `<tr><td class="num">${fmt(r.t)}</td><td class="num">${fmt(r.u, 4)}</td><td class="num">${fmt(r.vm, 4)}</td>${hasDisp ? `<td class="num">${fmt(r.R, 4)}</td>` : ''}</tr>`).join('')}
       <tr><td colspan="4" style="font-size:11px;color:var(--text-dim)">等時模數法（線性黏彈近似）：各零件 E(t) = E₀·(t/0.01 h)^(−n)，1000 h 模數保留率：${state.parts.map((p) => `${p.name} ${fmt(creepR1000(p.material) * 100, 3)}%`).join('、')}。力控制時位移隨時間增加；強制位移（卡扣、壓入）時為應力鬆弛（反作用力下降）。高溫或高應力（> 1/3 強度）時潛變更大，請以材料商的潛變曲線為準。</td></tr></table><canvas id="crChart" class="chart"></canvas>`);
     drawXY($('crChart'), [{ pts: rows.map((r) => [Math.log10(r.t), hasDisp && r.R !== null ? r.R : r.u]), color: '#4dabf7', label: hasDisp ? '反作用力' : '最大位移' }], { xLabel: 'log₁₀(時間 [h])', yLabel: hasDisp ? '反作用力 [N]' : '最大位移 [mm]', title: hasDisp ? '應力鬆弛（反作用力-時間）' : '潛變（位移-時間）' });
+  });
+  // 依實測最大加速度反推地面勁度 k（G 大致隨 √k 增加；對數座標割線法）
+  $('btnCal').onclick = () => withBusy('校正地面勁度中…', async () => {
+    const target = +$('calG').value;
+    if (!(target > 0)) return alert('請先輸入實測最大加速度 [G]');
+    if (!state.parts.length) return alert('請先載入模型');
+    if (meshStale()) await generateMesh();
+    const base = impactPayload();
+    const hist = [];
+    const evalK = async (k) => {
+      const setup = { ...base.setup, frames: 10, drop: { ...base.setup.drop, ground: { k, t: 0, zeta: 0.05, name: '校正' } } };
+      const r = await fea.call('impact', { setup, bcs: base.bcs, contacts: base.contacts }, onProgress);
+      hist.push([k, r.impact.peakG]);
+      log(`校正：地面勁度 ${fmt(k, 4)} N/mm³ → 最大加速度 ${fmt(r.impact.peakG, 4)} G（目標 ${fmt(target, 4)}）`);
+      return r.impact.peakG;
+    };
+    const near = (g) => Math.abs(g - target) <= 0.03 * target;
+    showProgress(true);
+    try {
+      let k0 = base.setup.drop.ground?.k || 25, g0 = await evalK(k0);
+      if (!near(g0)) {
+        let k1 = Math.min(1e5, Math.max(1e-3, k0 * (target / g0) ** 2)), g1 = await evalK(k1);
+        for (let it = 0; it < 6 && !near(g1); it++) {
+          const slope = (Math.log(g1) - Math.log(g0)) / (Math.log(k1) - Math.log(k0));
+          if (!(slope > 0.02)) break; // 加速度不再隨勁度變化：目標超出可達範圍
+          const k2 = Math.min(1e5, Math.max(1e-3, Math.exp(Math.log(k1) + (Math.log(target) - Math.log(g1)) / slope)));
+          k0 = k1; g0 = g1; k1 = k2; g1 = await evalK(k1);
+        }
+      }
+    } finally { showProgress(false); }
+    const [k, g] = hist.reduce((a, b) => (Math.abs(b[1] - target) < Math.abs(a[1] - target) ? b : a));
+    if (Math.abs(g - target) > 0.1 * target) return alert(`無法只靠地面勁度達到 ${fmt(target)} G（最接近 ${fmt(g, 4)} G）。請確認落下高度、姿勢、材料密度；目標高於剛性地面的值時，需檢查量測位置與濾波。`);
+    $('dropGround').value = 'custom';
+    $('groundK').value = +k.toPrecision(4); $('groundT').value = 0; $('groundZ').value = 0.05;
+    invalidateResults(); renderAll();
+    log(`校正完成：地面勁度 k = ${fmt(k, 4)} N/mm³（模擬 ${fmt(g, 4)} G，與實測差 ${fmt(Math.abs(g / target - 1) * 100, 2)}%），已套用`);
+    await runSimulation();
   });
   $('btnTopo').onclick = () => withBusy('拓撲最佳化中…', async () => {
     if (!isStaticStruct()) return alert('拓撲最佳化用於結構靜力分析（線性）');

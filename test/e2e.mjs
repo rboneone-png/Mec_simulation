@@ -91,6 +91,43 @@ try {
   const layout = await pg.evaluate(() => ({ over: document.documentElement.scrollWidth - innerWidth, view: document.querySelector('.viewport').getBoundingClientRect().height, run: document.querySelector('#btnRun').getBoundingClientRect().width }));
   ok(layout.over <= 1 && layout.view > 200 && layout.run > 0, '手機版面（無水平捲動、3D 與面板皆可見）', JSON.stringify(layout));
 
+  // 邊界條件編輯器（各類型）與落下衝擊、地面校正
+  await pg.setViewportSize({ width: 1400, height: 950 });
+  await pg.click('#btnDemo');
+  await pg.waitForFunction(() => window.mecsim.state.parts.length === 3 && window.mecsim.state.bcs.some((b) => b.type === 'force'), null, { timeout: 90000 });
+  const addButtons = await pg.$$('[data-add]:visible');
+  for (const b of addButtons) await b.click();
+  ok(addButtons.length >= 6, '邊界條件編輯器', `${addButtons.length} 種`);
+  await pg.click('#btnDemo');
+  await pg.waitForTimeout(1500);
+  await pg.fill('#meshSize', '10');
+  await pg.selectOption('#anaType', 'drop');
+  await pg.fill('#impTime', '0.05');
+  await run();
+  ok(await pg.evaluate(() => window.mecsim.state.results.impact?.peakG > 0), '落下衝擊模擬');
+  const g0 = await pg.evaluate(() => window.mecsim.state.results.impact.peakG);
+  await pg.selectOption('#dropGround', 'wood');
+  await run();
+  const gw = await pg.evaluate(() => window.mecsim.state.results.impact.peakG);
+  const target = gw * 0.7;
+  await pg.fill('#calG', String(Math.round(target)));
+  await pg.click('#btnCal');
+  await pg.waitForFunction(() => document.querySelector('#busy').hidden && window.mecsim.state.results && !window.mecsim.state.results.stale, null, { timeout: 600000 });
+  const gc = await pg.evaluate(() => window.mecsim.state.results.impact.peakG);
+  ok(Math.abs(gc - target) < 0.12 * target, '依實測值校正地面', `剛性 ${g0.toFixed(0)} G、木板 ${gw.toFixed(0)} G、目標 ${target.toFixed(0)} G → ${gc.toFixed(0)} G`);
+
+  // 離線使用：快取完成後斷網重新開啟
+  await pg.evaluate(() => new Promise((res) => { navigator.serviceWorker.addEventListener('message', (e) => e.data?.type === 'precached' && res(e.data)); navigator.serviceWorker.ready.then((r) => r.active.postMessage({ type: 'precache' })); }));
+  await ctx.setOffline(true);
+  server.kill();
+  await pg.reload();
+  await pg.waitForFunction(() => window.mecsim, null, { timeout: 60000 });
+  await pg.click('#btnDemo');
+  await pg.waitForFunction(() => window.mecsim.state.parts.length >= 3, null, { timeout: 90000 });
+  await pg.fill('#meshSize', '10');
+  await run();
+  ok(await pg.evaluate(() => window.mecsim.state.results.steps.length > 0), '離線開啟並完成模擬');
+
   ok(!errors.length, '沒有 JavaScript 錯誤', errors.slice(0, 5).join(' | '));
 } catch (e) {
   failed++;

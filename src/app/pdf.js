@@ -4,7 +4,8 @@ import { CATEGORIES } from '../materials.js';
 import { safeFileName } from '../project.js';
 import { fmt } from '../plots.js';
 import { insertionReportData } from '../insertion-ui.js';
-import { $, BC_LABEL, MESH_NAME, THERMAL_BC, ambientT, bcDesc, contactLabel, curStep, fatigueOf, hasResults, isThermal, log, partById, redo, repaint, resLabel, state, undo, viewer, withBusy } from '../main.js';
+import { $, BC_LABEL, MESH_NAME, THERMAL_BC, contactLabel, curStep, hasResults, isThermal, partById, redo, repaint, resLabel, state, undo, viewer, withBusy } from '../main.js';
+import { ambientT, bcDesc, fatigueOf, log } from './panels.js';
 import { brandForReport, cases } from './compare.js';
 import { openProject, projName, saveNamed, saveProject } from './project-ui.js';
 
@@ -109,7 +110,7 @@ function reportData(name) {
       const vm = s.partMaxVM[i];
       let last;
       if (plastic) { const pe = s.partMaxPE[i]; last = { t: pe > 0 ? pe.toExponential(2) : '0（彈性）', color: pe > 0.02 ? '#c0392b' : pe > 0 ? '#c27c0e' : '#1e8a4f' }; }
-      else { const sf = p.material.sy / vm; last = { t: sf > 1e4 ? '>9999' : fmt(sf, 3), color: sf < 1 ? '#c0392b' : sf < 1.5 ? '#c27c0e' : '#1e8a4f' }; }
+      else { const sf = s.partSF?.[i] ?? p.material.sy / vm; last = { t: sf > 1e4 ? '>9999' : fmt(sf, 3), color: sf < 1 ? '#c0392b' : sf < 1.5 ? '#c27c0e' : '#1e8a4f' }; }
       return [p.name, fmt(vm, 4), fmt(s.partMaxU[i], 4), last];
     });
     const notes = [

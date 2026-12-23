@@ -1,7 +1,8 @@
 // 由 main.js 拆出；initCompare() 需在 main.js 原位置呼叫（綁定事件、建立狀態）
 import { createRefCheck } from '../refcheck.js';
 import { fmt } from '../plots.js';
-import { $, BODY_BC, MECH_LOADS, THERMAL_BC, ambientT, bcDesc, hasResults, log, renderAll, repaint, resultRange, setMode, state } from '../main.js';
+import { $, BODY_BC, MECH_LOADS, THERMAL_BC, hasResults, repaint, resultRange, state } from '../main.js';
+import { ambientT, bcDesc, log, renderAll, setMode } from './panels.js';
 import { download } from './export.js';
 import { captureView } from './pdf.js';
 
@@ -25,7 +26,7 @@ export function summarize(R) {
     return out;
   }
   if (R.insertion) return [[`最大${R.insertion.mode === 'pull' ? '拔出' : '插入'}力`, R.insertion.Fmax, 'N'], ['最大 σvm', Math.max(...R.steps.map((x) => x.maxVM)), 'MPa']];
-  const sf = Math.min(...R.partElems.map((ne, i) => (ne && last.partMaxVM[i] > 0 ? state.parts[i].material.sy / last.partMaxVM[i] : Infinity)));
+  const sf = Math.min(...R.partElems.map((ne, i) => (ne && last.partMaxVM[i] > 0 ? last.partSF?.[i] ?? state.parts[i].material.sy / last.partMaxVM[i] : Infinity)));
   const out = [['最大 σvm', last.maxVM, 'MPa'], ['最大位移', last.maxU, 'mm'], ['最小安全係數', sf, '']];
   if (last.twist) out.push(['扭轉角', (last.twist[0].theta * 180) / Math.PI, '°']);
   if (R.stats.plastic) out.push(['最大 PEEQ', last.maxPE, '']);

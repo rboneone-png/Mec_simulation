@@ -415,7 +415,7 @@ function solveThermalJob(data, progress) {
       const o = sr.steps[sr.steps.length - 1];
       const u = new Float32Array(nTh * 3), vm = new Float32Array(nTh), pe = new Float32Array(nTh);
       for (let n = 0; n < nTh; n++) { const m = th2st[n]; if (m < 0) continue; u[3 * n] = o.u[3 * m]; u[3 * n + 1] = o.u[3 * m + 1]; u[3 * n + 2] = o.u[3 * m + 2]; vm[n] = o.vm[m]; pe[n] = o.pe[m]; }
-      Object.assign(r.steps[si], { u, vm, pe, partMaxVM: o.partMaxVM, partMaxU: o.partMaxU, partMaxPE: o.partMaxPE, maxVM: o.maxVM, maxU: o.maxU, maxPE: o.maxPE });
+      Object.assign(r.steps[si], { u, vm, pe, partMaxVM: o.partMaxVM, partMaxU: o.partMaxU, partMaxPE: o.partMaxPE, maxVM: o.maxVM, maxU: o.maxU, maxPE: o.maxPE, ...(o.partSF ? { partSF: o.partSF } : {}) });
     });
     r.thermal.stress = { Tref: S.Tref, steps: steps.length, contact: st.split.springs ? st.split.springs.a.length : 0 };
   }
