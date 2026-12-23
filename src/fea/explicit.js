@@ -54,7 +54,8 @@ function explicitRun(mesh, setup, progress) {
   // 臨界時間步：元素最短角點邊長 ÷ 膨脹波速，二次元素再乘安全係數
   const nc = mesh.type === 'tet10' || mesh.type === 'tet4' ? 4 : 8;
   const quad = nen > nc;
-  const sfac = (quad ? 0.3 : 0.6) * (setup.dtScale || 1);
+  // 二次元素＋HRZ 集中質量的最高頻率較高：係數 0.16（0.3 時偶有局部不穩定，在塑性下不易由總動能察覺）
+  const sfac = (mesh.type === 'hex20' ? 0.16 : quad ? 0.3 : 0.6) * (setup.dtScale || 1);
   const dtE = new Float64Array(ne);
   let dtc = Infinity;
   for (let e = 0; e < ne; e++) {
@@ -211,7 +212,8 @@ function explicitRun(mesh, setup, progress) {
   let trackDmg = true;
   const nodeDmg = () => {
     const d = new Float32Array(nNode);
-    for (let e = 0; e < ne; e++) { let m = 0; for (let g = 0; g < ng; g++) m = Math.max(m, dmgGp[e * ng + g]); for (let a = 0; a < nen; a++) { const n = elems[e * nen + a]; if (m > d[n]) d[n] = m; } }
+    // 元素內積分點平均（單一積分點的局部雜訊不致誤判破裂）
+    for (let e = 0; e < ne; e++) { let m = 0; for (let g = 0; g < ng; g++) m += dmgGp[e * ng + g]; m /= ng; for (let a = 0; a < nen; a++) { const n = elems[e * nen + a]; if (m > d[n]) d[n] = m; } }
     return d;
   };
   const nodeOut = (u) => {
@@ -226,7 +228,20 @@ function explicitRun(mesh, setup, progress) {
       if (plastic) { for (let g = 0; g < ng; g++) ga[g] = alpha[e * ng + g]; el.extrapolate(ga, na); }
       for (let a = 0; a < nen; a++) { const n = elems[e * nen + a]; cnt[n]++; if (plastic) pe[n] += Math.max(0, na[a]); }
     }
-    for (let n = 0; n < nNode; n++) if (cnt[n]) { for (let k = 0; k < 6; k++) sigN[6 * n + k] /= cnt[n]; vm[n] = vonMises(sigN.subarray(6 * n, 6 * n + 6)); pe[n] /= cnt[n]; }
+    // 外插到節點的應力可能超過積分點值（顯式結果含高頻雜訊時更明顯）：以相鄰積分點的最大 σvm 為上限
+    const gpMax = new Float32Array(nNode);
+    for (let e = 0; e < ne; e++) {
+      let m = 0;
+      for (let g = 0; g < ng; g++) m = Math.max(m, vonMises(sigGp.subarray((e * ng + g) * 6, (e * ng + g) * 6 + 6)));
+      for (let a = 0; a < nen; a++) { const n = elems[e * nen + a]; if (m > gpMax[n]) gpMax[n] = m; }
+    }
+    for (let n = 0; n < nNode; n++) if (cnt[n]) {
+      for (let k = 0; k < 6; k++) sigN[6 * n + k] /= cnt[n];
+      const v0 = vonMises(sigN.subarray(6 * n, 6 * n + 6));
+      if (v0 > gpMax[n] && v0 > 0) { const f = gpMax[n] / v0; for (let k = 0; k < 6; k++) sigN[6 * n + k] *= f; }
+      vm[n] = Math.min(v0, gpMax[n]);
+      pe[n] /= cnt[n];
+    }
     const nP = mats.length, partMaxVM = new Array(nP).fill(0), partMaxU = new Array(nP).fill(0), partMaxPE = new Array(nP).fill(0);
     for (let e = 0; e < ne; e++) { const p = elemPart[e]; for (let a = 0; a < nen; a++) { const n = elems[e * nen + a]; partMaxVM[p] = Math.max(partMaxVM[p], vm[n]); partMaxPE[p] = Math.max(partMaxPE[p], pe[n]); partMaxU[p] = Math.max(partMaxU[p], Math.hypot(u[3 * n], u[3 * n + 1], u[3 * n + 2])); } }
     return { vm, pe, sig: Float32Array.from(sigN), partMaxVM, partMaxU, partMaxPE };
@@ -364,6 +379,7 @@ function explicitRun(mesh, setup, progress) {
   let vmPeakStep = null;
   progress({ stage: `顯式積分：Δt = ${(dt * 1e6).toPrecision(3)} µs × ${nSteps} 步`, frac: 0.05 });
   const KE0 = (() => { let k = 0; for (let n = 0; n < nNode; n++) if (used[n]) k += 0.5 * mass[n] * (v[3 * n] ** 2 + v[3 * n + 1] ** 2 + v[3 * n + 2] ** 2); if (ball) k += 0.5 * ball.m * ball.v0 ** 2; return k; })();
+  const vRef = Math.max(floor ? floor.v0 : 0, ball ? Math.abs(ball.v0) : 0, 100);
   for (let step = 1; step <= nSteps; step++) {
     const t = step * dt;
     // 1. 位移更新（v 為半步速度）
@@ -434,9 +450,10 @@ function explicitRun(mesh, setup, progress) {
     }
     // 不穩定偵測：動能暴增
     if (step % 50 === 0) {
-      let ke = 0;
-      for (let n = 0; n < nNode; n++) if (used[n]) ke += 0.5 * mass[n] * (v[3 * n] ** 2 + v[3 * n + 1] ** 2 + v[3 * n + 2] ** 2);
-      if (!Number.isFinite(ke) || ke > 5 * (KE0 + 1e-12)) { const err = new Error('顯式積分不穩定（數值發散）：請加密不良元素或縮小時間步'); err.unstable = true; throw err; }
+      let ke = 0, v2max = 0;
+      for (let n = 0; n < nNode; n++) if (used[n]) { const q = v[3 * n] ** 2 + v[3 * n + 1] ** 2 + v[3 * n + 2] ** 2; ke += 0.5 * mass[n] * q; if (q > v2max) v2max = q; }
+      // 局部不穩定：個別節點速度遠超過撞擊速度（塑性會吸收能量，總動能未必暴增）
+      if (!Number.isFinite(ke) || ke > 5 * (KE0 + 1e-12) || v2max > (30 * vRef) ** 2) { const err = new Error('顯式積分不穩定（數值發散）：請加密不良元素或縮小時間步'); err.unstable = true; throw err; }
     }
     // 歷程
     const cv = comVel();

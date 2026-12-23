@@ -302,7 +302,7 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   check('  最大撞擊力 v0·√(K·M) [N]', rg.impact.peakForce, v0 * Math.sqrt(K0 * M0), 0.05);
   check('  接觸時間 π·√(M/K) [ms]', rg.impact.contactTime * 1000, Math.PI * Math.sqrt(M0 / K0) * 1000, 0.05);
   console.log('[質量縮放] 目標時間步 = 2×臨界值（均勻網格）：時間步放大 2 倍、附加質量 = 2² − 1 = 3 倍');
-  const rm = explicitImpact(mesh, { materials: [st], mode: 'drop', drop: { height: 10, dir: [-1, 0, 0], gravity: false }, time: 20e-6, frames: 10, damping: 0, massScaleDt: 4 * R.dt });
+  const rm = explicitImpact(mesh, { materials: [st], mode: 'drop', drop: { height: 10, dir: [-1, 0, 0], gravity: false }, time: 20e-6, frames: 10, damping: 0, massScaleDt: (2 * R.dtCrit) / R.dtScale });
   check('  時間步 ÷ 臨界時間步', rm.impact.dt / rm.impact.dtCrit, 2, 0.03);
   check('  附加質量比', rm.impact.addedMass, 3, 0.05);
   console.log('[應變率] 鋼 Cowper–Symonds（C = 40.4/s、p = 5）彈塑性 5 m/s 平摔：降伏強度提高、應力較高');
