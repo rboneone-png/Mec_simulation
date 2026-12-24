@@ -982,7 +982,7 @@ export function impactPayload() {
   const materials = state.parts.map((p) => ({ ...p.material, name: p.name, rho: p.material.rho ?? MATERIALS[p.material.key]?.rho }));
   const plastic = $('impPlastic').checked, rate = plastic && $('impRate').checked;
   if (rate) materials.forEach((m, i) => { const cs = cowperSymonds({ ...m, ...MATERIALS[state.parts[i].material.key], ...m }); m.csC = cs.C; m.csP = cs.p; });
-  const setup = { materials, plastic, rate, time: (+$('impTime').value || 0) / 1000, frames: 40, massScaleDt: (+$('impMs').value || 0) * 1e-6, autoMass: $('impAms').checked ? 0.01 : 0, cfc: +$('impCfc').value || 0, sensor: sensorPayload(), nlgeom: $('impNl').checked, contactAll: $('impGc').checked && state.parts.length > 1 };
+  const setup = { materials, plastic, rate, time: (+$('impTime').value || 0) / 1000, frames: 40, massScaleDt: (+$('impMs').value || 0) * 1e-6, autoMass: $('impAms').checked ? 0.01 : 0, temperature: $('nlTemp').value === '' ? undefined : +$('nlTemp').value, cfc: +$('impCfc').value || 0, sensor: sensorPayload(), nlgeom: $('impNl').checked, contactAll: $('impGc').checked && state.parts.length > 1 };
   let bcs = [];
   if (ana === 'drop') {
     const h = +$('dropH').value || 0;
