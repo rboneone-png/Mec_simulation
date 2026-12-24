@@ -770,6 +770,7 @@ function* explicitRun(mesh, setup, progress) {
     steps, used, partElems, impact: summary,
     warnings: [
       ...gWarn,
+      ...setup.materials.filter((m) => m.by && m.byMax && T > m.byMax).map((m) => `零件「${m.name}」溫度 ${T} °C 超過降伏強度參考值的適用範圍（≤ ${m.byMax} °C）：實際強度可能更低，請改填材料商資料`),
       ...(derated ? [`降伏強度已依分析溫度 ${T} °C 折減，最低為常溫值的 ${(Math.min(...yf) * 100).toFixed(0)}%（安全係數以折減值計算；彈性模數、密度、地面材質不隨溫度改變）`] : []),
       ...(Number.isFinite(T) && !setup.materials.some((m) => m.by) ? [`已設定分析溫度 ${T} °C，但沒有任何材料填寫「降伏強度溫度變化」：結果與常溫相同`] : []),
       ...(capped ? [`模擬時間受步數上限（${stepCap.toLocaleString()} 步）截短為 ${(Tend * 1000).toPrecision(3)} ms；可啟用質量縮放或自行指定模擬時間`] : []),

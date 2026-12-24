@@ -1366,6 +1366,7 @@ for (const [id, key, sc] of [['matAre', 'are', 1], ['matBk', 'bk', 1e-4], ['matB
     if (!Number.isFinite(v)) return renderMaterial();
     const name = p.material.name.endsWith('（自訂）') ? p.material.name : `${p.material.name}（自訂）`;
     p.material = { ...p.material, [key]: v * sc, name };
+    if (key === 'by') delete p.material.byMax; // 自訂係數：參考值的適用溫度不再適用
     invalidateResults(); renderAll();
   };
 // 正交異向

@@ -379,6 +379,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   const hasBy = materials.some((m) => m.by) && (!!thermal || Number.isFinite(setup.temperature)); // 線彈性也要：安全係數需用折減值
   if (hasBy && !thermal && Number.isFinite(setup.temperature)) mats.forEach((m, p) => { m.rf = tFac(p, setup.temperature); });
   let minFac = 1;
+  const hotT = []; // 各零件遇到的最高溫度（提醒超出參考值適用範圍）
   if (hasBy && !thermal && Number.isFinite(setup.temperature)) minFac = Math.min(...mats.map((m) => m.rf));
   const elemScale = setup.elemScale || null;
   const Ng = thermal ? el.gauss.map((g) => el.N(g, new Float64Array(nen))) : null;
@@ -782,6 +783,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
           const n = actElems[ai * nen + a];
           if (!(vm[n] > 0)) continue;
           const T = thermal ? (thermal.Tref || 0) + curLam * thermal.dT[n] : setup.temperature;
+          if (materials[p].by && T > (hotT[p] ?? -Infinity)) hotT[p] = T;
           partSF[p] = Math.min(partSF[p], (sy * tFac(p, T)) / vm[n]);
         }
       }
@@ -1229,6 +1231,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
 
   function finish() {
   if (minFac < 0.999) warnings.push(`降伏強度已依溫度折減，最低為常溫值的 ${(minFac * 100).toFixed(0)}%（安全係數已用折減後的降伏強度）`);
+  hotT.forEach((T, p) => { const m = materials[p]; if (m.byMax && T > m.byMax) warnings.push(`零件「${m.name}」溫度 ${T.toFixed(0)} °C 超過降伏強度參考值的適用範圍（≤ ${m.byMax} °C）：實際強度可能更低，請改填材料商資料`); });
   if (cache && !nonlinear && !uPre) cache.u = Float64Array.from(u);
   // 各元素應變能（實體材料，未乘 SIMP 倍率）：½∫εᵀDε dV，拓撲最佳化靈敏度用
   let elemEnergy = null;
