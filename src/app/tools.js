@@ -285,10 +285,12 @@ export function initTools() {
     if (!state.parts.length) return alert('請先載入模型');
     if (meshStale()) await generateMesh();
     const base = impactPayload();
+    if (!base.setup.cfc) log('提醒：目前未濾波。實測 G 值多半經過濾波，請在「加速度濾波」選與量測相同的等級再校正', 'w');
     const hist = [];
     const evalK = async (k) => {
       const setup = { ...base.setup, frames: 10, drop: { ...base.setup.drop, ground: { k, t: 0, zeta: 0.05, name: '校正' } } };
       const r = await fea.call('impact', { setup, bcs: base.bcs, contacts: base.contacts }, onProgress);
+      if (base.setup.cfc && r.warnings.some((w) => w.includes('仍在接觸中'))) throw new Error('模擬時間太短（結束時仍在接觸中），濾波後的 G 值不可靠：請加長或清空「模擬時間」再校正');
       hist.push([k, r.impact.peakG]);
       log(`校正：地面勁度 ${fmt(k, 4)} N/mm³ → 最大加速度 ${fmt(r.impact.peakG, 4)} G（目標 ${fmt(target, 4)}）`);
       return r.impact.peakG;

@@ -366,6 +366,7 @@ export function renderResults() {
   const show = hasResults();
   $('resSection').hidden = !show;
   $('modeSeg').querySelector('[data-mode=result]').disabled = !show;
+  $('gChart').hidden = true;
   if (!show) return;
   const s = curStep();
   const multi = r.steps.length > 1;
@@ -457,6 +458,7 @@ function renderImpactResults(r, s) {
     <div>最大撞擊力<b>${fmt(I.peakForce)} N</b>t = ${fmt(I.tPeakForce * 1000, 4)} ms</div>
     ${I.peakCp ? `<div>最大接觸壓力<b>${fmt(I.peakCp)} MPa</b>結果顯示可看分布</div>` : ''}
     <div>最大 σvm<b>${fmt(I.peakVM)} MPa</b>t = ${fmt(I.tPeakVM * 1000, 4)} ms</div>
+    ${!drop && I.peakG ? `<div>量測點最大加速度<b>${fmt(I.peakG)} G</b>${I.g?.cfc ? `CFC ${I.g.cfc} 濾波` : '未濾波'}</div>` : ''}
     ${drop ? `<div>最大加速度<b>${fmt(I.peakG)} G</b>撞擊速度 ${fmt(I.v0 / 1000, 4)} m/s</div><div>反彈速度<b>${fmt(I.reboundV / 1000, 4)} m/s</b>恢復係數 ${fmt(I.reboundV / I.v0, 3)}</div>`
       : `<div>鋼球反彈速度<b>${fmt(-I.ballV1 / 1000, 4)} m/s</b>恢復係數 ${fmt(I.restitution, 3)}</div><div>接觸時間<b>${I.contactTime ? `${fmt(I.contactTime * 1e6, 4)} µs` : '模擬結束時仍接觸'}</b>衝量 ${fmt(I.impulse * 1000, 4)} N·ms</div>`}
   </div></td></tr>`;
@@ -471,6 +473,7 @@ function renderImpactResults(r, s) {
   const F = I.fracture;
   if (F) html += `<tr><td colspan="4" style="padding-top:6px">破裂指標最大 <b style="color:${F.max >= 1 ? 'var(--danger,#ff6b6b)' : F.max >= 0.7 ? '#ffb347' : 'inherit'}">${fmt(F.max, 3)}</b>${F.max >= 1 ? `（<b>${F.nodes}</b> 個節點 ≥ 1，可能破裂；顯示量選「破裂指標」看位置）` : F.max >= 0.7 ? '（接近破裂，餘裕不足）' : '（未達破裂）'}<br><span style="color:var(--text-dim);font-size:11px">判定：${F.crit}</span></td></tr>`;
   const extra = [];
+  if (I.g) extra.push(`加速度：${I.g.sensor ? '量測點' : '整體平均'}・${I.g.cfc ? `CFC ${I.g.cfc} 濾波後 ${fmt(I.g.value, 4)} G（未濾波 ${fmt(I.g.raw, 4)} G）` : `未濾波 ${fmt(I.g.value, 4)} G`}`);
   if (I.ground) extra.push(`地面：${I.ground.name || '自訂'}（k ${fmt(I.ground.k)} N/mm³${I.ground.t ? `、厚 ${fmt(I.ground.t)} mm` : ''}）${I.bottomed ? '，已壓到底' : ''}`);
   else if (drop) extra.push('地面：理想剛性');
   if (I.maxRf > 1.001) extra.push(`應變率最大 ${fmt(I.maxRate)} /s，降伏強度最多提高 ×${fmt(I.maxRf, 3)}`);
@@ -484,6 +487,10 @@ function renderImpactResults(r, s) {
   $('statsTable').innerHTML = html;
   $('ldChart').hidden = false;
   drawCurve($('ldChart'), I.hist.map(([t, f]) => [t * 1000, f]), -1, '時間 [ms]', '撞擊力 [N]', drop ? '地面撞擊力-時間' : '鋼球接觸力-時間');
+  if (I.g) {
+    $('gChart').hidden = false;
+    drawCurve($('gChart'), I.g.hist.filter(([t]) => t >= 0).map(([t, g]) => [t * 1000, g]), -1, '時間 [ms]', '加速度 [G]', `${I.g.sensor ? '量測點' : '整體'}加速度-時間${I.g.cfc ? `（CFC ${I.g.cfc}）` : ''}`);
+  }
 }
 
 function renderDynResults(r, s) {

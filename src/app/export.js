@@ -20,6 +20,7 @@ export function download(name, blob) {
 /** 目前結果的曲線數據：[{ name, head, rows }] */
 function curveSheets(R) {
   const out = [];
+  if (R.impact?.g) out.push({ name: '加速度歷程', head: ['時間 [ms]', `${R.impact.g.sensor ? '量測點' : '整體'}加速度 [G]${R.impact.g.cfc ? `（CFC ${R.impact.g.cfc}）` : ''}`], rows: R.impact.g.hist.map(([t, g]) => [t * 1000, g]) });
   if (R.impact) out.push({ name: '撞擊歷程', head: ['時間 [ms]', '接觸力 [N]', R.impact.mode === 'drop' ? '加速度 [G]' : '鋼球速度 [mm/s]'], rows: R.impact.hist.map(([t, f, g]) => [t * 1000, f, g]) });
   if (R.topo) out.push({ name: '最佳化歷程', head: ['迭代', '柔度 [N·mm]', '體積比', '最大變化'], rows: R.topo.hist });
   if (R.thermal) out.push({ name: '溫度歷程', head: ['時間 [s]', '最高溫度 [°C]', '最低溫度 [°C]'], rows: R.steps.map((x) => [x.time ?? 0, x.Tmax, x.Tmin]) });
