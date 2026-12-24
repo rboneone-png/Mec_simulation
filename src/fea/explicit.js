@@ -21,6 +21,7 @@ export const G_ACC = 9806.65; // mm/s²
  *   mode: 'drop' | 'ball',
  *   drop: { height(mm), dir:[3]（落下方向，指向地面）, gravity: true },
  *   ball: { center:[3]（接觸點）, dir:[3]（撞擊方向）, R(mm), mass(kg), v(mm/s) },
+ *   temperature（分析溫度 °C）：降伏強度依材料 by 折減,
  *   cfc（加速度濾波等級，0 = 不濾波）, sensor: { part, point:[3] }（加速度量測點）,
  *   time（總時間 s，0 = 自動）, frames, damping（質量比例阻尼比，預設 0.5%）
  * }
@@ -124,6 +125,11 @@ function* explicitRun(mesh, setup, progress) {
   });
   const rate = plastic && !!setup.rate;
   if (setup.hardening === 'kinematic') for (const m of mats) if (m.tab) { m.kin = true; m.Hk = kinematicH(m.tab); }
+  // 分析溫度：降伏強度（含硬化曲線）依材料的溫度變化折減，與靜力分析相同
+  const T = setup.temperature;
+  const yf = setup.materials.map((m) => (m.by && Number.isFinite(T) ? Math.max(0.05, Math.min(2, 1 + m.by * (T - 20))) : 1));
+  const derated = yf.some((f) => f !== 1);
+  if (derated) mats.forEach((m, i) => { m.sy *= yf[i]; if (m.tab) m.tab = { ep: m.tab.ep, sy: m.tab.sy.map((v) => v * yf[i]) }; });
   progress({ stage: '元素幾何與集中質量', frac: 0.02 });
   const geo = precomputeGeometry(mesh.type, X, elems);
   const used = new Uint8Array(nNode);
@@ -376,6 +382,7 @@ function* explicitRun(mesh, setup, progress) {
     cpFlush();
     const st = { lambda: t, time: t, cp: cpInt.slice(), cpmax: cpRun.slice(), u: Float32Array.from(uD), vm: o.vm, pe: o.pe, sig: o.sig, partMaxVM: o.partMaxVM, partMaxU: o.partMaxU, partMaxPE: o.partMaxPE, maxU, maxVM: Math.max(...o.partMaxVM), maxPE: Math.max(...o.partMaxPE), newton: 0, force: F, dmg: nodeDmg() };
     if (ball) st.ball = { x: ball.x.slice(), R: ball.R };
+    if (derated) st.partSF = mats.map((m, i) => (o.partMaxVM[i] > 0 ? m.sy / o.partMaxVM[i] : 1e9));
     cpInt.fill(0);
     if (st.maxVM > peakVM) { peakVM = st.maxVM; tPeakVM = t; }
     steps.push(st);
@@ -705,6 +712,7 @@ function* explicitRun(mesh, setup, progress) {
   for (let i = 0; i < fh.length; i++) { fAvg += fh[i]; if (i >= win) fAvg -= fh[i - win]; const fa = fAvg / Math.min(i + 1, win); if (fa > peakFs) { peakFs = fa; tPeakFs = (i + 1 - win / 2) * dt; } }
   peakF = peakFs; tPeakF = Math.max(0, tPeakFs);
   const summary = {
+    ...(derated ? { temperature: T, yieldFactor: Math.min(...yf) } : {}),
     mode, peakCp, dt, dtCrit: dtc, dtScale: setup.dtScale || 1, nSteps, Tend, totalMass: physMass * 1000, peakForce: peakF, tPeakForce: tPeakF, impulse, peakVM, tPeakVM, maxPen,
     contactTime: tContactEnd, hist, KE0, KE1, SE,
     addedMass, physMass: physMass * 1000, maxRate, maxRf, maxSep, maxIfF, interfaces: spr ? spr.a.length : 0, nlgeom, minJ: nlgeom ? minJ : null, threads: par ? pool.n : 1,
@@ -762,6 +770,8 @@ function* explicitRun(mesh, setup, progress) {
     steps, used, partElems, impact: summary,
     warnings: [
       ...gWarn,
+      ...(derated ? [`降伏強度已依分析溫度 ${T} °C 折減，最低為常溫值的 ${(Math.min(...yf) * 100).toFixed(0)}%（安全係數以折減值計算；彈性模數、密度、地面材質不隨溫度改變）`] : []),
+      ...(Number.isFinite(T) && !setup.materials.some((m) => m.by) ? [`已設定分析溫度 ${T} °C，但沒有任何材料填寫「降伏強度溫度變化」：結果與常溫相同`] : []),
       ...(capped ? [`模擬時間受步數上限（${stepCap.toLocaleString()} 步）截短為 ${(Tend * 1000).toPrecision(3)} ms；可啟用質量縮放或自行指定模擬時間`] : []),
       ...(addedMass > 0.05 ? [`質量縮放附加了 ${(addedMass * 100).toFixed(1)}% 質量，撞擊動能與慣性力會偏大；建議 ≤ 5%`] : []),
       ...(summary.bottomed ? ['地面材質已被壓到底（穿透 > 地面層厚度），之後以剛性地面計算'] : []),

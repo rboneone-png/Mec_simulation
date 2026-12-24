@@ -116,6 +116,12 @@ try {
   const gc = await pg.evaluate(() => window.mecsim.state.results.impact.peakG);
   ok(Math.abs(gc - target) < 0.12 * target, '依實測值校正地面', `剛性 ${g0.toFixed(0)} G、木板 ${gw.toFixed(0)} G、目標 ${target.toFixed(0)} G → ${gc.toFixed(0)} G`);
 
+  // 衝擊分析使用分析溫度
+  await pg.fill('#nlTemp', '80');
+  await run();
+  ok(await pg.evaluate(() => window.mecsim.state.results.warnings.some((w) => w.includes('分析溫度 80'))), '衝擊分析套用分析溫度（未填溫度係數時提醒）');
+  await pg.fill('#nlTemp', '');
+
   // 加速度量測點＋濾波：在模型上點選（畫面中央附近找到零件）
   await pg.click('[data-view=fit]').catch(() => {});
   await pg.click('#btnSensor');

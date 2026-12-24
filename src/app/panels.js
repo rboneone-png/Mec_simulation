@@ -467,13 +467,14 @@ function renderImpactResults(r, s) {
   r.partElems.forEach((ne, i) => {
     if (!ne) return;
     const p = state.parts[i], vm = s.partMaxVM[i], sf = p.material.sy / Math.max(I.peakVM, 1e-9);
-    html += `<tr><td>${p.name}</td><td class="num">${fmt(vm)} MPa</td><td class="num">${plastic ? (s.partMaxPE[i] > 0 ? s.partMaxPE[i].toExponential(2) : '0') : fmt(p.material.sy / Math.max(vm, 1e-9), 3)}</td><td class="num">${fmt(s.partMaxU[i], 4)} mm</td></tr>`;
+    html += `<tr><td>${p.name}</td><td class="num">${fmt(vm)} MPa</td><td class="num">${plastic ? (s.partMaxPE[i] > 0 ? s.partMaxPE[i].toExponential(2) : '0') : fmt(s.partSF?.[i] ?? p.material.sy / Math.max(vm, 1e-9), 3)}</td><td class="num">${fmt(s.partMaxU[i], 4)} mm</td></tr>`;
     void sf;
   });
   const F = I.fracture;
   if (F) html += `<tr><td colspan="4" style="padding-top:6px">破裂指標最大 <b style="color:${F.max >= 1 ? 'var(--danger,#ff6b6b)' : F.max >= 0.7 ? '#ffb347' : 'inherit'}">${fmt(F.max, 3)}</b>${F.max >= 1 ? `（<b>${F.nodes}</b> 個節點 ≥ 1，可能破裂；顯示量選「破裂指標」看位置）` : F.max >= 0.7 ? '（接近破裂，餘裕不足）' : '（未達破裂）'}<br><span style="color:var(--text-dim);font-size:11px">判定：${F.crit}</span></td></tr>`;
   const extra = [];
   if (I.g) extra.push(`加速度：${I.g.sensor ? '量測點' : '整體平均'}・${I.g.cfc ? `CFC ${I.g.cfc} 濾波後 ${fmt(I.g.value, 4)} G（未濾波 ${fmt(I.g.raw, 4)} G）` : `未濾波 ${fmt(I.g.value, 4)} G`}`);
+  if (I.temperature !== undefined) extra.push(`分析溫度 ${fmt(I.temperature)} °C：降伏強度最低為常溫的 ${fmt(I.yieldFactor * 100, 3)}%`);
   if (I.ground) extra.push(`地面：${I.ground.name || '自訂'}（k ${fmt(I.ground.k)} N/mm³${I.ground.t ? `、厚 ${fmt(I.ground.t)} mm` : ''}）${I.bottomed ? '，已壓到底' : ''}`);
   else if (drop) extra.push('地面：理想剛性');
   if (I.maxRf > 1.001) extra.push(`應變率最大 ${fmt(I.maxRate)} /s，降伏強度最多提高 ×${fmt(I.maxRf, 3)}`);

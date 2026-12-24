@@ -363,6 +363,17 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   if (!okCp) failed++;
   console.log(`${okCp ? '✔' : '✘'}   最大接觸壓力 ${B.peakCp.toFixed(0)} MPa，位於撞擊點 ${dC.toFixed(1)} mm 內`);
 
+  console.log('[衝擊・分析溫度] 200 °C、降伏 −30%/100 °C（常溫的 46%）：彈塑性撞擊的塑性應變變大、安全係數用折減值');
+  {
+    const stT = { ...st, sy: 250, su: 400, eu: 0.18, by: -0.003 };
+    const hit = (temperature) => explicitImpact(mesh, { materials: [stT], plastic: true, temperature, mode: 'drop', drop: { height: 5000 ** 2 / (2 * G_ACC), dir: [-1, 0, 0], gravity: false }, time: 60e-6, frames: 10, damping: 0 });
+    const c = hit(undefined), h = hit(200), last = h.steps.at(-1);
+    const peC = Math.max(...c.steps.map((x) => x.maxPE)), peH = Math.max(...h.steps.map((x) => x.maxPE));
+    const okT = peH > 1.2 * peC && c.impact.yieldFactor === undefined && c.steps.at(-1).partSF === undefined;
+    if (!okT) failed++;
+    console.log(`${okT ? '✔' : '✘'}   最大 PEEQ 常溫 ${peC.toExponential(2)}、200 °C ${peH.toExponential(2)}`);
+    check('  安全係數 = 0.46·σy ÷ σvm', last.partSF[0], (0.46 * 250) / last.partMaxVM[0], 0.01);
+  }
   console.log('[加速度濾波／量測點] 同一鋼桿撞擊：濾波後 G 值下降但衝量不變；量測點讀數');
   {
     const run2 = (extra) => explicitImpact(mesh, { materials: [st], mode: 'drop', drop: { height: (v0 * v0) / (2 * G_ACC), dir: [-1, 0, 0], gravity: false }, frames: 10, damping: 0, ...extra }).impact;
