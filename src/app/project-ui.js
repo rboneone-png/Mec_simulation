@@ -46,8 +46,8 @@ export const projName = () => $('projName').value.trim() || '未命名專案';
 
 function currentSettings() {
   return {
-    unitSys: $('unitSys').value, hardening: $('hardening').value, loadPath: $('loadPath').value, meshMethod: $('meshMethod').value, meshSize: $('meshSize').value, anaType: $('anaType').value, nlgeom: $('nlgeom').checked, impact: { h: $('dropH').value, dir: $('dropDir').value, mu: $('dropMu').value, time: $('impTime').value, plastic: $('impPlastic').checked, ax: $('dropAx').value, ay: $('dropAy').value, ground: $('dropGround').value, gk: $('groundK').value, gt: $('groundT').value, gz: $('groundZ').value, rate: $('impRate').checked, ms: $('impMs').value, ams: $('impAms').checked, nl: $('impNl').checked, gc: $('impGc').checked }, dyn: { zeta: $('dynZeta').value, fmin: $('hFmin').value, fmax: $('hFmax').value, prof: $('trProf').value, td: $('trTd').value, time: $('trTime').value, steps: $('trSteps').value, nModes: $('nModes').value }, tetMod: $('tetMod').checked, autoMesh: $('autoMesh').checked,
-    refs: refCheck.get(), loadFactor: $('loadFactor').value, nlTemp: $('nlTemp').value, nSteps: $('nSteps').value, tol: $('tol').value, bands: $('bands').value,
+    unitSys: $('unitSys').value, hardening: $('hardening').value, loadPath: $('loadPath').value, meshMethod: $('meshMethod').value, meshSize: $('meshSize').value, anaType: $('anaType').value, nlgeom: $('nlgeom').checked, impact: { h: $('dropH').value, dir: $('dropDir').value, mu: $('dropMu').value, time: $('impTime').value, plastic: $('impPlastic').checked, ax: $('dropAx').value, ay: $('dropAy').value, ground: $('dropGround').value, gk: $('groundK').value, gt: $('groundT').value, gz: $('groundZ').value, rate: $('impRate').checked, ms: $('impMs').value, ams: $('impAms').checked, cfc: $('impCfc').value, nl: $('impNl').checked, gc: $('impGc').checked }, dyn: { zeta: $('dynZeta').value, fmin: $('hFmin').value, fmax: $('hFmax').value, prof: $('trProf').value, td: $('trTd').value, time: $('trTime').value, steps: $('trSteps').value, nModes: $('nModes').value }, tetMod: $('tetMod').checked, autoMesh: $('autoMesh').checked,
+    refs: refCheck.get(), sensor: state.sensor && partIndex(state.sensor.partId) >= 0 ? { part: partIndex(state.sensor.partId), point: state.sensor.point } : null, loadFactor: $('loadFactor').value, nlTemp: $('nlTemp').value, nSteps: $('nSteps').value, tol: $('tol').value, bands: $('bands').value,
     page: state.page, insertion: getInsertionState(),
     ins3: { ...state.ins3, part: partIndex(state.ins3.partId) },
     thermal: { type: $('thType').value, T0: $('thT0').value, time: $('thTime').value, steps: $('thSteps').value, stress: $('thStress').checked, Tref: $('thTref').value, stressAll: $('thStressAll').checked, plastic: $('thPlastic').checked, cpOn: $('cpOn').checked, cpRa: $('cpRa').value, phOn: $('phOn').checked, phTime: $('phTime').value, phBeta: $('phBeta').value },
@@ -165,6 +165,8 @@ export async function openProject(file) {
       if (a !== undefined && b !== undefined) dst[`${Math.min(a, b)}-${Math.max(a, b)}`] = v;
     }
   const S = P.settings || {};
+  state.sensor = S.sensor && state.parts[S.sensor.part] ? { partId: state.parts[S.sensor.part].id, point: S.sensor.point } : null;
+  state.sensorPick = false;
   refCheck.set(S.refs);
   for (const [k, el] of [['meshMethod', 'meshMethod'], ['meshSize', 'meshSize'], ['anaType', 'anaType'], ['loadFactor', 'loadFactor'], ['nSteps', 'nSteps'], ['nlTemp', 'nlTemp'], ['tol', 'tol'], ['bands', 'bands']])
     if (S[k] !== undefined) $(el).value = S[k];
@@ -173,7 +175,7 @@ export async function openProject(file) {
   $('nlgeom').checked = !!S.nlgeom;
   if (S.unitSys) $('unitSys').value = S.unitSys;
   $('hardening').value = S.hardening || 'iso'; $('loadPath').value = S.loadPath || '';
-  if (S.impact) { $('dropH').value = S.impact.h ?? 1000; $('dropDir').value = S.impact.dir || '0,0,-1'; $('dropMu').value = S.impact.mu ?? 0.3; $('impTime').value = S.impact.time ?? ''; $('impPlastic').checked = !!S.impact.plastic; $('dropAx').value = S.impact.ax ?? 15; $('dropAy').value = S.impact.ay ?? 0; $('dropGround').value = S.impact.ground || 'rigid'; $('groundK').value = S.impact.gk ?? 25; $('groundT').value = S.impact.gt ?? 0; $('groundZ').value = S.impact.gz ?? 0.05; $('impRate').checked = S.impact.rate ?? true; $('impMs').value = S.impact.ms ?? ''; $('impNl').checked = S.impact.nl ?? true; $('impGc').checked = S.impact.gc ?? true; $('impAms').checked = S.impact.ams ?? true; }
+  if (S.impact) { $('dropH').value = S.impact.h ?? 1000; $('dropDir').value = S.impact.dir || '0,0,-1'; $('dropMu').value = S.impact.mu ?? 0.3; $('impTime').value = S.impact.time ?? ''; $('impPlastic').checked = !!S.impact.plastic; $('dropAx').value = S.impact.ax ?? 15; $('dropAy').value = S.impact.ay ?? 0; $('dropGround').value = S.impact.ground || 'rigid'; $('groundK').value = S.impact.gk ?? 25; $('groundT').value = S.impact.gt ?? 0; $('groundZ').value = S.impact.gz ?? 0.05; $('impRate').checked = S.impact.rate ?? true; $('impMs').value = S.impact.ms ?? ''; $('impNl').checked = S.impact.nl ?? true; $('impGc').checked = S.impact.gc ?? true; $('impAms').checked = S.impact.ams ?? true; $('impCfc').value = S.impact.cfc ?? '0'; }
   if (S.dyn) { $('dynZeta').value = S.dyn.zeta ?? 2; $('hFmin').value = S.dyn.fmin ?? 0; $('hFmax').value = S.dyn.fmax ?? ''; $('trProf').value = S.dyn.prof || 'step'; $('trTd').value = S.dyn.td ?? ''; $('trTime').value = S.dyn.time ?? ''; $('trSteps').value = S.dyn.steps ?? 300; $('nModes').value = S.dyn.nModes ?? 6; }
   if (S.autoMesh !== undefined) $('autoMesh').checked = !!S.autoMesh;
   if (S.insertion) setInsertionState(S.insertion);

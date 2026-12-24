@@ -16,6 +16,7 @@ import { MATERIALS } from '../src/materials.js';
 import { packData, unpackData } from '../src/project.js';
 import { bodyForces, G0 } from '../src/fea/bodyload.js';
 import { explicitImpact, G_ACC } from '../src/fea/explicit.js';
+import { filterAccel } from '../src/fea/gfilter.js';
 import { rainflow, blockDamage, snLife, goodman } from '../src/fatigue.js';
 import { topoOptimize } from '../src/fea/topo.js';
 import { forcedH } from '../src/fea/thermal.js';
@@ -362,6 +363,25 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   if (!okCp) failed++;
   console.log(`${okCp ? '✔' : '✘'}   最大接觸壓力 ${B.peakCp.toFixed(0)} MPa，位於撞擊點 ${dC.toFixed(1)} mm 內`);
 
+  console.log('[加速度濾波／量測點] 同一鋼桿撞擊：濾波後 G 值下降但衝量不變；量測點讀數');
+  {
+    const run2 = (extra) => explicitImpact(mesh, { materials: [st], mode: 'drop', drop: { height: (v0 * v0) / (2 * G_ACC), dir: [-1, 0, 0], gravity: false }, frames: 10, damping: 0, ...extra }).impact;
+    const f = run2({ cfc: 1000 });
+    // 濾波器本身：低頻脈衝幾乎不變、高頻雜訊大幅衰減
+    const dtS = 1e-6, sig = (fn) => [Float64Array.from({ length: 20000 }, (_, i) => fn(i * dtS)), new Float64Array(20000), new Float64Array(20000)];
+    check('  CFC 1000：5 ms 半正弦脈衝尖峰保留', filterAccel(sig((t) => (t < 5e-3 ? 100 * Math.sin((Math.PI * t) / 5e-3) : 0)), dtS, 1000).peak, 100, 0.02);
+    const hf = filterAccel(sig((t) => 100 * Math.sin(2 * Math.PI * 20000 * t) * (t > 2e-3 && t < 18e-3 ? 1 : 0)), dtS, 1000);
+    let mid = 0;
+    hf.t.forEach((t, i) => { if (t > 5e-3 && t < 15e-3) mid = Math.max(mid, hf.y[i]); });
+    const okH = mid < 0.1;
+    if (!okH) failed++;
+    console.log(`${okH ? '✔' : '✘'}   CFC 1000：20 kHz 雜訊衰減為 ${mid.toExponential(1)}（原振幅 100）`);
+    check('  CFC 1000 的 −3 dB 頻率（1667 Hz）增益 0.707', (() => { const r = filterAccel(sig((t) => 100 * Math.sin(2 * Math.PI * 1667 * t)), dtS, 1000); let m = 0; r.t.forEach((t, i) => { if (t > 5e-3 && t < 15e-3) m = Math.max(m, r.y[i]); }); return m / 100; })(), Math.SQRT1_2, 0.03);
+    const s2 = run2({ sensor: { part: 0, point: [200, 10, 10] } });
+    const okG = f.peakG < 0.5 * f.g.raw && s2.g.sensor && Math.abs(s2.g.pos[0] - 200) < 1e-6 && s2.peakG > 0;
+    if (!okG) failed++;
+    console.log(`${okG ? '✔' : '✘'}   質心 G：未濾波 ${f.g.raw.toFixed(0)}、CFC1000 ${f.peakG.toFixed(0)}；遠端量測點 ${s2.peakG.toFixed(0)} G`);
+  }
   console.log('[落下・彈性地面] 鋼塊 20×20×20 以 1 m/s 平摔在 k = 10 N/mm³ 的軟地面（剛體-彈簧：F = v0·√(K·M)、接觸時間 π·√(M/K)）');
   const blk = loadStep('test/data/stack.step');
   const meshB = hexMesh([blk[0]], { size: 5, order: 2 });

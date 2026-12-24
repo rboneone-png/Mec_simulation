@@ -179,7 +179,7 @@ function addFile(name, bytes, parts) {
 
 export function clearAll() {
   fea.reset(new Error('已清除'));
-  Object.assign(state, { files: [], parts: [], bcs: [], activeBcId: null, selectedPartId: null, results: null, contacts: {}, contactMu: {}, thContacts: {} });
+  Object.assign(state, { files: [], parts: [], bcs: [], activeBcId: null, selectedPartId: null, results: null, contacts: {}, contactMu: {}, thContacts: {}, sensor: null, sensorPick: false });
   cases.length = 0;
   refCheck.set([]);
   viewer.setParts([]);
@@ -191,6 +191,7 @@ export function removePart(id) {
   state.parts = state.parts.filter((p) => p.id !== id);
   for (const bc of state.bcs) bc.faces = new Set([...bc.faces].filter((k) => !k.startsWith(`${id}:`)));
   if (state.selectedPartId === id) state.selectedPartId = state.parts[0]?.id ?? null;
+  if (state.sensor?.partId === id) state.sensor = null;
   clearMesh();
   viewer.setParts(state.parts);
   renderAll();
@@ -329,7 +330,9 @@ export function repaint() {
     drawInsertGlyph();
     viewer.setClip(null);
     viewer.setSection(null);
-    viewer.setLabels(null);
+    // 模型模式：衝擊分析顯示加速度量測點
+    renderSensorInfo();
+    viewer.setLabels(state.sensor && partById(state.sensor.partId) && ['drop', 'ballimpact'].includes($('anaType').value) ? [{ pos: state.sensor.point, text: '加速度計', color: '#2fbf71' }] : null);
     state.section = null;
     updateWire(0);
   }
@@ -479,7 +482,7 @@ function buildSection(range) {
 // ---------- 最大／最小標示 ----------
 function updateLabels() {
   state.labelNodes = null;
-  if (!$('showMinMax').checked) { viewer.setLabels(null); return; }
+  if (!$('showMinMax').checked) { setProbeLabels([], []); return; }
   const used = state.results.used;
   let nMax = -1, nMin = -1, vMax = -Infinity, vMin = Infinity;
   for (const rm of state.mesh.resultMeshes) {
@@ -505,6 +508,8 @@ function updateLabels() {
 function setProbeLabels(list, nodes) {
   const N = RV().nodes, unit = resUnit(state.resultType);
   const P = (n) => { const rg = rigidOf(n); return [0, 1, 2].map((d) => N[3 * n + d] + (rg ? rg[d] : 0)); };
+  const g = state.results.impact?.g;
+  if (g?.sensor && state.results.used[g.node]) { list.push({ pos: P(g.node), text: `加速度計 ${fmt(g.value, 4)} G`, color: '#2fbf71' }); nodes.push(g.node, g.node); }
   for (const [i, pr] of probes().entries()) {
     if (!state.results.used[pr.n]) continue;
     list.push({ pos: P(pr.n), text: `P${i + 1}  ${fmt(valueAt(pr.n), 4)}${unit}`, color: '#ffd43b' });
@@ -740,7 +745,34 @@ function updateLegend(range) {
 initPanels();
 
 // ---------- 3D 互動 ----------
+/** 衝擊分析的加速度量測點（送給 Worker 的格式） */
+function sensorPayload() {
+  const sp = state.sensor, part = sp && partById(sp.partId);
+  return part ? { part: partIndex(part.id), point: sp.point } : null;
+}
+export function renderSensorInfo() {
+  const sp = state.sensor, part = sp && partById(sp.partId);
+  $('sensorInfo').textContent = state.sensorPick ? '請在 3D 模型上點一下量測位置（Esc 取消）' : part ? `量測點：${part.name}（${sp.point.map((v) => fmt(v, 4)).join(', ')}）mm；G 值以此點為準` : '未指定量測點：G 值 = 整個產品的平均（接觸力 ÷ 總質量）';
+  $('btnSensorClear').hidden = !part;
+}
+$('btnSensor').onclick = () => {
+  if (!state.parts.length) return alert('請先載入模型');
+  state.sensorPick = true;
+  state.activeBcId = null;
+  setMode('model');
+  renderAll();
+};
+$('btnSensorClear').onclick = () => { state.sensor = null; invalidateResults(); renderAll(); };
+
 viewer.onPick = (hit) => {
+  if (state.sensorPick && hit && !hit.result) {
+    state.sensorPick = false;
+    state.sensor = { partId: hit.partId, point: [hit.point.x, hit.point.y, hit.point.z].map((v) => +v.toFixed(3)) };
+    if ($('impCfc').value === '0') { $('impCfc').value = '1000'; log('已指定量測點：加速度濾波設為 CFC 1000（單一點的原始加速度含大量高頻振盪）'); }
+    invalidateResults();
+    renderAll();
+    return;
+  }
   if (hit && hit.result && $('probeOn').checked && hasResults()) {
     const rm = state.mesh.resultMeshes.find((r) => r.partId === hit.partId);
     const vn = vnOf(rm), pos = rm.mesh.geometry.attributes.position;
@@ -786,7 +818,7 @@ viewer.onHover = (hit) => {
   $('status').textContent = txt;
 };
 
-window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && state.activeBcId) { state.activeBcId = null; renderAll(); } });
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && (state.activeBcId || state.sensorPick)) { state.activeBcId = null; state.sensorPick = false; renderAll(); } });
 
 // ---------- 網格 ----------
 export function autoMeshSize() {
@@ -950,7 +982,7 @@ export function impactPayload() {
   const materials = state.parts.map((p) => ({ ...p.material, name: p.name, rho: p.material.rho ?? MATERIALS[p.material.key]?.rho }));
   const plastic = $('impPlastic').checked, rate = plastic && $('impRate').checked;
   if (rate) materials.forEach((m, i) => { const cs = cowperSymonds({ ...m, ...MATERIALS[state.parts[i].material.key], ...m }); m.csC = cs.C; m.csP = cs.p; });
-  const setup = { materials, plastic, rate, time: (+$('impTime').value || 0) / 1000, frames: 40, massScaleDt: (+$('impMs').value || 0) * 1e-6, autoMass: $('impAms').checked ? 0.01 : 0, nlgeom: $('impNl').checked, contactAll: $('impGc').checked && state.parts.length > 1 };
+  const setup = { materials, plastic, rate, time: (+$('impTime').value || 0) / 1000, frames: 40, massScaleDt: (+$('impMs').value || 0) * 1e-6, autoMass: $('impAms').checked ? 0.01 : 0, cfc: +$('impCfc').value || 0, sensor: sensorPayload(), nlgeom: $('impNl').checked, contactAll: $('impGc').checked && state.parts.length > 1 };
   let bcs = [];
   if (ana === 'drop') {
     const h = +$('dropH').value || 0;
@@ -1369,7 +1401,7 @@ $('matRe').onchange = (e) => {
 $('btnMesh').onclick = meshOnly;
 $('btnRun').onclick = runSimulation;
 $('autoMesh').addEventListener('change', () => { clearMesh(); renderAll(); });
-for (const id of ['cpOn', 'phOn', 'cpRa', 'phTime', 'phBeta', 'tetMod', 'nlgeom', 'dropH', 'dropDir', 'dropMu', 'impTime', 'impPlastic', 'dropAx', 'dropAy', 'dropGround', 'groundK', 'groundT', 'groundZ', 'impRate', 'impMs', 'impNl', 'impGc', 'impAms', 'hardening', 'loadPath', 'nlTemp']) $(id).addEventListener('change', () => { invalidateResults(); renderAll(); });
+for (const id of ['cpOn', 'phOn', 'cpRa', 'phTime', 'phBeta', 'tetMod', 'nlgeom', 'dropH', 'dropDir', 'dropMu', 'impTime', 'impPlastic', 'dropAx', 'dropAy', 'dropGround', 'groundK', 'groundT', 'groundZ', 'impRate', 'impMs', 'impNl', 'impGc', 'impAms', 'impCfc', 'hardening', 'loadPath', 'nlTemp']) $(id).addEventListener('change', () => { invalidateResults(); renderAll(); });
 
 // compare：見 app/compare.js
 initCompare();

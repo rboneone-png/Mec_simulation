@@ -8,6 +8,7 @@ import { ELEMENTS, precomputeGeometry } from './elements.js';
 import { elementFaces } from './contact.js';
 import { elasticD, hardeningTable, vonMises, orthoD, kinematicH } from './plasticity.js';
 import { elementForces, prepMats, principalMax } from './explicit-kernel.js';
+import { filterAccel, decimate } from './gfilter.js';
 export { principalMax };
 
 export const G_ACC = 9806.65; // mm/s²
@@ -20,6 +21,7 @@ export const G_ACC = 9806.65; // mm/s²
  *   mode: 'drop' | 'ball',
  *   drop: { height(mm), dir:[3]（落下方向，指向地面）, gravity: true },
  *   ball: { center:[3]（接觸點）, dir:[3]（撞擊方向）, R(mm), mass(kg), v(mm/s) },
+ *   cfc（加速度濾波等級，0 = 不濾波）, sensor: { part, point:[3] }（加速度量測點）,
  *   time（總時間 s，0 = 自動）, frames, damping（質量比例阻尼比，預設 0.5%）
  * }
  */
@@ -327,6 +329,23 @@ function* explicitRun(mesh, setup, progress) {
   if (capped) Tend = nSteps * dt;
   dt = Tend / nSteps;
   const every = Math.max(1, Math.floor(nSteps / frames));
+  // 加速度量測點：指定零件上最靠近所點位置的節點
+  const cfc = +setup.cfc || 0;
+  let sNode = -1;
+  if (setup.sensor) {
+    let bd = Infinity;
+    for (let e = 0; e < ne; e++) {
+      if (elemPart[e] !== setup.sensor.part) continue;
+      for (let a2 = 0; a2 < nen; a2++) {
+        const n = elems[e * nen + a2], q = setup.sensor.point;
+        const d2 = (X[3 * n] - q[0]) ** 2 + (X[3 * n + 1] - q[1]) ** 2 + (X[3 * n + 2] - q[2]) ** 2;
+        if (d2 < bd) { bd = d2; sNode = n; }
+      }
+    }
+  }
+  // 每步紀錄比力（加速度計讀數 = 加速度 − 重力）[G]
+  const accCom = [[], [], []], accS = [[], [], []];
+  const nMax = Math.min(stepCap, 4 * nSteps);
   // 質量比例阻尼（抑制高頻雜訊）
   const zeta = setup.damping ?? 0.005;
   let omega1 = 0;
@@ -577,6 +596,8 @@ function* explicitRun(mesh, setup, progress) {
   progress({ stage: `顯式積分：Δt = ${(dt * 1e6).toPrecision(3)} µs × ${nSteps} 步`, frac: 0.05 });
   const KE0 = (() => { let k = 0; for (let n = 0; n < nNode; n++) if (used[n]) k += 0.5 * mass[n] * (v[3 * n] ** 2 + v[3 * n + 1] ** 2 + v[3 * n + 2] ** 2); if (ball) k += 0.5 * ball.m * ball.v0 ** 2; return k; })();
   const vRef = Math.max(floor ? floor.v0 : 0, ball ? Math.abs(ball.v0) : 0, 100);
+  comVprev = comVel();
+  const gVec = [0, 1, 2].map((k) => (floor && setup.drop.gravity !== false ? G_ACC * floor.d[k] : 0));
   for (let step = 1; step <= nSteps; step++) {
     const t = step * dt;
     // 1. 位移更新（v 為半步速度）
@@ -657,8 +678,13 @@ function* explicitRun(mesh, setup, progress) {
     }
     // 歷程
     const cv = comVel();
-    const acc = comVprev ? Math.hypot(...cv.map((x, k) => (x - comVprev[k]) / dt)) / G_ACC : 0;
+    for (let k = 0; k < 3; k++) {
+      accCom[k].push(((cv[k] - comVprev[k]) / dt - gVec[k]) / G_ACC);
+      if (sNode >= 0) accS[k].push(fixed[3 * sNode + k] ? 0 : (a[3 * sNode + k] - gVec[k]) / G_ACC);
+    }
     comVprev = cv;
+    // 濾波需涵蓋整個接觸過程：自動時間下接觸尚未結束就延長（最多 4 倍）
+    if (cfc && !totalTime && step === nSteps && nSteps < nMax && contactStarted && tContactEnd === null) { nSteps = Math.min(nMax, Math.ceil(nSteps * 1.5)); Tend = nSteps * dt; }
     if (step % Math.max(1, Math.floor(nSteps / 600)) === 0 || step === nSteps) hist.push([t, Fcontact, ball ? ball.v.reduce((s, x, k) => s + x * ball.d[k], 0) : Fcontact / (physMass * G_ACC)]);
     if (step % every === 0 || step === nSteps) { record(t, Fcontact); progress({ stage: `顯式積分 t = ${(t * 1000).toPrecision(3)} ms`, frac: 0.05 + (0.9 * step) / nSteps }); }
   }
@@ -684,6 +710,19 @@ function* explicitRun(mesh, setup, progress) {
     addedMass, physMass: physMass * 1000, maxRate, maxRf, maxSep, maxIfF, interfaces: spr ? spr.a.length : 0, nlgeom, minJ: nlgeom ? minJ : null, threads: par ? pool.n : 1,
     genContact: gc ? { tris: gc.nTri, nodes: gc.nSlave, cand: gc.nCand, maxActive: gc.st.active, maxPen: gc.st.maxPen } : null,
   };
+  // 加速度（G 值）：有指定量測點或濾波時，回報值改用該點／濾波後的結果
+  let gWarn = [];
+  if (cfc || sNode >= 0) {
+    const com = filterAccel(accCom, dt, cfc), pt = sNode >= 0 ? filterAccel(accS, dt, cfc) : null;
+    const main = pt || com;
+    summary.g = {
+      cfc, sensor: sNode >= 0, value: main.peak, tPeak: main.tPeak, com: com.peak, raw: filterAccel(sNode >= 0 ? accS : accCom, dt, 0).peak,
+      ...(sNode >= 0 ? { node: sNode, pos: [X[3 * sNode], X[3 * sNode + 1], X[3 * sNode + 2]] } : {}),
+      hist: decimate(main.t, main.y),
+    };
+    if (sNode >= 0 && (fixed[3 * sNode] || fixed[3 * sNode + 1] || fixed[3 * sNode + 2])) gWarn.push('加速度量測點位於固定約束上，讀數沒有意義：請改點其他位置');
+    if (cfc && contactStarted && tContactEnd === null) gWarn.push('模擬結束時仍在接觸中，濾波後的 G 值偏低：請加長模擬時間');
+  }
   // 破裂指標摘要
   const dN = nodeDmg();
   const partDmg = new Array(mats.length).fill(0);
@@ -691,9 +730,10 @@ function* explicitRun(mesh, setup, progress) {
   let nCrack = 0;
   for (let n = 0; n < nNode; n++) if (dN[n] >= 1) nCrack++;
   summary.fracture = { max: Math.max(...partDmg), part: partDmg, nodes: nCrack, crit: plastic ? 'PEEQ ÷ 斷裂應變 εf（脆性材料用 σ1 ÷ σu）' : 'σvm ÷ 抗拉強度 σu（脆性材料用 σ1 ÷ σu）' };
+  if (summary.g && !floor) summary.peakG = summary.g.value;
   if (floor) {
     summary.v0 = floor.v0; summary.height = setup.drop.height; summary.dir = floor.d;
-    summary.peakG = peakF / (physMass * G_ACC);
+    summary.peakG = summary.g ? summary.g.value : peakF / (physMass * G_ACC);
     summary.bottomed = !!floor.bottomed;
     summary.ground = floor.g ? { ...floor.g } : null;
     const cv = comVel();
@@ -721,6 +761,7 @@ function* explicitRun(mesh, setup, progress) {
   return {
     steps, used, partElems, impact: summary,
     warnings: [
+      ...gWarn,
       ...(capped ? [`模擬時間受步數上限（${stepCap.toLocaleString()} 步）截短為 ${(Tend * 1000).toPrecision(3)} ms；可啟用質量縮放或自行指定模擬時間`] : []),
       ...(addedMass > 0.05 ? [`質量縮放附加了 ${(addedMass * 100).toFixed(1)}% 質量，撞擊動能與慣性力會偏大；建議 ≤ 5%`] : []),
       ...(summary.bottomed ? ['地面材質已被壓到底（穿透 > 地面層厚度），之後以剛性地面計算'] : []),

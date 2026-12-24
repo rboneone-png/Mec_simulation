@@ -213,6 +213,9 @@
           <label class="check imp-only fea-sim-only" title="不同零件的外表面互相碰撞（含原本有間隙、不相接觸者，例如內件撞外殼）"><input id="impGc" type="checkbox" checked /> 零件間一般碰撞偵測</label>
           <label class="imp-only fea-sim-only" title="小元素拖慢顯式計算；指定目標時間步後，小於此值的元素加大密度（附加質量建議 ≤ 5%）">質量縮放：目標 Δt [µs]<input id="impMs" type="number" step="any" min="0" placeholder="不使用" /></label>
           <label class="check imp-only fea-sim-only" title="只加大少數最小元素的密度以放大時間步（總質量增加不超過 1%），通常可快 1.3～2 倍；指定目標 Δt 時不使用"><input id="impAms" type="checkbox" checked /> 自動質量縮放（附加 ≤ 1%）</label>
+          <label class="imp-only fea-sim-only" title="SAE J211 CFC 濾波：與加速度計量測的常用處理一致。比對或校正實測 G 值時，請選與量測相同的等級">加速度濾波<select id="impCfc"><option value="0">不濾波</option><option value="1000">CFC 1000（約 1650 Hz）</option><option value="600">CFC 600（約 1000 Hz）</option><option value="180">CFC 180（約 300 Hz）</option><option value="60">CFC 60（約 100 Hz）</option></select></label>
+          <div class="imp-only fea-sim-only btn-row" style="align-self:end"><button id="btnSensor" type="button" class="btn sm" title="在 3D 模型上點一下，指定加速度計黏貼位置">📍 點選加速度量測點</button><button id="btnSensorClear" type="button" class="btn sm ghost" hidden>清除</button></div>
+          <div class="full imp-only fea-sim-only" id="sensorInfo" style="font-size:11px;color:var(--text-dim)"></div>
           <div class="full note imp-only fea-sim-only" style="color:var(--text-dim);font-size:11px" id="impNote"></div>
           <label class="tr-only fea-sim-only">負載時間變化<select id="trProf"><option value="step">突加（步階）</option><option value="halfsine">半正弦脈衝（衝擊）</option><option value="pulse">矩形脈衝</option><option value="ramp">線性上升</option></select></label>
           <label class="tr-only fea-sim-only">脈衝／上升時間 [ms]<input id="trTd" type="number" step="any" min="0" placeholder="自動" /></label>
@@ -333,6 +336,7 @@
         </div>
         <table class="stats" id="statsTable"></table>
         <canvas id="ldChart" class="chart"></canvas>
+        <canvas id="gChart" class="chart" hidden></canvas>
         <div class="subhead">工況比較</div>
         <div class="btn-row"><button id="btnCase" class="btn sm">＋ 目前結果存為工況</button></div>
         <div id="caseList"></div>

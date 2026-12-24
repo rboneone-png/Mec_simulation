@@ -116,6 +116,21 @@ try {
   const gc = await pg.evaluate(() => window.mecsim.state.results.impact.peakG);
   ok(Math.abs(gc - target) < 0.12 * target, '依實測值校正地面', `剛性 ${g0.toFixed(0)} G、木板 ${gw.toFixed(0)} G、目標 ${target.toFixed(0)} G → ${gc.toFixed(0)} G`);
 
+  // 加速度量測點＋濾波：在模型上點選（畫面中央附近找到零件）
+  await pg.click('[data-view=fit]').catch(() => {});
+  await pg.click('#btnSensor');
+  const box = await pg.$eval('#canvasHost canvas', (c) => { const r = c.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
+  for (const [fx, fy] of [[0.5, 0.5], [0.45, 0.55], [0.55, 0.45], [0.4, 0.5], [0.6, 0.55], [0.5, 0.62], [0.5, 0.4]]) {
+    await pg.mouse.click(box.x + box.w * fx, box.y + box.h * fy);
+    if (await pg.evaluate(() => !!window.mecsim.state.sensor)) break;
+  }
+  ok(await pg.evaluate(() => !!window.mecsim.state.sensor && document.querySelector('#impCfc').value === '1000'), '點選加速度量測點（自動選 CFC 1000）');
+  await run();
+  const gi = await pg.evaluate(() => window.mecsim.state.results.impact.g);
+  ok(gi?.sensor && gi.cfc === 1000 && gi.value > 0 && gi.value < gi.raw && await pg.isVisible('#gChart'), '量測點 G 值與濾波曲線', gi ? `濾波 ${gi.value.toFixed(0)} G、未濾波 ${gi.raw.toFixed(0)} G` : '');
+  if (process.env.SHOTS) await pg.screenshot({ path: path.join(process.env.SHOTS, 'sensor.png') });
+  await pg.click('#btnSensorClear');
+
   // 離線使用：快取完成後斷網重新開啟
   await pg.evaluate(() => new Promise((res) => { navigator.serviceWorker.addEventListener('message', (e) => e.data?.type === 'precached' && res(e.data)); navigator.serviceWorker.ready.then((r) => r.active.postMessage({ type: 'precache' })); }));
   await ctx.setOffline(true);
