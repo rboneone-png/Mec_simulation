@@ -687,6 +687,18 @@ check('  伸長量 = L(σ/E + εp)', ux, 100 * (sigma / steel.E + epRef), 0.03);
   check('  線彈性 200 °C 安全係數 = 0.82·σy ÷ σvm', lin.partSF[0], (0.82 * steel.sy) / lin.partMaxVM[0], 0.01);
 }
 
+// ---------- 2d. 材料庫降伏溫度係數 ----------
+{
+  console.log('\n[材料庫] 金屬與塑膠皆有降伏強度溫度係數（負值）與適用溫度；超出適用溫度時提醒');
+  const missing = Object.entries(MATERIALS).filter(([, m]) => m.cat !== 'rubber' && !(m.by < 0 && m.byMax > 20)).map(([k]) => k);
+  const mesh = hexMesh(beam, { size: 10, order: 1 });
+  const ld = buildLoads(mesh, [{ name: 'fix', type: 'fixed', faces: [faceAt(beam[0], 0, -1)] }, { name: 'F', type: 'force', vector: [1000, 0, 0], faces: [faceAt(beam[0], 0, 1)] }]);
+  const run = (T) => solveStatic(mesh, { materials: [{ ...MATERIALS.al6061 }], fixed: ld.fixed, F: ld.F, temperature: T }).warnings.some((w) => w.includes('適用範圍'));
+  const ok = !missing.length && run(200) && !run(100);
+  if (!ok) failed++;
+  console.log(`${ok ? '✔' : '✘'}   缺係數：${missing.join(', ') || '無'}；6061 於 200 °C 提醒、100 °C 不提醒`);
+}
+
 // ---------- 2b. 塑性功（熱耦合） ----------
 {
   console.log('\n[塑性功] 單軸拉伸至 σ = 330 MPa：塑性功 = V·∫σ dεp（硬化表積分）');

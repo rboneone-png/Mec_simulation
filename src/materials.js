@@ -68,6 +68,22 @@ export const MATERIALS = {
   tpu85: M('rubber', '橡膠', 'TPU（Shore A 85）', 25, 0.47, 35, 35, 4, 5, 1200, { hyper: 'neohooke', k: 0.2, cp: 1800, alpha: 150 }),
 };
 
+// 降伏強度隨溫度的預設值：[每升高 100 °C 的變化 %, 參考值適用的最高溫度 °C]
+// 手冊典型值的線性近似（僅供初步估算；實際請以材料商資料為準）。橡膠（超彈性）不適用
+const YIELD_TEMP = {
+  steel: [-6, 400], ss400: [-6, 400], spcc: [-6, 400], s45c: [-6, 400], scm440: [-4, 400], skd11: [-3, 400],
+  sus304: [-12, 400], sus316: [-12, 400], sus430: [-8, 400],
+  al1100: [-20, 150], al5052: [-8, 150], al6061: [-20, 150], al6063: [-20, 150], al7075: [-25, 120], adc12: [-12, 150],
+  copper: [-10, 200], c2600: [-6, 200], c5191: [-6, 200],
+  tigr2: [-25, 300], ti64: [-14, 400], az31b: [-30, 120], az91d: [-25, 120], in718: [-2.5, 600],
+  fc250: [-3, 400], fcd450: [-5, 400],
+  pp: [-80, 80], hdpe: [-90, 70], pvc: [-90, 60], abs: [-70, 80], pmma: [-80, 70],
+  pc: [-45, 120], pcabs: [-55, 100], pa6: [-70, 100], pa66: [-65, 120], pom: [-55, 100], pbt: [-65, 120], pet: [-70, 100],
+  pa66gf30: [-40, 150], pbtgf30: [-40, 150], ppsgf40: [-30, 200],
+  peek: [-35, 200], pei: [-30, 170],
+};
+for (const [key, [pct, tMax]] of Object.entries(YIELD_TEMP)) Object.assign(MATERIALS[key], { by: pct * 1e-4, byMax: tMax });
+
 export const CATEGORIES = { metal: '金屬', plastic: '塑膠', rubber: '橡膠' };
 
 export function cloneMaterial(key) {

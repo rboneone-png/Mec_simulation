@@ -119,7 +119,7 @@ try {
   // 衝擊分析使用分析溫度
   await pg.fill('#nlTemp', '80');
   await run();
-  ok(await pg.evaluate(() => window.mecsim.state.results.warnings.some((w) => w.includes('分析溫度 80'))), '衝擊分析套用分析溫度（未填溫度係數時提醒）');
+  ok(await pg.evaluate(() => window.mecsim.state.results.warnings.some((w) => w.includes('分析溫度 80 °C 折減'))), '衝擊分析套用分析溫度（材料庫預設係數）');
   await pg.fill('#nlTemp', '');
 
   // 加速度量測點＋濾波：在模型上點選（畫面中央附近找到零件）
