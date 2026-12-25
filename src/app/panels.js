@@ -653,7 +653,7 @@ function renderThermalResults(r, s, multi) {
       <div>通電電流<b>${fmt(e.I, 4)} A</b>電壓降 ${fmt(e.dV * 1000, 4)} mV</div>
       <div>導體電阻<b>${fmt(e.R * 1e6, 4)} µΩ</b>R = ΔV / I</div>
       <div>焦耳熱<b>${fmt(e.P, 4)} W</b>P = I²R（逐元素 σ|∇φ|² 積分）${e.tcoupled ? `・電阻率隨溫度${e.iterations ? `（耦合 ${e.iterations} 次）` : '（逐步更新）'}` : ''}</div>
-      <div>最大電流密度<b>${fmt(Math.max(...e.J))} A/mm²</b>導電零件 ${e.conductors} 個</div>
+      <div>最大電流密度<b>${fmt(e.J.reduce((a, v) => Math.max(a, v), 0))} A/mm²</b>導電零件 ${e.conductors} 個</div>
     </div></td></tr>`;
   }
   // 熱阻報告：R_th = (熱源最高溫 − 環境溫度) / 功率

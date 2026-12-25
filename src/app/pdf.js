@@ -96,7 +96,7 @@ function reportData(name) {
     const rows = R.partElems.map((ne, i) => (ne ? [state.parts[i].name, fmt(s.partTmax[i], 4), fmt(s.partTmin[i], 4), fmt(s.partQmax[i], 4)] : [state.parts[i].name, '未計算', '', '']));
     const notes = [
       `${R.thermal.transient ? `暫態熱傳，顯示 t = ${fmt(s.time)} s（第 ${state.step + 1}/${R.steps.length} 步）` : '穩態熱傳'}：溫度 ${fmt(s.Tmin, 4)} ～ ${fmt(s.Tmax, 4)} °C`,
-      ...(R.electric ? [`通電：電流 ${fmt(R.electric.I, 4)} A、電壓降 ${fmt(R.electric.dV * 1000, 4)} mV、電阻 ${fmt(R.electric.R * 1e6, 4)} µΩ、焦耳熱 ${fmt(R.electric.P, 4)} W、最大電流密度 ${fmt(Math.max(...R.electric.J))} A/mm²`] : []),
+      ...(R.electric ? [`通電：電流 ${fmt(R.electric.I, 4)} A、電壓降 ${fmt(R.electric.dV * 1000, 4)} mV、電阻 ${fmt(R.electric.R * 1e6, 4)} µΩ、焦耳熱 ${fmt(R.electric.P, 4)} W、最大電流密度 ${fmt(R.electric.J.reduce((a, v) => Math.max(a, v), 0))} A/mm²`] : []),
       `總發熱量 ${fmt(R.totalPower)} W，對流散熱 ${fmt(-s.qconv)} W，輻射散熱 ${fmt(-(s.qrad || 0))} W${R.thermal.contacts ? `；接觸熱阻介面 ${R.thermal.contacts} 組` : ''}`,
       ...(s.partMaxVM ? [`熱應力（參考溫度 ${fmt(R.thermal.stress.Tref)} °C）：最大 σvm ${fmt(s.maxVM)} MPa、最大位移 ${fmt(s.maxU)} mm`] : []),
       `${R.stats.type.toUpperCase()}・元素 ${R.stats.elements.toLocaleString()}・求解 ${R.stats.seconds.toFixed(1)} s`,

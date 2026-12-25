@@ -13,7 +13,7 @@ import { solveThermal, buildThermalLoads, interfaceConductance, elecPower, solve
 import { meshSeparately } from '../src/fea/mesh-separate.js';
 import { createNTS } from '../src/fea/nts.js';
 import { MATERIALS } from '../src/materials.js';
-import { buildCableMesh } from '../src/cable.js';
+import { buildCableMesh, cableLayout } from '../src/cable.js';
 import { wireEquivalent } from '../src/wire.js';
 import { precomputeGeometry } from '../src/fea/elements.js';
 import { packData, unpackData } from '../src/project.js';
@@ -742,6 +742,23 @@ check('  伸長量 = L(σ/E + εp)', ux, 100 * (sigma / steel.E + epRef), 0.03);
   const okM = /150 A/.test(msg) && /0\.823 mm²/.test(msg) && /請改用 .+mm²/.test(msg);
   if (!okM) failed++;
   console.log(`${okM ? '✔' : '✘'}   電流過大時的訊息：${msg}`);
+}
+
+// ---------- 2g. 多芯導線（大型模型解法） ----------
+{
+  console.log('\n[多芯導線 127／37 芯] 芯線不重疊；大型模型的純量解法滿足熱平衡');
+  const L = cableLayout({ cores: 127, area: 0.823, tIns: 0.4, tSheath: 0.8 });
+  let min = Infinity;
+  for (let i = 0; i < L.centers.length; i++) for (let j = 0; j < i; j++) min = Math.min(min, Math.hypot(L.centers[i][0] - L.centers[j][0], L.centers[i][1] - L.centers[j][1]));
+  const okL = L.centers.length === 127 && min >= 2 * L.ri + 0.9 * L.g;
+  if (!okL) failed++;
+  console.log(`${okL ? '✔' : '✘'}   127 芯：外徑 ${L.D.toFixed(1)} mm、相鄰絕緣最小間隙 ${(min - 2 * L.ri).toFixed(3)} mm`);
+  const m = buildCableMesh({ cores: 37, area: 0.823, tIns: 0.4, tSheath: 0.8 });
+  const ld = buildThermalLoads(m, [{ type: 'conv', h: 10, Tinf: 25, faces: [{ part: m.parts.length - 1, faceId: 2 }] }]);
+  const vh = volumeHeat(m, Array.from({ length: 37 }, (_, i) => i), m.length / 1000 * 10); // 10 W/m
+  for (let n = 0; n < ld.Q.length; n++) ld.Q[n] += vh.Q[n];
+  const r = solveThermal(m, { materials: m.parts.map((p, i) => ({ k: i < 37 ? 391 : p.name === '填充' ? 0.05 : 0.16 })), ...ld, tol: 1e-9 });
+  check(`  熱平衡：對流散熱 = 發熱（${m.nodes.length / 3} 節點、CG ${r.stats.cg} 次）`, -r.steps[0].qconv, r.steps[0].qin, 0.001);
 }
 
 // ---------- 2b. 塑性功（熱耦合） ----------

@@ -46,7 +46,7 @@ export function initCableUi() {
   const num = (id, label, value, extra = '') => `<label>${label}<input type="number" step="any" id="${id}" value="${value}" ${extra}></label>`;
   dlg.innerHTML = `<form class="dlg cable-dlg" role="dialog" aria-label="多芯導線產生器"><h4>🔌 多芯導線產生器</h4>
     <div class="grid2">
-      ${num('cbCores', '芯數（1～37）', 3, 'min="1" max="37"')}
+      ${num('cbCores', '芯數（1～127）', 3, 'min="1" max="127"')}
       <label>導體規格<select id="cbSize">${WIRE_SIZES.map(([n, a]) => `<option value="${a}" ${n === 'AWG18' ? 'selected' : ''}>${n}（${a} mm²）</option>`).join('')}<option value="">自訂截面積</option></select></label>
       ${num('cbArea', '導體截面積 [mm²]', 0.823, 'min="0.01"')}
       ${num('cbTi', '絕緣厚度 [mm]', 0.4, 'min="0.05"')}
@@ -98,7 +98,12 @@ export function initCableUi() {
       if (!hasResults()) return;
       document.querySelector('[data-view="top"]')?.click(); // 從端面看剖面溫度
       const r = state.results, s = r.steps[r.steps.length - 1];
-      log(`各芯最高溫度：${state.parts.slice(0, v.cores).map((p, i) => `${p.name} ${fmt(s.partTmax[i], 4)} °C`).join('、')}`);
+      const temps = state.parts.slice(0, v.cores).map((p, i) => [p.name, s.partTmax[i]]);
+      if (temps.length <= 12) log(`各芯最高溫度：${temps.map(([n, t]) => `${n} ${fmt(t, 4)} °C`).join('、')}`);
+      else {
+        const hot = temps.reduce((a, b) => (b[1] > a[1] ? b : a)), cold = temps.reduce((a, b) => (b[1] < a[1] ? b : a));
+        log(`${temps.length} 芯最高溫度：最熱 ${hot[0]} ${fmt(hot[1], 4)} °C、最低 ${cold[0]} ${fmt(cold[1], 4)} °C（各芯詳見結果表）`);
+      }
     });
   };
 }

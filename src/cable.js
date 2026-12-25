@@ -10,7 +10,7 @@ export const WIRE_SIZES = [['AWG24', 0.205], ['AWG22', 0.326], ['AWG20', 0.518],
 /** 芯線排列與各圓半徑 [mm] */
 export function cableLayout(p) {
   const n = Math.round(p.cores), A = +p.area, ti = +p.tIns, ts = +p.tSheath;
-  if (!(n >= 1 && n <= 37)) throw new Error('芯數需為 1～37');
+  if (!(n >= 1 && n <= 127)) throw new Error('芯數需為 1～127');
   if (!(A > 0 && ti > 0 && ts > 0)) throw new Error('截面積、絕緣厚度、外被厚度需大於 0');
   const rc = Math.sqrt(A / Math.PI), ri = rc + ti;
   const g = Math.max(0.12, 0.25 * ti); // 相鄰絕緣之間的填充間隙（避免點接觸造成無法網格化）
@@ -92,7 +92,8 @@ export function buildCableMesh(p, size) {
   if (!sec) throw new Error('剖面網格產生失敗：請加大絕緣或外被厚度');
   h /= 0.85;
   const { pts, tris, region } = sec;
-  const n2 = pts.length / 2, nz = 2, len = +Math.max(1, 0.2 * L.D, 4 * h).toFixed(2);
+  // 剖面問題沿軸向不變：芯數多時只用 1 層元素（節點與元素約減半）
+  const n2 = pts.length / 2, nz = L.n > 19 ? 1 : 2, len = +Math.max(1, 0.2 * L.D, 4 * h).toFixed(2);
   const nodes = [];
   for (let k = 0; k <= nz; k++) for (let i = 0; i < n2; i++) nodes.push(pts[2 * i], pts[2 * i + 1], (len * k) / nz);
   const T = [], tetPart = [];

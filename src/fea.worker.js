@@ -369,6 +369,7 @@ function solveThermalJob(data, progress) {
       if (Tprev) for (let n = 0; n < nTh; n++) { d = Math.max(d, Math.abs(Tn[n] - Tprev[n])); rng = Math.max(rng, Math.abs(Tn[n])); }
       if (Tprev && d < 1e-4 * rng) break;
       Tprev = Tn;
+      thSetup.x0 = Float64Array.from(Tn);
       runElectric(Tn);
     }
     electric.iterations = it + 1;
