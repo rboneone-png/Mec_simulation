@@ -1,6 +1,7 @@
 // 熱傳導分析：穩態／暫態（後向 Euler），溫度、熱通量、對流邊界
 // 單位：mm、W、°C、s；k [W/(mm·K)]、ρc [J/(mm³·K)]、h [W/(mm²·K)]
 // 以 3×3 區塊稀疏矩陣的第一個分量存純量問題（沿用結構求解器的 IC(0) 前置條件 PCG）
+import { scalarSolver } from './scalar-pcg.js';
 import { ELEMENTS, precomputeGeometry } from './elements.js';
 import { buildCSR, pcg, makePreconditioner, makeFastPrec } from './solver.js';
 import { elementFaces } from './contact.js';
@@ -136,12 +137,38 @@ export function solveThermal(mesh, setup, progress = () => {}) {
   const KTb = new Float64Array(nNode);
 
   const tol = setup.tol ?? 1e-8;
+  // 大型模型（例如多芯導線）：純量重排序 IC 前置解法；以上一次的解暖啟動，非線性迭代間沿用分解
+  const large = nNode > 40000;
+  let big = null, guess = setup.x0 || null;
+  const freeN = large ? Uint8Array.from({ length: nNode }, (_, n) => free[3 * n]) : null;
+  // 兩層前置條件的群組：節點歸屬於相鄰零件中導熱最好者
+  let group = null;
+  if (large && mats.length > 1) {
+    group = new Int32Array(nNode).fill(-1);
+    for (let e = 0; e < ne; e++) { const p = elemPart[e]; for (let a = 0; a < nen; a++) { const n = elems[e * nen + a]; if (group[n] < 0 || mats[p].k > mats[group[n]].k) group[n] = p; } }
+  }
+  const solveLarge = (cOverDt, Tprev, Cprev, label, frac) => {
+    const add = new Float64Array(nNode), b = new Float64Array(nNode);
+    for (let n = 0; n < nNode; n++) {
+      add[n] = convDiag[n] + hr[n] + ha[n] + cOverDt * C[n];
+      b[n] = Qt[n] + convRhs[n] + hr[n] * radTa[n] + (hasAuto ? ha[n] * acTa[n] : 0) - KTb[n] + (cOverDt ? cOverDt * Cprev[n] * Tprev[n] : 0);
+    }
+    const run = (solve) => solve(b, guess || Tprev, tol, 20000, (it, r) => progress({ stage: label, frac, iter: it, residual: r }));
+    let res;
+    if (!big || tdep || cOverDt || hasRad || hasAuto) big = scalarSolver(A.rowPtr, A.col, K, add, freeN, group);
+    res = run(big);
+    totalCG += res.iterations;
+    if (!(res.residual < 1e-4)) warnings.push(`${label}：線性求解未完全收斂（殘差 ${res.residual.toExponential(1)}）`);
+    guess = res.x;
+    return Float64Array.from({ length: nNode }, (_, n) => (free[3 * n] ? res.x[n] : fixedT[n] ? Tfix[n] : Tprev[n]));
+  };
   const T = new Float64Array(nNode).fill(transient ? setup.T0 ?? 20 : 0);
   for (let n = 0; n < nNode; n++) if (fixedT[n]) T[n] = Tfix[n];
   const steps = [];
   let totalCG = 0;
   const solveStep = (cOverDt, Tprev, Cprev, label, frac) => {
     Kmul(Tb, KTb);
+    if (large) return solveLarge(cOverDt, Tprev, Cprev, label, frac);
     const b = new Float64Array(nNode * 3), x = new Float64Array(nNode * 3);
     for (let n = 0; n < nNode; n++) {
       if (!free[3 * n]) continue;
@@ -203,7 +230,7 @@ export function solveThermal(mesh, setup, progress = () => {}) {
   const advance = (cOverDt, Tprev, label, frac) => {
     const Cprev = Float64Array.from(C);
     if (!nonlin) {
-      if (!prec) { assemble(cOverDt); prec = makeFastPrec(A, free); }
+      if (!prec && !large) { assemble(cOverDt); prec = makeFastPrec(A, free); }
       return solveStep(cOverDt, Tprev, Cprev, label, frac);
     }
     let Tk = Tprev;
@@ -215,8 +242,7 @@ export function solveThermal(mesh, setup, progress = () => {}) {
     for (let it = 0; it < 60; it++) {
       updHr(Tk); updHa(Tk);
       if (tdep) buildK(Tk);
-      assemble(cOverDt);
-      prec = makeFastPrec(A, free);
+      if (!large) { assemble(cOverDt); prec = makeFastPrec(A, free); }
       const Tn = solveStep(cOverDt, Tprev, cOverDt ? Cprev : C, `${label}・非線性迭代 ${it + 1}`, frac);
       let d = 0, rng = 1;
       for (let n = 0; n < nNode; n++) { d = Math.max(d, Math.abs(Tn[n] - Tk[n])); rng = Math.max(rng, Math.abs(Tn[n])); }
