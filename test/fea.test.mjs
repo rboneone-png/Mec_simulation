@@ -737,6 +737,11 @@ check('  伸長量 = L(σ/E + εp)', ux, 100 * (sigma / steel.E + epRef), 0.03);
     const Qfd = (kA * (T[0] - T[1])) / dx + (w.H * (T[0] - p.Tinf) - w.qPerM) * (dx / 2);
     check(`  遠端${end === 'open' ? '絕熱' : '固定溫度'}：端子流入電線熱量 [W]`, w.G * (T0 - w.Teq), Qfd, 0.005);
   }
+  let msg = '';
+  try { wireEquivalent({ area: 0.823, tIns: 0.4, kIns: 0.16, n: 1, length: 1000, current: 150, Tinf: 25 }); } catch (e) { msg = e.message; }
+  const okM = /150 A/.test(msg) && /0\.823 mm²/.test(msg) && /請改用 .+mm²/.test(msg);
+  if (!okM) failed++;
+  console.log(`${okM ? '✔' : '✘'}   電流過大時的訊息：${msg}`);
 }
 
 // ---------- 2b. 塑性功（熱耦合） ----------
