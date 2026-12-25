@@ -3,7 +3,18 @@
 //   另一端絕熱（或很長）：Q = √(H'kA)·tanh(mL)·(T端子 − T∞ − θp)
 //   另一端固定溫度 Te： Q = √(H'kA)/tanh(mL)·(T端子 − T∞ − θp − (Te − T∞ − θp)/cosh mL)
 //   θp = q′/H'（電線遠離端子處的自發熱溫升）
+import { WIRE_SIZES } from './cable.js';
+
 const K_CU = 391, RHO_20 = 1.72e-8, ALPHA = 0.0039;
+
+/** 自發熱溫升不超過 50 K 的最小常用線徑名稱（沒有則 null） */
+export function suggestSize(p) {
+  for (const [name, area] of [...WIRE_SIZES].sort((a, b) => a[1] - b[1])) {
+    if (area <= p.area) continue;
+    try { if (wireEquivalent({ ...p, area }).selfRise <= 50) return name.includes('mm²') ? name : `${name}（${area} mm²）`; } catch { /* 仍然過熱 */ }
+  }
+  return null;
+}
 
 /**
  * p: { area mm², tIns mm, kIns W/mK, n 條數, length mm, current A（每條）, end: 'open'|'fixed', Tend, Tinf, eps }
@@ -25,7 +36,10 @@ export function wireEquivalent(p) {
     q = (I * I * RHO_20 * Math.max(0.2, 1 + ALPHA * (Ta + rise - 20))) / A; // W/m
     const next = q / H;
     const surf = q / (h * Math.PI * D);
-    if (next > 2000) throw new Error('虛擬接線：電流過大，電線溫度會失控（請檢查線徑與電流）');
+    if (next > 2000) {
+      const s = suggestSize(p);
+      throw new Error(`虛擬接線：每條 ${+I.toFixed(2)} A 通過 ${p.area} mm² 的電線，發熱大於散熱，溫度算不出穩定值。${s ? `請改用 ${s} 以上的線徑` : '請增加線數'}，或確認線數與「每條電流」是否正確（電流留空時取同一面的「電流」邊界 ÷ 線數）`);
+    }
     const done = Math.abs(next - rise) < 1e-6 && Math.abs(Math.max(15, surf) - dTs) < 1e-6;
     rise = next; dTs = Math.max(15, surf);
     if (done) break;

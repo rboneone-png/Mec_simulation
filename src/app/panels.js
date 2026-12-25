@@ -249,10 +249,10 @@ function renderBcEditor() {
     let info = '';
     try {
       const w = wireEquivalent(wireParams(bc));
-      info = `→ 導熱能力 G = <b>${fmt(w.G, 3)} W/K</b>、等效環境溫度 <b>${fmt(w.Teq, 4)} °C</b>（電流 ${fmt(wireParams(bc).current)} A／條）・超過約 ${fmt(w.reach / 10, 2)} cm 後長度幾乎沒有影響`;
+      info = `${w.selfRise > 60 ? `<span style="color:var(--warn)">⚠ 電線本身約比環境高 ${fmt(w.selfRise, 3)} °C，超過一般 PVC 線的耐溫，請確認線徑與電流。</span><br>` : ''}→ 導熱能力 G = <b>${fmt(w.G, 3)} W/K</b>、等效環境溫度 <b>${fmt(w.Teq, 4)} °C</b>（電流 ${fmt(wireParams(bc).current)} A／條）・超過約 ${fmt(w.reach / 10, 2)} cm 後長度幾乎沒有影響`;
     } catch (e) { info = e.message; }
     html += `<div class="grid2" style="margin-top:8px"><label class="full">導體規格<select data-th="wA">${WIRE_SIZES.map(([n, a]) => `<option value="${a}" ${(bc.wA ?? 0.823) === a ? 'selected' : ''}>${n}（${a} mm²）</option>`).join('')}${WIRE_SIZES.some(([, a]) => a === (bc.wA ?? 0.823)) ? '' : `<option value="${bc.wA}" selected>${bc.wA} mm²</option>`}</select></label>
-      ${num('wn', '線數（接在所選面上）', bc.wn ?? 1, 'min="1"')}${num('wL', '電線長度 [mm]', bc.wL ?? 1000, 'min="1"')}
+      ${num('wA', '導體截面積 [mm²]（可自行輸入）', bc.wA ?? 0.823, 'min="0.01"')}${num('wn', '線數（接在所選面上）', bc.wn ?? 1, 'min="1"')}${num('wL', '電線長度 [mm]', bc.wL ?? 1000, 'min="1"')}
       ${num('wt', '絕緣厚度 [mm]', bc.wt ?? 0.4, 'min="0"')}${num('wk', '絕緣熱傳導係數 [W/m·K]', bc.wk ?? 0.16, 'min="0.01"')}
       ${num('wI', '每條電流 [A]（自發熱）', bc.wI, 'placeholder="取同面的電流邊界" min="0"')}${num('Tinf', '環境溫度 [°C]', bc.Tinf ?? 25)}
       <label>電線另一端<select data-th="wEnd"><option value="open" ${bc.wEnd !== 'fixed' ? 'selected' : ''}>懸空／很長</option><option value="fixed" ${bc.wEnd === 'fixed' ? 'selected' : ''}>接到固定溫度（電源端子、治具）</option></select></label>
