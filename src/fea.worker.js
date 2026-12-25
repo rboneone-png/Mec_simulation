@@ -1,5 +1,6 @@
 // 常駐 Worker：保留網格於記憶體，處理「產生網格」與「求解」
 import { voxelMesh } from './fea/mesh-voxel.js';
+import { buildCableMesh } from './cable.js';
 import { tetwildMesh } from './fea/mesh-tetwild.js';
 import { hexMesh } from './fea/mesh-hex.js';
 import { bodyForces } from './fea/bodyload.js';
@@ -32,12 +33,12 @@ self.onmessage = async (e) => {
         return voxelMesh(parts, data.size);
       };
       // 插入模擬：各零件獨立網格（允許干涉重疊，零件間以接觸傳力）
-      mesh = data.separate ? await meshSeparately(data.parts, one, progress) : await one(data.parts, progress);
+      mesh = data.method === 'cable' ? buildCableMesh(data.cable, data.size) : data.separate ? await meshSeparately(data.parts, one, progress) : await one(data.parts, progress);
       if (!mesh.elems.length) throw new Error('網格沒有任何元素（元素尺寸可能大於零件厚度）');
       if (data.method === 'hex8i' && mesh.type === 'hex8') mesh.incompatible = true;
       progress({ stage: '偵測零件接觸面', frac: 0.95 });
       mesh.interfaces = mesh.separate ? [] : detectInterfaces(mesh);
-      const counts = new Array(data.parts.length).fill(0);
+      const counts = new Array(data.method === 'cable' ? mesh.parts.length : data.parts.length).fill(0);
       for (const p of mesh.elemPart) counts[p]++;
       const result = {
         type: mesh.type, incompatible: !!mesh.incompatible,

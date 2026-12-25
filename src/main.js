@@ -1,3 +1,5 @@
+import { cableMeshSize, cablePartNames } from './cable.js';
+import { initCableUi } from './app/cable-ui.js';
 import { initHelp } from './help.js';
 import * as THREE from 'three';
 import { Viewer } from './viewer.js';
@@ -23,7 +25,7 @@ export const BODY_BC = new Set(['gravity', 'centrif']);
 export const BC_LABEL = { fixed: '固定約束', force: '力', pressure: '壓力', disp: '強制位移', ballhit: '球擊位置', refine: '局部加密', vheat: '體積發熱', torque: '扭矩', gravity: '重力／加速度', centrif: '離心力', bearing: '軸承負載', bolt: '螺栓預緊力', push: '推動面', temp: '固定溫度', heat: '熱流入', conv: '對流', rad: '熱輻射', volt: '電位', curr: '電流' };
 export const THERMAL_BC = new Set(['temp', 'heat', 'vheat', 'conv', 'rad', 'volt', 'curr']);
 const BC_COLOR = { fixed: new THREE.Color('#2f7bff'), force: new THREE.Color('#ff5a4f'), pressure: new THREE.Color('#ff8a3d'), push: new THREE.Color('#2fbf71'), disp: new THREE.Color('#00c2a8'), torque: new THREE.Color('#d05cff'), vheat: new THREE.Color('#ff6f3c'), refine: new THREE.Color('#a9e34b'), ballhit: new THREE.Color('#e8e8ee'), gravity: new THREE.Color('#9aa5b1'), centrif: new THREE.Color('#ff7eb6'), bearing: new THREE.Color('#ffb020'), bolt: new THREE.Color('#8fd14f'), temp: new THREE.Color('#e0457b'), heat: new THREE.Color('#ff9f1c'), conv: new THREE.Color('#22b8cf'), rad: new THREE.Color('#b07cff'), volt: new THREE.Color('#ffd43b'), curr: new THREE.Color('#ff6b6b') };
-export const MESH_NAME = { hex20: 'HEX20 貼體六面體（二次）', hex8: 'HEX8 貼體六面體', hex8i: 'HEX8I 實體殼（非協調）', tet: 'TET10 四面體', voxel: 'HEX8 體素', tet10: 'TET10 四面體' };
+export const MESH_NAME = { cable: '多芯導線剖面網格（TET10）', hex20: 'HEX20 貼體六面體（二次）', hex8: 'HEX8 貼體六面體', hex8i: 'HEX8I 實體殼（非協調）', tet: 'TET10 四面體', voxel: 'HEX8 體素', tet10: 'TET10 四面體' };
 const RES_LABEL = { vm: 'von Mises 應力 [MPa]', umag: '總位移 [mm]', ux: '位移 Ux [mm]', uy: '位移 Uy [mm]', uz: '位移 Uz [mm]', pe: '等效塑性應變 PEEQ', dmg: '破裂指標（≥ 1 可能破裂）', dens: '拓撲最佳化密度', cp: '接觸壓力 [MPa]', cpmax: '接觸壓力歷程最大值 [MPa]', temp: '溫度 [°C]', hflux: '熱通量 [W/m²]', volt: '電位 [V]', jden: '電流密度 [A/mm²]', life: '疲勞壽命 log₁₀(N)', fsf: '疲勞安全係數', s1: '最大主應力 σ1 [MPa]', s2: '中間主應力 σ2 [MPa]', s3: '最小主應力 σ3 [MPa]', tmax: '最大剪應力 τmax [MPa]', sx: '應力 σx [MPa]', sy: '應力 σy [MPa]', sz: '應力 σz [MPa]', txy: '剪應力 τxy [MPa]', tyz: '剪應力 τyz [MPa]', txz: '剪應力 τxz [MPa]' };
 export const SIG_TYPES = ['s1', 's2', 's3', 'tmax', 'sx', 'sy', 'sz', 'txy', 'tyz', 'txz'];
 const RES_UNIT = { life: '', fsf: '', vm: ' MPa', pe: '', cp: ' MPa', cpmax: ' MPa', temp: ' °C', hflux: ' W/m²', volt: ' V', jden: ' A/mm²', umag: ' mm', ux: ' mm', uy: ' mm', uz: ' mm', s1: ' MPa', s2: ' MPa', s3: ' MPa', tmax: ' MPa', sx: ' MPa', sy: ' MPa', sz: ' MPa', txy: ' MPa', tyz: ' MPa', txz: ' MPa' };
@@ -864,9 +866,23 @@ function linearOK() {
 }
 /** 網格是否需依目前分析重建（局部加密改變、HEX8I 用在非線性分析） */
 export const meshStale = () => !state.mesh || state.mesh.separate || state.mesh.restored || refineKey() !== state.mesh.refineKey || (state.mesh.incompatible && !linearOK());
+/** 目前模型是多芯導線產生器建立時，回傳規格參數（否則 null） */
+function cableSpec() {
+  const f = (p) => state.files[p.fileIdx];
+  const own = state.parts.filter((p) => /\.cable\.json$/i.test(f(p)?.name || ''));
+  if (!own.length) return null;
+  const file = f(own[0]);
+  const spec = JSON.parse(new TextDecoder().decode(file.bytes));
+  const total = cablePartNames(spec.cores).length - (spec.cores === 1 && own.length === 3 ? 1 : 0);
+  if (isInsert() || own.length !== state.parts.length || own.length !== total || own.some((p, i) => p.meshIdx !== i || f(p) !== file)) throw new Error('多芯導線模型不可刪除零件、與其他零件混合或用於插入模擬：請重新用產生器建立');
+  return spec;
+}
+
 /** 網格產生的資料（與畫面狀態相同的設定）；quiet 時不寫紀錄 */
 export async function meshPayload(quiet = false) {
   const log2 = quiet ? () => {} : log;
+  const cable = cableSpec();
+  if (cable) return { method: 'cable', size: +$('meshSize').value || cableMeshSize(cable), separate: false, parts: [], cable };
   const separate = isInsert();
   const refine = state.bcs.filter((b) => b.type === 'refine' && b.faces.size && b.hr > 0).map((b) => {
     const soups = [...b.faces].map((k) => { const [pid, fid] = k.split(':').map(Number); return faceSoup(partById(pid), fid); });
@@ -909,7 +925,7 @@ export async function generateMesh() {
   if (!state.parts.length) throw new Error('請先載入模型');
   const data = await meshPayload();
   const { method, size, separate } = data;
-  confirmSize(method, size);
+  if (method !== 'cable') confirmSize(method, size);
   log(`產生網格（${MESH_NAME[method]}，尺寸 ${fmt(size)} mm${separate ? '，各零件獨立網格' : ''}）…`);
   const res = await fea.call('mesh', data, onProgress);
   installMesh({ ...res, size, refineKey: refineKey() });
@@ -1196,7 +1212,7 @@ export async function withBusy(msg, fn) {
   finally { $('busy').hidden = true; }
 }
 
-async function importFile(file) {
+export async function importFile(file) {
   const { bytes, parts } = await loadStep(file);
   if (!parts.length) throw new Error(`${file.name} 中沒有可用的實體`);
   parts.forEach((p, i) => (p.meshIdx = i));
@@ -1536,5 +1552,6 @@ $('btnTheme').onclick = () => {
 themeBtn();
 $('btnPanel').onclick = () => document.body.classList.toggle('panel-closed');
 initHelp();
+initCableUi();
 
 window.mecsim = { state, setPage, renderAll, runSimulation, generateMesh, viewer, faceSoup, faceInfo, findFace };

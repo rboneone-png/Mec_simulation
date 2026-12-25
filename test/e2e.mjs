@@ -76,6 +76,23 @@ try {
   await run();
   ok(await pg.evaluate(() => !!window.mecsim.state.results.thermal), '熱流模擬（通電）');
 
+  // 多芯導線產生器：建立 → 模擬 → 存檔重開
+  await pg.click('#btnCable');
+  await pg.fill('#cbCores', '4');
+  await pg.locator('#cbCores').dispatchEvent('change');
+  await pg.fill('#cbI', '8');
+  await pg.click('#cbRun');
+  await pg.waitForFunction(() => window.mecsim.state.results?.thermal && !window.mecsim.state.results.stale && !document.querySelector('#btnRun').disabled, null, { timeout: 600000 });
+  const cab = await pg.evaluate(() => { const s = window.mecsim.state, st = s.results.steps.at(-1); return { n: s.parts.length, t: st.partTmax.slice(0, 4), tmax: st.Tmax, I: s.results.electric?.I, warn: s.results.warnings }; });
+  ok(cab.n === 7 && cab.t.every((t) => t > 30 && t < 150) && Math.abs(cab.I - 32) < 0.5, '多芯導線產生器', `${cab.t.map((t) => t.toFixed(1)).join('／')} °C、總電流 ${cab.I?.toFixed(1)} A`);
+  if (process.env.SHOTS) await pg.screenshot({ path: path.join(process.env.SHOTS, 'cable.png') });
+  const cp = await download(async () => { await pg.click('#btnSave'); await pg.locator('.modal:not([hidden]) button[type=submit], .modal:not([hidden]) .btn.primary').first().click(); });
+  await pg.click('#btnClear');
+  await pg.setInputFiles('#fileProj', cp.file);
+  await pg.waitForFunction(() => window.mecsim.state.parts.length === 7 && window.mecsim.state.results, null, { timeout: 90000 });
+  await run();
+  ok(await pg.evaluate(() => window.mecsim.state.results.steps.at(-1).Tmax > 30), '多芯導線專案存檔、重開、重算');
+
   // 主題、說明、手機版面
   await pg.click('#btnTheme');
   ok(await pg.evaluate(() => document.documentElement.dataset.theme === 'light'), '淺色主題');

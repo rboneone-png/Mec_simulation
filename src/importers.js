@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { buildCableMesh } from './cable.js';
 import occtimportjs from 'occt-import-js';
 import wasmUrl from 'occt-import-js/dist/occt-import-js.wasm?url';
 
@@ -51,6 +52,12 @@ function makePart(name, positions, normals, faceOfTri, faceCount, color) {
 
 /** 讀取 STEP 檔，每個實體 mesh 成為一個零件；回傳 { bytes, parts } */
 export async function loadStep(file) {
+  // 多芯導線產生器的模型：檔案內容是規格參數，幾何由產生器建立（存檔後重開可還原）
+  if (/\.cable\.json$/i.test(file.name)) {
+    const bytes = new Uint8Array(await file.arrayBuffer()).slice();
+    const m = buildCableMesh(JSON.parse(new TextDecoder().decode(bytes)));
+    return { bytes, parts: m.parts.map((p) => makePart(p.name, p.positions, null, p.faceOfTri, p.faceCount)) };
+  }
   const occt = await getOcct();
   const buf = new Uint8Array(await file.arrayBuffer());
   const bytes = buf.slice();
