@@ -1,3 +1,4 @@
+import { wireEquivalent } from '../wire.js';
 // 由 main.js 拆出；initSim() 需在 main.js 原位置呼叫（綁定事件、建立狀態）
 import { MATERIALS } from '../materials.js';
 import { MU_PRESETS } from '../fea/contact.js';
@@ -6,17 +7,25 @@ import { fmt } from '../plots.js';
 import { $, BODY_BC, MECH_LOADS, THERMAL_BC, autoMeshSize, bodyPayload, contactMu, contactType, curStep, faceInfo, faceSoup, fea, generateMesh, invalidateResults, isInsert, meshStale, modelSize, onProgress, pairKey, partById, partIndex, showProgress, state } from '../main.js';
 import { defaultAre, log, refineKey, renderAll, setMode } from './panels.js';
 
+/** 虛擬接線的計算參數；電流未填時取同面「電流」邊界（依線數均分） */
+export function wireParams(b) {
+  const n = Math.max(1, Math.round(b.wn || 1));
+  const same = state.bcs.filter((c) => c.type === 'curr' && [...c.faces].some((k) => b.faces.has(k)));
+  const current = b.wI ?? same.reduce((s, c) => s + Math.abs(c.Ic || 0), 0) / n;
+  return { area: b.wA ?? 0.823, tIns: b.wt ?? 0.4, kIns: b.wk ?? 0.16, n, length: b.wL ?? 1000, current, end: b.wEnd || 'open', Tend: b.wTe ?? 25, Tinf: b.Tinf ?? 25, eps: b.eps ?? 0.9 };
+}
+
 // ---------- 熱流模擬 ----------
 export async function runThermal() {
   if (!state.parts.length) return alert('請先載入模型');
   const th = state.bcs.filter((b) => THERMAL_BC.has(b.type) && (b.faces.size || ((b.type === 'conv' || b.type === 'rad') && b.allExt)));
-  if (!th.some((b) => b.type === 'temp' || b.type === 'conv' || b.type === 'rad')) return alert('請至少設定一個「固定溫度」、「對流」或「熱輻射」邊界條件（熱需要散出去的地方）');
+  if (!th.some((b) => ['temp', 'conv', 'rad', 'wire'].includes(b.type))) return alert('請至少設定一個「固定溫度」、「對流」或「熱輻射」邊界條件（熱需要散出去的地方）');
   if (th.some((b) => b.type === 'curr') && !th.some((b) => b.type === 'volt')) return alert('通電分析需要至少一個「電位」邊界（例如接地 0 V）作為電流出口');
   showProgress(true);
   try {
     if (meshStale()) await generateMesh();
     // 「套用到所有外表面」：展開為各零件全部 CAD 面（扣除已設定溫度／熱流入的面）
-    const taken = new Set(th.filter((b) => b.type === 'temp' || b.type === 'heat').flatMap((b) => [...b.faces]));
+    const taken = new Set(th.filter((b) => b.type === 'temp' || b.type === 'heat' || b.type === 'wire').flatMap((b) => [...b.faces]));
     const bcs = th.map((b) => {
       const faces = (b.type === 'conv' || b.type === 'rad') && b.allExt ? state.parts.flatMap((p) => Array.from({ length: p.faceCount }, (_, f) => `${p.id}:${f}`)).filter((k) => !taken.has(k)) : [...b.faces];
       const base = { ...bcPayload({ ...b, faces: new Set(faces) }), T: b.T, mode: b.mode, P: b.P, qf: b.qf, h: b.h, Tinf: b.Tinf, eps: b.eps, V: b.V, I: b.I, R: b.R, eform: b.eform, eta: b.eta, prof: b.prof, auto: !!b.auto && !b.forced, forced: !!b.forced, vel: b.vel ?? 2, Lc: b.Lc ?? 0, gdir: { 'z-': [0, 0, -1], 'y-': [0, -1, 0], 'x-': [-1, 0, 0], 'z+': [0, 0, 1], 'y+': [0, 1, 0], 'x+': [1, 0, 0] }[b.gdir || 'z-'] };
@@ -25,6 +34,12 @@ export async function runThermal() {
       // 通電邊界：電位 V／電流 I 欄位
       if (b.type === 'volt') base.V = b.Vv ?? 0;
       if (b.type === 'curr') base.I = b.Ic ?? 0;
+      // 虛擬接線：換算成端子面的等效對流（h = G ÷ 面積、環境溫度 = 等效值）
+      if (b.type === 'wire') {
+        const w = wireEquivalent(wireParams(b));
+        const area = [...b.faces].reduce((a, k) => { const [pid, fid] = k.split(':').map(Number); return a + faceInfo(faceSoup(partById(pid), fid)).area; }, 0) * 1e-6;
+        return { ...base, type: 'conv', h: w.G / area, Tinf: w.Teq, auto: false, forced: false, wire: { name: b.name, G: w.G, Teq: w.Teq } };
+      }
       return base;
     });
     const stressOn = $('thStress').checked;

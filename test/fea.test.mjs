@@ -14,6 +14,7 @@ import { meshSeparately } from '../src/fea/mesh-separate.js';
 import { createNTS } from '../src/fea/nts.js';
 import { MATERIALS } from '../src/materials.js';
 import { buildCableMesh } from '../src/cable.js';
+import { wireEquivalent } from '../src/wire.js';
 import { precomputeGeometry } from '../src/fea/elements.js';
 import { packData, unpackData } from '../src/project.js';
 import { bodyForces, G0 } from '../src/fea/bodyload.js';
@@ -717,6 +718,25 @@ check('  伸長量 = L(σ/E + εp)', ux, 100 * (sigma / steel.E + epRef), 0.03);
   const okB = !a7.bad && m7.parts.length === 10;
   if (!okB) failed++;
   console.log(`${okB ? '✔' : '✘'}   7 芯：${m7.elemPart.length} 元素、${m7.parts.length} 個零件、無翻轉元素`);
+}
+
+// ---------- 2f. 虛擬接線 ----------
+{
+  console.log('\n[虛擬接線] 解析解對照一維有限差分（導熱＋側面散熱＋自發熱），兩種遠端條件');
+  for (const end of ['open', 'fixed']) {
+    const p = { area: 0.823, tIns: 0.4, kIns: 0.16, n: 1, length: 150, current: 8, end, Tend: 25, Tinf: 25, eps: 0.9 };
+    const w = wireEquivalent(p), T0 = 70, N = 3000, dx = p.length * 1e-3 / N, kA = 391 * p.area * 1e-6;
+    // Thomas 法解 −kA·T'' + H(T − Ta) = q′
+    const a = new Float64Array(N + 1), b = new Float64Array(N + 1), c = new Float64Array(N + 1), d = new Float64Array(N + 1);
+    b[0] = 1; d[0] = T0;
+    for (let i = 1; i < N; i++) { a[i] = -kA / dx ** 2; c[i] = a[i]; b[i] = (2 * kA) / dx ** 2 + w.H; d[i] = w.qPerM + w.H * p.Tinf; }
+    if (end === 'fixed') { b[N] = 1; d[N] = p.Tend; } else { a[N] = -kA / dx ** 2; b[N] = kA / dx ** 2 + w.H / 2; d[N] = (w.qPerM + w.H * p.Tinf) / 2; }
+    for (let i = 1; i <= N; i++) { const m = a[i] / b[i - 1]; b[i] -= m * c[i - 1]; d[i] -= m * d[i - 1]; }
+    const T = new Float64Array(N + 1); T[N] = d[N] / b[N];
+    for (let i = N - 1; i >= 0; i--) T[i] = (d[i] - c[i] * T[i + 1]) / b[i];
+    const Qfd = (kA * (T[0] - T[1])) / dx + (w.H * (T[0] - p.Tinf) - w.qPerM) * (dx / 2);
+    check(`  遠端${end === 'open' ? '絕熱' : '固定溫度'}：端子流入電線熱量 [W]`, w.G * (T0 - w.Teq), Qfd, 0.005);
+  }
 }
 
 // ---------- 2b. 塑性功（熱耦合） ----------

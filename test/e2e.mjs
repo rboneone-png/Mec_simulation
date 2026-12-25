@@ -93,6 +93,19 @@ try {
   await run();
   ok(await pg.evaluate(() => window.mecsim.state.results.steps.at(-1).Tmax > 30), '多芯導線專案存檔、重開、重算');
 
+  // 虛擬接線：通電示範的銅排端子面接一條電線
+  await pg.click('#btnDemoElec');
+  await pg.waitForFunction(() => window.mecsim.state.parts.length === 1 && window.mecsim.state.bcs.some((b) => b.type === 'curr'), null, { timeout: 90000 });
+  await pg.waitForTimeout(500);
+  await run();
+  const before = await pg.evaluate(() => window.mecsim.state.results.steps.at(-1).Tmax);
+  await pg.click('[data-add="wire"]');
+  await pg.evaluate(() => { const s = window.mecsim.state, w = s.bcs.find((b) => b.type === 'wire'); w.faces = new Set(s.bcs.find((b) => b.type === 'curr').faces); w.wA = 16; w.wt = 1; w.wI = null; window.mecsim.renderAll(); });
+  await run();
+  const vw = await pg.evaluate(() => { const r = window.mecsim.state.results; return { Tmax: r.steps.at(-1).Tmax, w: r.wires?.[0] }; });
+  ok(vw.w && Math.abs(vw.Tmax - before) > 0.2 && Number.isFinite(vw.w.Q), '虛擬接線', `最高溫 ${before.toFixed(1)} → ${vw.Tmax.toFixed(1)} °C、流入電線 ${vw.w?.Q.toFixed(2)} W（等效環境 ${vw.w?.Teq.toFixed(1)} °C）`);
+  if (process.env.SHOTS) await pg.screenshot({ path: path.join(process.env.SHOTS, 'wire.png') });
+
   // 主題、說明、手機版面
   await pg.click('#btnTheme');
   ok(await pg.evaluate(() => document.documentElement.dataset.theme === 'light'), '淺色主題');
