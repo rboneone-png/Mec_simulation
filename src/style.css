@@ -323,3 +323,7 @@ body.noadv .adv-tools { display: none !important; }
 .help-body summary { cursor: pointer; font-weight: 600; }
 .help-body ul, .help-body ol { margin: 6px 0; padding-left: 20px; }
 .proj-name { min-width: 140px; }
+
+/* ---------- 多芯導線產生器 ---------- */
+.cable-dlg { width: min(620px, calc(100vw - 32px)); max-height: 92vh; overflow-y: auto; }
+.cable-dlg .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }

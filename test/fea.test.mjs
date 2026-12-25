@@ -13,6 +13,8 @@ import { solveThermal, buildThermalLoads, interfaceConductance, elecPower, solve
 import { meshSeparately } from '../src/fea/mesh-separate.js';
 import { createNTS } from '../src/fea/nts.js';
 import { MATERIALS } from '../src/materials.js';
+import { buildCableMesh } from '../src/cable.js';
+import { precomputeGeometry } from '../src/fea/elements.js';
 import { packData, unpackData } from '../src/project.js';
 import { bodyForces, G0 } from '../src/fea/bodyload.js';
 import { explicitImpact, G_ACC } from '../src/fea/explicit.js';
@@ -128,7 +130,7 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   const r = solveStatic(mesh, { materials: [steel], fixed, F: Fv, tol: 1e-8 });
   // 體積檢查（曲面貼合程度）
   let V = 0;
-  const { precomputeGeometry } = await import('../src/fea/elements.js');
+  // precomputeGeometry 已於檔首匯入
   const geo = precomputeGeometry(mesh.type, mesh.nodes, mesh.elems);
   for (const w of geo.wdet) V += w;
   console.log(`— 圓棒 ${label}：${r.stats.elements} 元素、${r.stats.dofs} 自由度、${r.stats.seconds}s`);
@@ -442,7 +444,7 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   console.log('[大變形] 剛體轉動 30°：大變形公式應力 ≈ 0（小應變公式會產生假應力）');
   {
     const { elementForces, prepMats } = await import('../src/fea/explicit-kernel.js');
-    const { precomputeGeometry } = await import('../src/fea/elements.js');
+    // precomputeGeometry 已於檔首匯入
     const { elasticD } = await import('../src/fea/plasticity.js');
     const geo = precomputeGeometry(meshB.type, meshB.nodes, meshB.elems);
     const th = Math.PI / 6, X = meshB.nodes, uR = new Float64Array(X.length);
@@ -506,7 +508,7 @@ for (const [label, mk] of [['HEX20 貼體 h=4', () => hexMesh(rod, { size: 4, or
   const m0 = await tetwildMesh(beam, { size: 6 });
   const m1 = await tetwildMesh(beam, { size: 6, refine: [{ soup: fx.soup, size: 1.5 }] });
   const ne0 = m0.elemPart.length, ne1 = m1.elemPart.length;
-  const { precomputeGeometry } = await import('../src/fea/elements.js');
+  // precomputeGeometry 已於檔首匯入
   const vol = (m) => precomputeGeometry(m.type, m.nodes, m.elems).wdet.reduce((a, v) => a + v, 0);
   const near = (m) => { let mx = 0; for (let e = 0; e < m.elemPart.length; e++) { const c = [0, 1, 2, 3].map((a) => m.elems[10 * e + a]); if (Math.min(...c.map((n) => m.nodes[3 * n])) > 1e-6) continue; for (let a = 0; a < 4; a++) for (let b = a + 1; b < 4; b++) mx = Math.max(mx, Math.hypot(...[0, 1, 2].map((d) => m.nodes[3 * c[a] + d] - m.nodes[3 * c[b] + d]))); } return mx; };
   console.log(`    元素 ${ne0} → ${ne1}；根部面上元素最長邊 ${near(m0).toFixed(2)} → ${near(m1).toFixed(2)} mm`);
@@ -697,6 +699,24 @@ check('  伸長量 = L(σ/E + εp)', ux, 100 * (sigma / steel.E + epRef), 0.03);
   const ok = !missing.length && run(200) && !run(100);
   if (!ok) failed++;
   console.log(`${ok ? '✔' : '✘'}   缺係數：${missing.join(', ') || '無'}；6061 於 200 °C 提醒、100 °C 不提醒`);
+}
+
+// ---------- 2e. 多芯導線產生器 ----------
+{
+  console.log('\n[多芯導線] 導體面積正確、網格無翻轉；單芯溫升對照圓筒熱傳解析解 q′·ln(r2/r1)/(2πk)');
+  const area = (m, part) => { let V = 0; const geo = precomputeGeometry('tet10', m.nodes, m.elems); for (let e = 0; e < m.elemPart.length; e++) if (m.elemPart[e] === part) for (let g = 0; g < 4; g++) V += geo.wdet[4 * e + g]; return { A: V / m.length, bad: geo.bad }; };
+  const m7 = buildCableMesh({ cores: 7, area: 0.823, tIns: 0.4, tSheath: 0.8 });
+  const a7 = area(m7, 3);
+  check('  7 芯：第 4 芯導體截面積 [mm²]', a7.A, 0.823, 0.002);
+  const m = buildCableMesh({ cores: 1, area: 0.823, tIns: 0.8, tSheath: 0.8 });
+  const ld = buildThermalLoads(m, [{ type: 'temp', T: 0, faces: [{ part: m.parts.length - 1, faceId: 2 }] }]);
+  const vh = volumeHeat(m, [0], m.length / 1000); // 1 W/m
+  for (let n = 0; n < ld.Q.length; n++) ld.Q[n] += vh.Q[n];
+  const r = solveThermal(m, { materials: [{ k: 400 }, ...m.parts.slice(1).map(() => ({ k: 0.2 }))], ...ld, tol: 1e-10 });
+  check('  單芯導體溫升 [°C]（1 W/m）', Math.max(...r.steps[0].T), Math.log(m.layout.Ro / m.layout.rc) / (2 * Math.PI * 0.2), 0.01);
+  const okB = !a7.bad && m7.parts.length === 10;
+  if (!okB) failed++;
+  console.log(`${okB ? '✔' : '✘'}   7 芯：${m7.elemPart.length} 元素、${m7.parts.length} 個零件、無翻轉元素`);
 }
 
 // ---------- 2b. 塑性功（熱耦合） ----------
