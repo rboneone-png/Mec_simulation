@@ -1,3 +1,6 @@
+import { WIRE_SIZES } from '../cable.js';
+import { wireEquivalent } from '../wire.js';
+import { wireParams } from './sim.js';
 // 由 main.js 拆出；initPanels() 需在 main.js 原位置呼叫（綁定事件、建立狀態）
 import * as THREE from 'three';
 import { MATERIALS, CATEGORIES } from '../materials.js';
@@ -97,6 +100,7 @@ export function bcDesc(bc) {
   }
   if (bc.type === 'volt') return `${fmt(bc.Vv ?? 0)} V`;
   if (bc.type === 'curr') return `${fmt(bc.Ic ?? 0)} A`;
+  if (bc.type === 'wire') return `${fmt(bc.wn ?? 1)} 條 ${fmt(bc.wA ?? 0.823)} mm²`;
   if (bc.type === 'rad') return `ε ${fmt(bc.eps)}・T∞ ${fmt(bc.Tinf)} °C${bc.allExt ? '・全部外表面' : ''}`;
   if (bc.type === 'conv') return `${bc.forced ? `h 自動（強制對流 ${fmt(bc.vel ?? 2)} m/s）` : bc.auto ? 'h 自動（自然對流）' : `h ${fmt(bc.h)} W/m²K`}・T∞ ${fmt(bc.Tinf)} °C${bc.allExt ? '・全部外表面' : ''}`;
   if (bc.type === 'ballhit') return `Ø${fmt(bc.bd ?? 50)} mm・${fmt(ballMass(bc) * 1000, 4)} g・${bc.bmode === 'v' ? `${fmt(bc.bv ?? 3)} m/s` : `${fmt(bc.bh ?? 500)} mm 高`}`;
@@ -240,6 +244,21 @@ function renderBcEditor() {
   } else if (bc.type === 'curr') {
     html += `<div class="grid2" style="margin-top:8px"><label class="full">電流 [A]（流入為正，依面積分配）<input type="number" step="any" data-th="Ic" value="${bc.Ic ?? 10}"></label>
       <div class="full" style="font-size:11px;color:var(--text-dim)">電流需有出口：另一端設「電位 0 V」（接地）。</div></div>`;
+  } else if (bc.type === 'wire') {
+    const num = (k, label, v, extra = '') => `<label>${label}<input type="number" step="any" data-th="${k}" value="${v ?? ''}" ${extra}></label>`;
+    let info = '';
+    try {
+      const w = wireEquivalent(wireParams(bc));
+      info = `→ 導熱能力 G = <b>${fmt(w.G, 3)} W/K</b>、等效環境溫度 <b>${fmt(w.Teq, 4)} °C</b>（電流 ${fmt(wireParams(bc).current)} A／條）・超過約 ${fmt(w.reach / 10, 2)} cm 後長度幾乎沒有影響`;
+    } catch (e) { info = e.message; }
+    html += `<div class="grid2" style="margin-top:8px"><label class="full">導體規格<select data-th="wA">${WIRE_SIZES.map(([n, a]) => `<option value="${a}" ${(bc.wA ?? 0.823) === a ? 'selected' : ''}>${n}（${a} mm²）</option>`).join('')}${WIRE_SIZES.some(([, a]) => a === (bc.wA ?? 0.823)) ? '' : `<option value="${bc.wA}" selected>${bc.wA} mm²</option>`}</select></label>
+      ${num('wn', '線數（接在所選面上）', bc.wn ?? 1, 'min="1"')}${num('wL', '電線長度 [mm]', bc.wL ?? 1000, 'min="1"')}
+      ${num('wt', '絕緣厚度 [mm]', bc.wt ?? 0.4, 'min="0"')}${num('wk', '絕緣熱傳導係數 [W/m·K]', bc.wk ?? 0.16, 'min="0.01"')}
+      ${num('wI', '每條電流 [A]（自發熱）', bc.wI, 'placeholder="取同面的電流邊界" min="0"')}${num('Tinf', '環境溫度 [°C]', bc.Tinf ?? 25)}
+      <label>電線另一端<select data-th="wEnd"><option value="open" ${bc.wEnd !== 'fixed' ? 'selected' : ''}>懸空／很長</option><option value="fixed" ${bc.wEnd === 'fixed' ? 'selected' : ''}>接到固定溫度（電源端子、治具）</option></select></label>
+      ${bc.wEnd === 'fixed' ? num('wTe', '另一端溫度 [°C]', bc.wTe ?? 25) : ''}
+      <div class="full" style="font-size:11px;color:var(--text)">${info}</div>
+      <div class="full" style="font-size:11px;color:var(--text-dim)">點選接線的端子面。電線以一維散熱解析解代替（水平、靜止空氣、各線互不影響）；通電的焦耳熱仍請在同一面設「電流」。線束或強制風冷時請自行評估。</div></div>`;
   } else if (bc.type === 'rad') {
     html += `<div class="grid2" style="margin-top:8px"><label>放射率 ε（0–1）<input type="number" step="0.01" min="0" max="1" data-th="eps" value="${bc.eps}"></label><label>環境溫度 T∞ [°C]<input type="number" step="any" data-th="Tinf" value="${bc.Tinf}"></label>
       <label class="check full"><input type="checkbox" data-th="allExt" ${bc.allExt ? 'checked' : ''}> 套用到所有外表面（不需選面，已設固定溫度／熱流入的面除外）</label>
@@ -292,9 +311,9 @@ function renderBcEditor() {
     const k = inp.dataset.th;
     inp.onchange = () => {
       if (k === 'hmode') { bc.auto = inp.value === 'nat'; bc.forced = inp.value === 'forced'; changedBc(); renderBcs(); return; }
-      bc[k] = inp.type === 'checkbox' ? inp.checked : k === 'mode' || k === 'eform' || k === 'gdir' || k === 'bmode' ? inp.value : +inp.value || 0;
+      bc[k] = inp.type === 'checkbox' ? inp.checked : k === 'mode' || k === 'eform' || k === 'gdir' || k === 'bmode' || k === 'wEnd' ? inp.value : k === 'wI' && inp.value === '' ? null : +inp.value || 0;
       changedBc();
-      if (['mode', 'allExt', 'eform', 'V', 'I', 'R', 'eta', 'auto', 'bmode', 'bd', 'bmass', 'bref'].includes(k)) renderBcs();
+      if (['mode', 'allExt', 'eform', 'V', 'I', 'R', 'eta', 'auto', 'bmode', 'bd', 'bmass', 'bref'].includes(k) || bc.type === 'wire') renderBcs();
     };
   }
   for (const inp of ed.querySelectorAll('[data-pf]')) inp.onchange = () => {
@@ -643,6 +662,11 @@ function renderThermalResults(r, s, multi) {
     html += `<tr><th>熱源（熱阻）</th><th class="num">功率 [W]</th><th class="num">最高 T [°C]</th><th class="num">R_th [°C/W]</th></tr>`;
     for (const x of r.sources) html += `<tr><td>${x.name}<br><span style="color:var(--text-dim);font-size:11px">平均 ${fmt(x.Tavg, 4)} °C・對環境 ${fmt(amb, 4)} °C</span></td><td class="num">${fmt(x.P, 4)}</td><td class="num">${fmt(x.Tmax, 4)}</td><td class="num">${x.P > 0 ? fmt((x.Tmax - amb) / x.P, 4) : '—'}</td></tr>`;
     if (r.sources.length > 1) html += `<tr><td colspan="4" style="color:var(--text-dim);font-size:11px">多個熱源時，R_th 為各熱源溫升除以自身功率（含其他熱源的影響）。</td></tr>`;
+  }
+  if (r.wires?.length) {
+    html += `<tr><th>虛擬接線</th><th class="num">端子面 T [°C]</th><th class="num">流入電線 [W]</th><th class="num">等效環境 [°C]</th></tr>`;
+    for (const w of r.wires) html += `<tr><td>${w.name}</td><td class="num">${fmt(w.Tface, 4)}</td><td class="num">${fmt(w.Q, 3)}</td><td class="num">${fmt(w.Teq, 4)}</td></tr>`;
+    html += `<tr><td colspan="4" style="color:var(--text-dim);font-size:11px">「流入電線」為正表示電線幫忙散熱，為負表示電線把熱帶進產品。</td></tr>`;
   }
   html += `<tr><th>零件</th><th class="num">最高 T [°C]</th><th class="num">最低 T [°C]</th><th class="num">最大熱通量 [W/m²]</th></tr>`;
   r.partElems.forEach((ne, i) => {

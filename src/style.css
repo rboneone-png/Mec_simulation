@@ -242,6 +242,7 @@ body:not(.th-stress) .th-stress-only { display: none !important; }
 .disp-row { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; margin-top: 6px; font-size: 12px; }
 body:not(.sim-thermal) .thermal-top { display: none !important; }
 .tag.volt { background: color-mix(in srgb, #ffd43b 28%, transparent); color: #ffe58a; }
+.tag.wire { background: color-mix(in srgb, #d98c4a 28%, transparent); color: #f0c097; }
 .tag.curr { background: color-mix(in srgb, #ff6b6b 28%, transparent); color: #ffb3b3; }
 
 .probe-list .x { background: none; border: 0; color: var(--text-dim); cursor: pointer; font-size: 13px; padding: 0 2px; }

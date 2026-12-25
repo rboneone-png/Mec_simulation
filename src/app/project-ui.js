@@ -153,6 +153,7 @@ export async function openProject(file) {
   const id = (i) => ordered[i]?.id;
   state.bcs = P.bcs.map((b) => ({
     id: newBcId(), type: b.type, name: b.name, dirs: b.dirs || [true, true, true], vector: b.vector || [0, 0, 0], p: b.p ?? 0,
+    wA: b.wA ?? 0.823, wt: b.wt ?? 0.4, wk: b.wk ?? 0.16, wn: b.wn ?? 1, wL: b.wL ?? 1000, wI: b.wI ?? null, wEnd: b.wEnd || 'open', wTe: b.wTe ?? 25,
     T: b.T ?? 25, mode: b.mode || 'power', P: b.P ?? 10, qf: b.qf ?? 10000, h: b.h ?? 10, Tinf: b.Tinf ?? 25, eps: b.eps ?? 0.9, allExt: !!b.allExt, dvec: b.dvec || [0, 0, 0], Tq: b.Tq ?? 10, axisMode: b.axisMode || 'auto', prof: b.prof || { type: 'const' }, auto: !!b.auto, forced: !!b.forced, vel: b.vel ?? 2, Lc: b.Lc ?? 0, gdir: b.gdir || 'z-', hr: b.hr ?? 1, hrr: b.hrr ?? 0, bref: b.bref ?? true, brl: b.brl ?? 3, bd: b.bd ?? 50, bh: b.bh ?? 500, bv: b.bv ?? 3, bmode: b.bmode || 'h', bmass: b.bmass || 0, gacc: b.gacc || [0, 0, -1], rpm: b.rpm ?? 3000, cen: b.cen || [0, 0, 0], Fb: b.Fb ?? 10000, Vv: b.Vv ?? 0, Ic: b.Ic ?? 10, V: b.V ?? 12, I: b.I ?? 1, R: b.R ?? 1, eform: b.eform || 'VI', eta: b.eta ?? 100,
     faces: new Set(b.faces.filter(([pi]) => id(pi) !== undefined).map(([pi, fid]) => `${id(pi)}:${fid}`)),
   }));

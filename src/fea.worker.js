@@ -384,6 +384,17 @@ function solveThermalJob(data, progress) {
   r.warnings = [...ld.warnings, ...(coupInfo ? coupInfo.warnings.map((w) => `結構耦合：${w}`) : []), ...r.warnings];
   if (coupInfo) { delete coupInfo.warnings; r.coupling = coupInfo; }
   r.totalPower = ld.totalPower;
+  // 虛擬接線：端子面平均溫度與流入電線的熱量
+  const wires = data.bcs.filter((b) => b.wire);
+  if (wires.length) {
+    r.wires = wires.map((b) => {
+      let sum = 0, A = 0;
+      for (const f of b.faces) work.mapFace(f, (nw, area) => { let t = 0; for (const [n, w] of nw) t += w * Tlast[n]; sum += t * area; A += area; });
+      const Tface = A > 0 ? sum / A : NaN;
+      return { ...b.wire, Tface, Q: b.wire.G * (Tface - b.wire.Teq) };
+    });
+    if (data.setup.transient) r.warnings.push('虛擬接線以穩態散熱代替，未計電線的熱容量：暫態初期的溫度會與實際有差異');
+  }
   if (electric) r.electric = electric;
   if (split.nodes !== mesh.nodes) r.split = { nodes: Float32Array.from(split.nodes), elems: split.elems, copies: split.copies };
   r.thermal.contacts = iface ? Object.keys(settings).length : 0;
