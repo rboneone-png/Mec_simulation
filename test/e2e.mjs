@@ -192,6 +192,14 @@ try {
   await pg.fill('#meshSize', '2.5');
   await run();
   ok(await pg.evaluate(() => window.mecsim.state.results.insertion?.Fmax > 0), '插入模擬');
+  // 插拔力評估：多端子合計與規格判定（公差偏差與多次插拔的求解由單元測試涵蓋）
+  await pg.evaluate(() => { document.querySelector('#insEvalBox').open = true; });
+  const F1 = await pg.evaluate(() => window.mecsim.state.results.insertion.Fmax);
+  await pg.fill('#evPins', '6');
+  await pg.fill('#evIns', String(Math.round(F1 * 3)));
+  await pg.locator('#evIns').dispatchEvent('change');
+  const spec = await pg.textContent('#evOut');
+  ok(spec.includes('6 端子') && spec.includes('不合格') && await pg.evaluate(() => !document.querySelector('#evChart').hidden), '插拔力評估：多端子合計與規格判定');
   await pg.click('#pageTabs [data-page=thermal]');
   await pg.evaluate(() => {
     const m = window.mecsim, s = m.state, C = m.viewer.camera.position.constructor;

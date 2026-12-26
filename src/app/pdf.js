@@ -1,3 +1,4 @@
+import { insertExtras } from './ins-eval.js';
 import { thermalExtras } from './thermal-report.js';
 // 由 main.js 拆出；initPdf() 需在 main.js 原位置呼叫（綁定事件、建立狀態）
 import * as THREE from 'three';
@@ -159,7 +160,7 @@ function reportData(name) {
       const unit = Object.fromEntries(cl.flatMap((c) => c.sum.map((m) => [m[0], m[2]])));
       ex.push({ title: '工況比較', cols: [{ label: '工況', w: 2 }, ...labels.map((l) => ({ label: `${l}${unit[l] ? ` [${unit[l]}]` : ''}`, w: 1.3, align: 'right' }))], rows: cl.map((c) => [c.name, ...labels.map((l) => { const m = c.sum.find((x) => x[0] === l); return m && Number.isFinite(m[1]) ? fmt(m[1], 4) : '—'; })]) });
     }
-    data.results.extra = [...(data.results.extra || []), ...ex];
+    data.results.extra = [...(data.results.extra || []), ...ex, ...insertExtras(R)];
   }
   data.nlgeom = $('nlgeom').checked || state.parts.some((p) => p.material.hyper);
   return data;

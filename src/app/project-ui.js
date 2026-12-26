@@ -1,3 +1,4 @@
+import { EVAL_IDS } from './ins-eval.js';
 // 由 main.js 拆出；initProjectUi() 需在 main.js 原位置呼叫（綁定事件、建立狀態）
 import * as THREE from 'three';
 import { loadStep } from '../importers.js';
@@ -50,6 +51,7 @@ function currentSettings() {
     refs: refCheck.get(), sensor: state.sensor && partIndex(state.sensor.partId) >= 0 ? { part: partIndex(state.sensor.partId), point: state.sensor.point } : null, loadFactor: $('loadFactor').value, nlTemp: $('nlTemp').value, nSteps: $('nSteps').value, tol: $('tol').value, bands: $('bands').value,
     page: state.page, insertion: getInsertionState(),
     ins3: { ...state.ins3, part: partIndex(state.ins3.partId) },
+    insEval: { fields: Object.fromEntries([...EVAL_IDS, 'evCsv'].map((id) => [id, $(id).type === 'checkbox' ? $(id).checked : $(id).value])), data: state.insEval },
     thermal: { type: $('thType').value, T0: $('thT0').value, time: $('thTime').value, steps: $('thSteps').value, stress: $('thStress').checked, Tref: $('thTref').value, stressAll: $('thStressAll').checked, plastic: $('thPlastic').checked, insOn: $('insOn').checked, insR: $('insR').value, insRa: $('insRa').value, insHours: $('insHours').value, insRet: $('insRet').value, insOx: $('insOx').value, box: ['boxW', 'boxD', 'boxH', 'boxT', 'boxK'].map((id) => $(id).value), boxOn: $('boxOn').checked, derSel: $('derSel').value, derN: $('derN').value, hScale: state.hScale, tPoints: state.tPoints.filter((p) => partIndex(p.partId) >= 0).map((p) => ({ part: partIndex(p.partId), point: p.point, T: p.T })), allowT: $('allowT').value, allow: state.allow || null, ageCmp: state.ageCmp || null, cpOn: $('cpOn').checked, cpRa: $('cpRa').value, phOn: $('phOn').checked, phTime: $('phTime').value, phBeta: $('phBeta').value },
   };
 }
@@ -182,7 +184,9 @@ export async function openProject(file) {
   if (S.autoMesh !== undefined) $('autoMesh').checked = !!S.autoMesh;
   if (S.insertion) setInsertionState(S.insertion);
   if (S.thermal) { $('thType').value = S.thermal.type || 'steady'; $('thT0').value = S.thermal.T0 ?? 25; $('thTime').value = S.thermal.time ?? 600; $('thSteps').value = S.thermal.steps ?? 30; $('thStress').checked = !!S.thermal.stress; $('thTref').value = S.thermal.Tref ?? 25; $('thStressAll').checked = !!S.thermal.stressAll; $('thPlastic').checked = !!S.thermal.plastic; $('cpOn').checked = !!S.thermal.cpOn; $('insOn').checked = !!S.thermal.insOn; $('insR').value = S.thermal.insR ?? ''; $('insRa').value = S.thermal.insRa ?? 1.6; $('insHours').value = S.thermal.insHours ?? ''; $('insRet').value = S.thermal.insRet ?? 85; $('insOx').value = S.thermal.insOx ?? ''; $('boxOn').checked = !!S.thermal.boxOn; (S.thermal.box || []).forEach((v, i) => { $(['boxW', 'boxD', 'boxH', 'boxT', 'boxK'][i]).value = v; }); $('derSel').value = S.thermal.derSel || 'none'; $('derN').value = S.thermal.derN ?? 1; state.hScale = S.thermal.hScale || 1; state.tPoints = (S.thermal.tPoints || []).filter((p) => state.parts[p.part]).map((p) => ({ partId: state.parts[p.part].id, point: p.point, T: p.T })); $('allowT').value = S.thermal.allowT ?? 70; state.allow = S.thermal.allow || null; state.ageCmp = S.thermal.ageCmp || null; $('cpRa').value = S.thermal.cpRa ?? 1.6; $('phOn').checked = !!S.thermal.phOn; $('phTime').value = S.thermal.phTime ?? 1; $('phBeta').value = S.thermal.phBeta ?? 0.9; }
-  if (S.ins3) { const { part, ...rest } = S.ins3; Object.assign(state.ins3, rest, { partId: ordered[part]?.id ?? null }); }
+  if (S.ins3) { const { part, ...rest } = S.ins3; Object.assign(state.ins3, { offset: 0, cycles: 1 }, rest, { partId: ordered[part]?.id ?? null }); }
+  for (const [id, v] of Object.entries(S.insEval?.fields || {})) if ($(id)) { if ($(id).type === 'checkbox') $(id).checked = !!v; else $(id).value = v; }
+  state.insEval = S.insEval?.data || { key: null, hist: {}, range: {} };
   if (S.page) setPage(S.page);
   $('projName').value = P.name || file.name.replace(/\.[^.]+$/, '');
   state.selectedPartId = ordered[0]?.id ?? null;

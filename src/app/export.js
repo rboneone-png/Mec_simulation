@@ -1,3 +1,4 @@
+import { insertExtras } from './ins-eval.js';
 import { thermalExtras } from './thermal-report.js';
 // 由 main.js 拆出；initExport() 需在 main.js 原位置呼叫（綁定事件、建立狀態）
 import { safeFileName } from '../project.js';
@@ -27,6 +28,7 @@ function curveSheets(R) {
   if (R.thermal) out.push({ name: '溫度歷程', head: ['時間 [s]', '最高溫度 [°C]', '最低溫度 [°C]'], rows: R.steps.map((x) => [x.time ?? 0, x.Tmax, x.Tmin]) });
   if (R.eigen?.kind === 'modal' || R.eigen?.kind === 'buckling') out.push({ name: R.eigen.kind === 'modal' ? '自然頻率' : '挫屈倍數', head: ['模態', R.eigen.kind === 'modal' ? '頻率 [Hz]' : '倍數'], rows: R.steps.map((x, i) => [i + 1, x.freq ?? x.factor]) });
   if (R.eigen?.kind === 'transient') out.push({ name: '暫態歷程', head: ['時間 [s]', '位移 [mm]'], rows: R.eigen.hist });
+  for (const t of insertExtras(R)) out.push({ name: t.title.split(/[（→]/)[0], head: t.cols.map((c) => c.label), rows: t.rows });
   if (R.insertion) out.push({ name: '插入力曲線', head: ['行程 [mm]', '力 [N]'], rows: R.steps.map((x) => [x.insert?.stroke ?? 0, x.insert?.force ?? 0]) });
   if (!R.eigen && !R.thermal && !R.impact && !R.insertion && R.steps.length > 1) out.push({ name: '負載步', head: ['負載倍率 λ', '最大位移 [mm]', '最大 σvm [MPa]', '最大 PEEQ', ...(R.steps[0].reactions ? R.steps[0].reactions.map((g) => `${g.name} 反力 [N]`) : [])], rows: R.steps.map((x) => [x.lambda, x.maxU, x.maxVM, x.maxPE ?? 0, ...(x.reactions ? x.reactions.map((g) => Math.hypot(...g.F)) : [])]) });
   return out;

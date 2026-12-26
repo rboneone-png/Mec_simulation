@@ -1,3 +1,4 @@
+import { recordRun } from './ins-eval.js';
 import { wireChain } from '../wire.js';
 import { enclosureRise } from '../enclosure.js';
 import { DERATINGS } from '../derate.js';
@@ -26,7 +27,7 @@ export function wireParams(b) {
 function insertKey() {
   const I = state.ins3;
   return JSON.stringify([
-    I.mode, partIndex(I.partId), I.dir, +I.stroke, +I.steps, I.start, +I.mu,
+    I.mode, partIndex(I.partId), I.dir, +I.stroke, +I.steps, I.start, +I.mu, +I.offset || 0, +I.cycles || 1,
     state.parts.map((p) => [p.material.E, p.material.nu, p.material.sy, p.material.su, p.material.eu]),
     state.bcs.filter((b) => (b.type === 'fixed' || b.type === 'push') && b.faces.size).map((b) => [b.type, [...b.faces].map((k) => { const [pid, f] = k.split(':').map(Number); return `${partIndex(pid)}:${f}`; }).sort()]),
   ]);
@@ -365,20 +366,40 @@ export const bcPayload = (b) => ({
   faces: [...b.faces].map((k) => { const [pid, fid] = k.split(':').map(Number); return { part: partIndex(pid), faceId: fid, soup: faceSoup(partById(pid), fid) }; }),
 });
 
-export async function runInsertion() {
-  if (state.parts.length < 2) return alert('插入模擬需要至少 2 個零件（插入件與被插入件）');
+/**
+ * 插入／拔出求解（不更新畫面）：over 可覆寫 mu、offset、cycles；回傳 Worker 結果，失敗或取消回傳 null
+ */
+export async function insertJob(over = {}, tag = '') {
+  if (state.parts.length < 2) { alert('插入模擬需要至少 2 個零件（插入件與被插入件）'); return null; }
   const I = state.ins3;
-  if (!partById(I.partId)) return alert('請選擇插入件');
-  if (!(I.stroke > 0)) return alert('請輸入插入行程（或按「自動」）');
+  if (!partById(I.partId)) { alert('請選擇插入件'); return null; }
+  if (!(I.stroke > 0)) { alert('請輸入插入行程（或按「自動」）'); return null; }
   showProgress(true);
   try {
     if (!state.mesh || !state.mesh.separate || state.mesh.restored || refineKey() !== state.mesh.refineKey) await generateMesh();
     const bcs = state.bcs.filter((b) => b.faces.size && (b.type === 'fixed' || b.type === 'push')).map(bcPayload);
     const plastic = $('anaType').value === 'plastic';
     const setup = { materials: state.parts.map((p) => ({ ...p.material, name: p.name })), plastic, tol: +$('tol').value, tetMod: $('tetMod').checked, bbar: $('tetMod').checked, nlgeom: $('nlgeom').checked };
-    const insertion = { mode: I.mode, moving: partIndex(I.partId), dir: I.dir, stroke: +I.stroke, steps: Math.max(4, +I.steps | 0), start: I.start, mu: +I.mu };
-    log(`開始${I.mode === 'pull' ? '拔出' : '插入'}模擬（${plastic ? '彈塑性' : '線彈性'}，行程 ${fmt(insertion.stroke)} mm／${insertion.steps} 段，μ = ${insertion.mu}）…`);
+    const insertion = { mode: I.mode, moving: partIndex(I.partId), dir: I.dir, stroke: +I.stroke, steps: Math.max(4, +I.steps | 0), start: I.start, mu: +I.mu, offset: +I.offset || 0, cycles: +I.cycles || 1, ...over };
+    log(`${tag ? `${tag}：` : ''}開始${I.mode === 'pull' ? '拔出' : '插入'}模擬（${plastic ? '彈塑性' : '線彈性'}，行程 ${fmt(insertion.stroke)} mm／${insertion.steps} 段${insertion.cycles > 1 && I.mode !== 'pull' ? `，來回 ${insertion.cycles} 次` : ''}，μ = ${fmt(insertion.mu)}${insertion.offset ? `，干涉偏差 ${fmt(insertion.offset)} mm` : ''}）…`);
     const r = await fea.call('insert', { bcs, setup, insertion }, onProgress);
+    r.request = insertion;
+    return r;
+  } catch (e) {
+    if (e.message !== '已取消') { log(`錯誤：${e.message}`, 'e'); console.error(e); }
+    return null;
+  } finally {
+    showProgress(false);
+  }
+}
+
+export async function runInsertion() {
+  const r = await insertJob();
+  if (!r) { renderAll(); return false; }
+  const insertion = r.request;
+  delete r.request;
+  try {
+    const I = state.ins3;
     state.insertData = r.insertData ? { ...r.insertData, key: insertKey(), size: state.mesh.size, sum: meshSum() } : null;
     delete r.insertData;
     // 移動件節點遮罩（顯示時扣除剛體平移）
@@ -386,8 +407,10 @@ export async function runInsertion() {
     const nen = state.mesh.elems.length / state.mesh.elemPart.length;
     for (let e = 0; e < state.mesh.elemPart.length; e++) if (state.mesh.elemPart[e] === insertion.moving) for (let k = 0; k < nen; k++) moving[state.mesh.elems[e * nen + k]] = 1;
     state.results = { ...r, page: 'ins3d', stale: false, moving, view: buildResultView(r) };
+    recordRun(r, insertion.mode, insertion.mu, insertion.offset);
     const iMax = r.steps.reduce((b, x, i) => (x.insert.force > r.steps[b].insert.force ? i : b), 0);
-    state.step = r.steps.length - 1;
+    // 多次插拔：停在最後一次插到底（退回起點時幾乎沒有應力）
+    state.step = r.insertion.cycles > 1 ? Math.min(r.steps.length, (2 * r.insertion.cycles - 1) * r.insertion.half) - 1 : r.steps.length - 1;
     state.deformScale = 1;
     $('deformScale').value = 1;
     $('animType').value = 'steps';
@@ -400,10 +423,11 @@ export async function runInsertion() {
     for (const w of r.warnings) log(w, 'w');
     log(`完成：${r.stats.seconds.toFixed(1)} s，最大${I.mode === 'pull' ? '拔出' : '插入'}力 ${fmt(r.insertion.Fmax)} N（行程 ${fmt(r.steps[iMax].insert.stroke)} mm），最大 σvm ${fmt(Math.max(...r.steps.map((x) => x.maxVM)))} MPa`);
     setMode('result');
+    return true;
   } catch (e) {
-    if (e.message !== '已取消') { log(`錯誤：${e.message}`, 'e'); console.error(e); }
+    log(`錯誤：${e.message}`, 'e'); console.error(e);
+    return false;
   } finally {
-    showProgress(false);
     renderAll();
   }
 }
@@ -446,6 +470,8 @@ export function renderInsSetup() {
   for (const b of $('ins3Dir').querySelectorAll('button')) b.classList.toggle('on', b.dataset.d === I.dir.join(','));
   if (document.activeElement !== $('ins3Stroke')) $('ins3Stroke').value = I.stroke ?? '';
   $('ins3Steps').value = I.steps;
+  if (document.activeElement !== $('ins3Offset')) $('ins3Offset').value = I.offset || '';
+  if (document.activeElement !== $('ins3Cycles')) $('ins3Cycles').value = I.cycles || 1;
   $('ins3Start').value = I.start;
   if (document.activeElement !== $('ins3Mu')) $('ins3Mu').value = I.mu;
 }
@@ -480,4 +506,6 @@ export function initSim() {
   $('ins3Start').onchange = () => { state.ins3.start = $('ins3Start').value; autoInsert(); insChanged(); };
   $('ins3Mu').onchange = () => { state.ins3.mu = Math.max(0, +$('ins3Mu').value || 0); insChanged(); };
   $('ins3MuPreset').onchange = (e) => { if (e.target.value) { state.ins3.mu = +e.target.value; e.target.value = ''; insChanged(); } };
+  $('ins3Offset').onchange = () => { state.ins3.offset = +$('ins3Offset').value || 0; insChanged(); };
+  $('ins3Cycles').onchange = () => { state.ins3.cycles = Math.min(10, Math.max(1, Math.round(+$('ins3Cycles').value || 1))); insChanged(); };
 }

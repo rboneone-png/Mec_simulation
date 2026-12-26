@@ -734,7 +734,11 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   const normAll = (v) => { let s = 0; for (let i = 0; i < v.length; i++) if (used[i / 3 | 0]) s += v[i] * v[i]; return Math.sqrt(s); };
   const ref0 = drive || uPre ? 1e-6 * Math.max(...materials.map((m) => m.E)) * (setup.h || 1) ** 2 : 0;
   const dirU = drive ? (() => { const d = [drive.d1[0] - drive.d0[0], drive.d1[1] - drive.d0[1], drive.d1[2] - drive.d0[2]]; const l = Math.hypot(...d) || 1; return d.map((v) => v / l); })() : null;
-  const driveAt = (lam) => [0, 1, 2].map((d) => drive.d0[d] + lam * (drive.d1[d] - drive.d0[d]));
+  // 多次插拔：λ ∈ [0, 1] 對應起點↔終點來回 cycles 次（三角波），塑性與摩擦歷史延續
+  const cycles = drive?.cycles > 1 ? drive.cycles : 0;
+  const posAt = (lam) => { if (!cycles) return lam; const p = (lam * 2 * cycles) % 2; return p <= 1 ? p : 2 - p; };
+  const driveAt = (lam) => { const f = posAt(lam); return [0, 1, 2].map((d) => drive.d0[d] + f * (drive.d1[d] - drive.d0[d])); };
+  const travel = (a, b) => { const x = driveAt(a), y = driveAt(b); return Math.hypot(y[0] - x[0], y[1] - x[1], y[2] - x[2]); };
 
   // --- 節點後處理 ---
   const nodeOut = (u) => {
@@ -829,7 +833,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       for (let n = 0; n < nNode; n++) if (drive.body[n]) for (let d = 0; d < 3; d++) u[3 * n + d] += b[d] - a[d];
     }
     if (nts) {
-      const inc = drive ? Math.hypot(...[0, 1, 2].map((d) => (drive.d1[d] - drive.d0[d]) * (lam - lamDone))) : 0;
+      const inc = drive ? travel(lamDone, lam) : 0;
       const pr = nts.beginStep(uSave, inc + 0.5 * (setup.h || 1));
       A = buildCSR(nNode, elems, nen, act, springs, pr);
       prec = null;
@@ -959,7 +963,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       let F = 0;
       for (const n of drive.push) for (let d = 0; d < 3; d++) F += fint[3 * n + d] * dirU[d];
       const sm = nts ? nts.summary(nNode) : null;
-      ins = { force: F, stroke: Math.hypot(...[0, 1, 2].map((d) => (drive.d1[d] - drive.d0[d]) * lam)), cp: sm?.cp, nAct: sm?.nAct || 0, nSlip: sm?.nSlip || 0, Fn: sm?.Fn || 0 };
+      ins = { force: F, stroke: Math.hypot(...[0, 1, 2].map((d) => (drive.d1[d] - drive.d0[d]) * posAt(lam))), cp: sm?.cp, nAct: sm?.nAct || 0, nSlip: sm?.nSlip || 0, Fn: sm?.Fn || 0 };
     }
     if (nts) nts.commit();
     for (let d = 0; d < nDof; d++) lastInc[d] = u[d] - uSave[d];
@@ -1017,6 +1021,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
         ...(twist ? { twist } : {}),
         ...(ins ? { insert: { force: ins.force, stroke: ins.stroke, nAct: ins.nAct, nSlip: ins.nSlip, Fn: ins.Fn }, cp: ins.cp } : {}),
       });
+      drive?.onRecord?.(k, u);
       k++;
       dLam = stepSize(k);
       cuts = 0;

@@ -105,8 +105,39 @@
           </select></label>
           <label>摩擦係數 μ<input id="ins3Mu" type="number" step="0.01" min="0" max="2" value="0.2" /></label>
           <label>參考值<select id="ins3MuPreset"></select></label>
+          <label title="公差分析用：接觸面額外增加（正）或減少（負）的單邊干涉量">干涉量偏差（單邊）[mm]<input id="ins3Offset" type="number" step="0.01" placeholder="0" /></label>
+          <label class="ins-only-row" title="耐久：插到底再退回起點，重複數次（僅插入模式）。計算時間約為 2×次數倍">插拔次數<input id="ins3Cycles" type="number" step="1" min="1" max="10" value="1" /></label>
         </div>
         <div class="note" style="color:var(--text-dim)">插入件沿方向強制推進（推動面：可於邊界條件加「推動面」，未設定則取插入件尾端）；被插入件需設「固定約束」（未設定則自動固定前端）。零件之間以點對面接觸計算，含摩擦與材料應力-應變（選「彈塑性」）。拔出力：CAD 需為組裝完成位置，插入件沿插入方向的反向拔出。插入模擬固定使用 TET10 網格（曲面誤差 &lt; 0.001 mm，干涉量才算得準）。</div>
+      </section>
+
+      <section class="ins3d-only">
+        <details id="insEvalBox" class="eval-box">
+          <summary>插拔力評估（公差・規格・多端子・實測）</summary>
+          <h4>公差／摩擦範圍</h4>
+          <div class="grid2">
+            <label>μ 下限<input id="evMuLo" type="number" step="any" value="" placeholder="目前值" /></label><label>μ 上限<input id="evMuHi" type="number" step="any" value="" placeholder="目前值" /></label>
+            <label>偏差下限 [mm]<input id="evOffLo" type="number" step="any" value="" placeholder="目前值" /></label><label>偏差上限 [mm]<input id="evOffHi" type="number" step="any" value="" placeholder="目前值" /></label>
+          </div>
+          <div class="btn-row" style="margin-top:6px"><button type="button" class="btn sm" id="evRange">執行範圍分析（3 次求解）</button></div>
+          <h4>端子與規格</h4>
+          <div class="grid2">
+            <label>端子數<input id="evPins" type="number" step="any" value="1" placeholder="" /></label>
+            <label title="長短針：數量@晚接觸距離 mm，例如 4@0, 2@0.8；填寫後取代端子數">分批接觸<input id="evGroups" type="text" placeholder="例 4@0, 2@0.8" /></label>
+            <label>總插入力上限 [N]<input id="evIns" type="number" step="any" value="" placeholder="" /></label><label>總拔出力下限 [N]<input id="evPull" type="number" step="any" value="" placeholder="" /></label>
+            <label>每接觸點正向力下限 [N]<input id="evFn" type="number" step="any" value="" placeholder="" /></label><label title="正向力合計除以此數；例如兩片彈片夾一支端子 = 2">模型中的接觸點數<input id="evContacts" type="number" step="any" value="2" placeholder="" /></label>
+          </div>
+          <h4>實測曲線</h4>
+          <label class="full">匯入 CSV（行程 mm, 力）<input id="evFile" type="file" accept=".csv,.txt" /></label>
+          <label class="full">或直接貼上<textarea id="evCsv" rows="3" placeholder="0, 0&#10;0.5, 3.2"></textarea></label>
+          <div class="grid2">
+            <label>力的單位<select id="evUnit"><option value="N">N</option><option value="kgf">kgf</option><option value="gf">gf</option></select></label>
+            <label class="check"><input id="evWhole" type="checkbox" /> 實測為整個連接器</label>
+          </div>
+          <div class="btn-row" style="margin-top:6px"><button type="button" class="btn sm" id="evFit">依實測最大力反推 μ</button></div>
+          <div id="evOut" style="font-size:12px;margin-top:6px"></div>
+          <canvas id="evChart" class="ev-chart" hidden></canvas>
+        </details>
       </section>
 
       <section class="thermal-only">

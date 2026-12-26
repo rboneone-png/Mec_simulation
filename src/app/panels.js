@@ -1,3 +1,5 @@
+import { renderInsEval } from './ins-eval.js';
+import { cycleSummary } from '../insert-eval.js';
 import { renderMeasure } from './measure.js';
 import { DERATINGS } from '../derate.js';
 import { renderGuide } from './guide.js';
@@ -718,7 +720,9 @@ function renderInsertResults(r, s) {
     <div>接觸法向力合計<b>${fmt(s.insert.Fn)} N</b>摩擦力估算 μ·ΣFn ≈ ${fmt(I.mu * s.insert.Fn)} N</div>
     <div>接觸節點<b>${s.insert.nAct}</b>其中滑動 ${s.insert.nSlip}</div>
   </div></td></tr>`;
-  $('statsTable').innerHTML = head + $('statsTable').innerHTML.replace(/總負載 \([^)]*\) N/, `${K}件：${p?.name ?? ''}・μ = ${fmt(I.mu)}・推動面 ${I.pushNodes} 節點`);
+  const cyc = I.cycles > 1 ? cycleSummary(r.steps, I.half) : null;
+  const cycles = cyc?.length ? `<tr><th>插拔次數</th><th class="num">插入力 [N]</th><th class="num">拔出力 [N]</th><th class="num">插到底正向力 [N]</th></tr>${cyc.map((c) => `<tr><td>第 ${c.cycle} 次</td><td class="num">${fmt(c.ins)}</td><td class="num">${c.pull === null ? '—' : fmt(c.pull)}</td><td class="num">${fmt(c.Fn)}</td></tr>`).join('')}` : '';
+  $('statsTable').innerHTML = head + cycles + $('statsTable').innerHTML.replace(/總負載 \([^)]*\) N/, `${K}件：${p?.name ?? ''}・μ = ${fmt(I.mu)}・推動面 ${I.pushNodes} 節點`);
   $('ldChart').hidden = false;
   drawCurve($('ldChart'), pts, state.step + 1, `${K}行程 [mm]`, `${K}力 [N]`, `${K}力-行程曲線`);
 }
@@ -746,6 +750,7 @@ export function renderAll() {
   document.body.classList.toggle('ph-on', $('phOn').checked);
   renderGuide();
   renderMeasure();
+  renderInsEval();
   document.body.classList.toggle('box-on', $('boxOn').checked);
   const du = DERATINGS[$('derSel').value]?.unit;
   $('derNWrap').hidden = !du;

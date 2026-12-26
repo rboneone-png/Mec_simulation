@@ -1,3 +1,4 @@
+import { initInsEval } from './app/ins-eval.js';
 import { initMeasure } from './app/measure.js';
 import { initGuide } from './app/guide.js';
 import { cableMeshSize, cablePartNames } from './cable.js';
@@ -60,7 +61,7 @@ export function principalOf(s) {
 }
 
 export const state = {
-  tPoints: [], tPick: false, hScale: 1,
+  tPoints: [], tPick: false, hScale: 1, insEval: { key: null, hist: {}, range: {} },
   files: [], // { name, bytes }
   parts: [],
   bcs: [],
@@ -81,7 +82,7 @@ export const state = {
   deformScale: 1,
   page: 'fea',
   // 插入模擬設定
-  ins3: { mode: 'insert', partId: null, dir: [0, 0, -1], stroke: null, steps: 30, start: 'final', mu: 0.2 },
+  ins3: { mode: 'insert', partId: null, dir: [0, 0, -1], stroke: null, steps: 30, start: 'final', mu: 0.2, offset: 0, cycles: 1 },
 };
 export const isInsert = () => state.page === 'ins3d';
 export const isThermal = () => state.page === 'thermal';
@@ -184,7 +185,7 @@ function addFile(name, bytes, parts) {
 
 export function clearAll() {
   fea.reset(new Error('已清除'));
-  Object.assign(state, { files: [], parts: [], bcs: [], activeBcId: null, selectedPartId: null, results: null, contacts: {}, contactMu: {}, thContacts: {}, sensor: null, sensorPick: false, insertData: null, allow: null, ageCmp: null, tPoints: [], tPick: false, hScale: 1 });
+  Object.assign(state, { files: [], parts: [], bcs: [], activeBcId: null, selectedPartId: null, results: null, contacts: {}, contactMu: {}, thContacts: {}, sensor: null, sensorPick: false, insertData: null, insEval: { key: null, hist: {}, range: {} }, allow: null, ageCmp: null, tPoints: [], tPick: false, hScale: 1 });
   cases.length = 0;
   refCheck.set([]);
   viewer.setParts([]);
@@ -1317,7 +1318,7 @@ async function loadInsertDemo() {
   pin.name = '鋼銷 Ø10.2'; pin.material = cloneMaterial('s45c');
   hub.name = 'POM 軸套 Ø10'; hub.material = cloneMaterial('pom');
   state.bcs.push({ id: newBcId(), type: 'fixed', name: '軸套底面固定', faces: new Set([`${hub.id}:${findFace(hub, new THREE.Vector3(0, 0, -1))}`]), vector: [0, 0, 0], p: 0, dirs: [true, true, true] });
-  Object.assign(state.ins3, { partId: pin.id, mu: 0.2, start: 'final' });
+  Object.assign(state.ins3, { partId: pin.id, mu: 0.2, start: 'final', offset: 0, cycles: 1 });
   autoInsert();
   $('meshSize').value = 1.5;
   renderAll();
@@ -1567,5 +1568,6 @@ initHelp();
 initCableUi();
 initGuide();
 initMeasure();
+initInsEval();
 
 window.mecsim = { state, setPage, renderAll, runSimulation, generateMesh, viewer, faceSoup, faceInfo, findFace };
