@@ -3,6 +3,7 @@
 import Delaunator from 'delaunator';
 import { TET10_EDGES } from './fea/elements.js';
 import { tri6Load } from './fea/geom.js';
+import { airH } from './wire.js';
 
 /** 常用導體截面積 [mm²] */
 export const WIRE_SIZES = [['AWG24', 0.205], ['AWG22', 0.326], ['AWG20', 0.518], ['AWG18', 0.823], ['AWG16', 1.309], ['1.5 mm²', 1.5], ['AWG14', 2.081], ['2.5 mm²', 2.5], ['AWG12', 3.309], ['4 mm²', 4], ['AWG10', 5.261], ['6 mm²', 6], ['AWG8', 8.366], ['10 mm²', 10], ['AWG6', 13.3], ['16 mm²', 16], ['AWG4', 21.15], ['25 mm²', 25], ['AWG2', 33.62], ['35 mm²', 35], ['AWG1', 42.41], ['50 mm²', 50], ['AWG0', 53.49], ['70 mm²', 70], ['95 mm²', 95]];
@@ -199,13 +200,14 @@ export function buildCableMesh(p, size) {
  * 外被表面溫升與自然對流係數的自洽估計（水平圓柱，層流 h ≈ 1.32·(ΔT/D)^0.25，另加熱輻射）
  * 回傳 { h [W/m²K], dT [K], qPerM [W/m] }
  */
-export function cableSurface(p, { current, loaded, ambient, eps }) {
+export function cableSurface(p, { current, loaded, ambient, eps, vertical = false }) {
   const L = cableLayout(p);
   const D = L.D / 1000, A = p.area * 1e-6, T0 = ambient + 273.15;
   const q = (dT) => loaded * current ** 2 * ((1.72e-8 * Math.max(0.2, 1 + 0.0039 * (ambient + dT - 20))) / A);
-  const out = (dT) => { const Ts = T0 + dT, h = 1.32 * (dT / D) ** 0.25, hr = eps * 5.67e-8 * (Ts + T0) * (Ts * Ts + T0 * T0); return (h + hr) * Math.PI * D * dT; };
+  const hcOf = (dT) => airH(dT, D, vertical ? 1 : 0, ambient);
+  const out = (dT) => { const Ts = T0 + dT, h = hcOf(dT), hr = eps * 5.67e-8 * (Ts + T0) * (Ts * Ts + T0 * T0); return (h + hr) * Math.PI * D * dT; };
   let lo = 0, hi = 2000;
   for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if (out(m) < q(m)) lo = m; else hi = m; }
   const dT = (lo + hi) / 2;
-  return { h: +(1.32 * (Math.max(dT, 1) / D) ** 0.25).toFixed(2), dT, qPerM: q(dT) };
+  return { h: +hcOf(Math.max(dT, 1)).toFixed(2), dT, qPerM: q(dT) };
 }

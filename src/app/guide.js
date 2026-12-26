@@ -1,7 +1,7 @@
 // 端子／導線分析引導：依步驟建立通電、接線與散熱條件（非強制，只是捷徑）
 import { fmt } from '../plots.js';
 import { $, addBc, state } from '../main.js';
-import { renderAll } from './panels.js';
+import { renderAll, setMode } from './panels.js';
 
 const of = (type) => state.bcs.filter((b) => b.type === type);
 const picked = (type) => of(type).find((b) => b.faces.size);
@@ -40,6 +40,7 @@ function act(k) {
   if (k === 'run') return $('btnRun').click();
   if (k === 'allow') { $('btnAllow').closest('details').open = true; return $('btnAllow').click(); }
   if (k === 'curr' || k === 'volt') {
+    setMode('model'); // 結果畫面無法選面
     const old = of(k).at(-1);
     if (old) { old.faces.clear(); state.activeBcId = old.id; } else addBc(k);
   } else if (k === 'wireCur' || k === 'wireGnd') {

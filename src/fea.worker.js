@@ -286,7 +286,7 @@ function solveThermalJob(data, progress) {
     : null;
   if (hcStat && coupInfo?.pressure) coupInfo.pressure.hc = hcStat;
   progress({ stage: '套用熱邊界條件', frac: 0.01 });
-  const ld = buildThermalLoads(work, data.bcs.filter((b) => !['fixed', 'volt', 'curr', 'vheat'].includes(b.type)));
+  const ld = buildThermalLoads(work, data.bcs.filter((b) => !['fixed', 'volt', 'curr', 'vheat', 'wirechain'].includes(b.type)));
   const nTh = split.nodes.length / 3, nenT = split.elems.length / mesh.elemPart.length;
   // 熱源清單（熱阻報告用）：名稱、功率、節點
   const sources = [];
@@ -371,6 +371,14 @@ function solveThermalJob(data, progress) {
     sources.push({ name: '焦耳熱（通電）', P: jh.P, nodes, joule: true });
   }
   const thSetup = { ...data.setup, ...ld, iface: ins ? ins.thermal : iface };
+  // 虛擬接線（暫態）：端子面節點依分擔面積接到一維電線鏈
+  const chainBcs = data.bcs.filter((b) => b.type === 'wirechain');
+  if (chainBcs.length) thSetup.chains = chainBcs.map((b) => {
+    const share = new Map();
+    let A = 0;
+    for (const f of b.faces) work.mapFace(f, (nw, area) => { const s = nw.reduce((a, [, w]) => a + Math.max(0, w), 0) || 1; for (const [n, w] of nw) share.set(n, (share.get(n) || 0) + (area * Math.max(0, w)) / s); A += area; });
+    return { ...b.chain, face: [...share].map(([n, a]) => [n, a / A]) };
+  });
   let r;
   if (tcoup && !data.setup.transient) {
     // 穩態電熱耦合：電位場 ⇄ 溫度場 反覆計算到溫度收斂
@@ -398,6 +406,13 @@ function solveThermalJob(data, progress) {
   r.warnings = [...ld.warnings, ...(coupInfo ? coupInfo.warnings.map((w) => `結構耦合：${w}`) : []), ...r.warnings];
   if (coupInfo) { delete coupInfo.warnings; r.coupling = coupInfo; }
   r.totalPower = ld.totalPower;
+  if (chainBcs.length) {
+    r.wires = chainBcs.map((b, i) => {
+      let sum = 0;
+      for (const [n, w] of thSetup.chains[i].face) sum += w * Tlast[n];
+      return { ...b.wireInfo, Tface: sum, Q: r.steps[r.steps.length - 1].chainQ[i] };
+    });
+  }
   // 虛擬接線：端子面平均溫度與流入電線的熱量
   const wires = data.bcs.filter((b) => b.wire);
   if (wires.length) {

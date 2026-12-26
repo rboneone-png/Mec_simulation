@@ -243,7 +243,7 @@ body:not(.th-stress) .th-stress-only { display: none !important; }
 body:not(.sim-thermal) .thermal-top { display: none !important; }
 .tag.volt { background: color-mix(in srgb, #ffd43b 28%, transparent); color: #ffe58a; }
 body:not(.ins-on) .ins-show { display: none !important; }
-.guide { margin-bottom: 10px; font-size: 12px; }
+.guide { margin-bottom: 0; font-size: 12px; }
 .guide summary { cursor: pointer; font-weight: 600; margin-bottom: 6px; }
 .guide-step { display: flex; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
 .guide-no { flex: none; width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--line); text-align: center; line-height: 19px; font-size: 11px; }
@@ -252,8 +252,10 @@ body:not(.ins-on) .ins-show { display: none !important; }
 .guide-main span { margin-left: 8px; color: var(--text-dim); }
 .guide-main .btn-row { margin: 4px 0 0; align-items: center; }
 .guide-main input { width: 90px; }
-.allow-box { margin-top: 10px; font-size: 12px; }
-.allow-box summary { cursor: pointer; font-weight: 600; margin-bottom: 6px; }
+body:not(.box-on) .box-show { display: none !important; }
+#measureBox input { width: 68px; }
+.measure-box, .allow-box { margin-top: 10px; font-size: 12px; }
+.measure-box summary, .allow-box summary { cursor: pointer; font-weight: 600; margin-bottom: 6px; }
 .tag.wire { background: color-mix(in srgb, #d98c4a 28%, transparent); color: #f0c097; }
 .tag.curr { background: color-mix(in srgb, #ff6b6b 28%, transparent); color: #ffb3b3; }
 

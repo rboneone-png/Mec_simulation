@@ -1,3 +1,7 @@
+import { wireChain } from '../wire.js';
+import { enclosureRise } from '../enclosure.js';
+import { DERATINGS } from '../derate.js';
+import { compareRows, tempAt } from './measure.js';
 import { thermalKey } from './thermal-report.js';
 import { cableSurface } from '../cable.js';
 import { wireEquivalent } from '../wire.js';
@@ -14,7 +18,7 @@ export function wireParams(b) {
   const n = Math.max(1, Math.round(b.wn || 1));
   const same = state.bcs.filter((c) => c.type === 'curr' && [...c.faces].some((k) => b.faces.has(k)));
   const current = b.wI ?? same.reduce((s, c) => s + Math.abs(c.Ic || 0), 0) / n;
-  return { bundle: !!b.wb, area: b.wA ?? 0.823, tIns: b.wt ?? 0.4, kIns: b.wk ?? 0.16, n, length: b.wL ?? 1000, current, end: b.wEnd || 'open', Tend: b.wTe ?? 25, Tinf: b.Tinf ?? 25, eps: b.eps ?? 0.9 };
+  return { vertical: !!b.wv, bundle: !!b.wb, area: b.wA ?? 0.823, tIns: b.wt ?? 0.4, kIns: b.wk ?? 0.16, n, length: b.wL ?? 1000, current, end: b.wEnd || 'open', Tend: b.wTe ?? 25, Tinf: b.Tinf ?? 25, eps: b.eps ?? 0.9 };
 }
 
 // ---------- 熱流模擬 ----------
@@ -53,7 +57,7 @@ export function thermalPayload(th, insOn, scale = 1) {
     const loaded = Math.max(1, cur.reduce((a, b) => a + b.faces.size, 0));
     const current = (cur.reduce((a, b) => a + Math.abs(b.Ic || 0), 0) * scale) / loaded;
     const eps = state.bcs.find((b) => b.type === 'rad')?.eps ?? 0;
-    for (const b of th) if (b.cableH) { const est = cableSurface(cable, { current, loaded, ambient: b.Tinf, eps }).h; if (scale === 1) b.h = est; else b._h = est; }
+    for (const b of th) if (b.cableH) { const est = cableSurface(cable, { current, loaded, ambient: b.Tinf, eps, vertical: !!b.cableV }).h; if (scale === 1) b.h = est; else b._h = est; }
   }
     // 「套用到所有外表面」：展開為各零件全部 CAD 面（扣除已設定溫度／熱流入的面）
     const taken = new Set(th.filter((b) => b.type === 'temp' || b.type === 'heat' || b.type === 'wire').flatMap((b) => [...b.faces]));
@@ -72,8 +76,11 @@ export function thermalPayload(th, insOn, scale = 1) {
         const area = [...b.faces].reduce((a, k) => { const [pid, fid] = k.split(':').map(Number); return a + faceInfo(faceSoup(partById(pid), fid)).area; }, 0) * 1e-6;
         const amps = wp.current * scale;
         const desc = `${wp.n} 條 ${wp.area} mm²、長 ${wp.length} mm、${+amps.toFixed(2)} A／條、${wp.end === 'fixed' ? `另一端 ${wp.Tend} °C` : '另一端懸空'}${wp.bundle && wp.n > 1 ? '、線束' : ''}`;
+        // 暫態：以含熱容量的一維電線鏈計算（穩態用解析解）
+        if ($('thType').value === 'transient') return { ...base, type: 'wirechain', chain: wireChain({ ...wp, current: amps }), wireInfo: { name: b.name, desc, G: w.G, Teq: w.Teq } };
         return { ...base, type: 'conv', h: w.G / area, Tinf: w.Teq, auto: false, forced: false, wire: { name: b.name, desc, G: w.G, Teq: w.Teq } };
       }
+      if (b.type === 'conv' && state.hScale !== 1) base.scale = state.hScale;
       return base;
     });
     const stressOn = $('thStress').checked && !insOn;
@@ -110,7 +117,33 @@ export function thermalPayload(th, insOn, scale = 1) {
 }
 
 const num = (id) => ($(id).value === '' ? null : +$(id).value);
-const insertRequest = () => ({ ...state.insertData, R: num('insR'), Ra: +$('insRa').value || 1.6, hours: num('insHours'), r1000: +$('insRet').value || 85 });
+const insertRequest = () => ({ ...state.insertData, R: num('insR'), Ra: +$('insRa').value || 1.6, hours: num('insHours'), r1000: +$('insRet').value || 85, ox: +$('insOx').value || 0 });
+
+const boxSpec = () => ($('boxOn').checked ? { w: +$('boxW').value, d: +$('boxD').value, h: +$('boxH').value, t: +$('boxT').value, k: +$('boxK').value } : null);
+
+/**
+ * 熱流求解；勾選「密閉外殼」時，依總發熱量估算殼內空氣溫度作為對流／輻射的環境溫度，反覆到收斂
+ */
+async function callThermal(data, progress) {
+  const box = boxSpec();
+  if (!box) return fea.call('thermal', data, progress);
+  const amb = data.bcs.map((b) => b.Tinf);
+  let dT = 0, r = null;
+  for (let it = 0; it < 6; it++) {
+    data.bcs.forEach((b, i) => { if ((b.type === 'conv' && !b.wire) || b.type === 'rad') b.Tinf = (amb[i] ?? 25) + dT; });
+    r = await fea.call('thermal', data, progress);
+    // 經虛擬接線直接傳到殼外的熱量不加熱殼內空氣
+    const Q = r.totalPower - (r.wires || []).reduce((a, w) => a + Math.max(0, w.Q), 0);
+    const Ta = Math.min(...data.bcs.map((b, i) => ((b.type === 'conv' && !b.wire) || b.type === 'rad' ? amb[i] ?? 25 : Infinity)));
+    const e = enclosureRise(box, Q, Number.isFinite(Ta) ? Ta : 25);
+    const next = e.dT;
+    r.box = { dT: next, Tair: (Number.isFinite(Ta) ? Ta : 25) + next, Q, R: e.R };
+    if (Math.abs(next - dT) < 0.3) break;
+    dT = next;
+  }
+  if (data.setup.transient) r.warnings.push('密閉外殼：暫態分析以穩態的殼內空氣溫度計算（偏保守）');
+  return r;
+}
 
 /** 熱流邊界條件檢查；回傳使用中的條件，不足時回傳 null */
 export function thermalBcs() {
@@ -137,7 +170,8 @@ export async function runThermal() {
     const data = thermalPayload(th, insOn);
     const transient = data.setup.transient;
     log(`開始熱流模擬（${transient ? `暫態，${data.setup.time} s／${data.setup.steps} 步` : '穩態'}）…`);
-    const r = await fea.call('thermal', data, onProgress);
+    const r = await callThermal(data, onProgress);
+    if (r.box) log(`密閉外殼：發熱 ${fmt(r.box.Q, 3)} W，殼內空氣約 ${fmt(r.box.Tair, 4)} °C（高於外界 ${fmt(r.box.dT, 3)} °C）`);
     state.results = { ...r, page: 'thermal', stale: false, view: buildResultView(r) };
     state.step = r.steps.length - 1;
     state.resultType = 'temp'; $('resType').value = 'temp';
@@ -165,7 +199,7 @@ async function solveSteady(th, insOn, scale, hours, stage) {
   data.setup.transient = false;
   data.stress = null;
   if (insOn && hours !== undefined) data.insert.hours = hours;
-  return fea.call('thermal', data, (m) => onProgress({ ...m, stage: `${stage}：${m.stage}` }));
+  return callThermal(data, (m) => onProgress({ ...m, stage: `${stage}：${m.stage}` }));
 }
 
 /**
@@ -222,9 +256,12 @@ export async function findAllowableCurrent() {
     const { s, T } = await searchScale(th, insOn, { limit, part });
     const cable = cableSpec();
     const per = cable && cur.length ? (total * s) / faces : null;
-    state.allow = { key: thermalKey(), limit, partName: partLabel(part), factor: s, total: cur.length ? total * s : null, per, hours: insOn ? num('insHours') : null };
+    const der = DERATINGS[$('derSel').value] || DERATINGS.none;
+    const k = der.factor(+$('derN').value || 1);
+    const derated = k < 1 && cur.length ? { name: der.name, k, total: total * s * k, per: per ? per * k : null } : null;
+    state.allow = { key: thermalKey(), derated, limit, partName: partLabel(part), factor: s, total: cur.length ? total * s : null, per, hours: insOn ? num('insHours') : null };
     const what = cur.length ? `總電流 <b>${fmt(total * s, 4)} A</b>（目前 ${fmt(total, 4)} A 的 ${fmt(s, 3)} 倍）` : `電位差為目前的 <b>${fmt(s, 3)} 倍</b>`;
-    $('allowOut').innerHTML = `→ ${partLabel(part)}最高溫達 ${fmt(T, 4)} °C 時：${what}${per ? `，每芯 <b>${fmt(per, 4)} A</b>` : ''}<br><span style="color:var(--text-dim)">穩態、依目前散熱條件計算；未含安全係數與降載規定。</span><br><button type="button" class="btn sm" id="allowApply">套用此電流並模擬</button>`;
+    $('allowOut').innerHTML = `→ ${partLabel(part)}最高溫達 ${fmt(T, 4)} °C 時：${what}${per ? `，每芯 <b>${fmt(per, 4)} A</b>` : ''}${derated ? `<br>降載後（${derated.name}，×${fmt(k, 3)}）：總電流 <b>${fmt(derated.total, 4)} A</b>${derated.per ? `，每芯 <b>${fmt(derated.per, 4)} A</b>` : ''}` : ''}<br><span style="color:var(--text-dim)">穩態、依目前散熱條件計算；${derated ? '降載係數為常用值，請以現行規範核對。' : '未含安全係數與降載規定。'}</span><br><button type="button" class="btn sm" id="allowApply">套用此電流並模擬</button>`;
     log(`允許電流：溫度上限 ${fmt(limit)} °C → ${cur.length ? `總電流 ${fmt(total * s, 4)} A` : `電位差倍率 ${fmt(s, 3)}`}`);
     $('allowApply').onclick = () => {
       if (cur.length) for (const b of cur) { b.Ic = +(b.Ic * s).toPrecision(5); b.name = b.name.replace(/(\d+(\.\d+)?) A$/, `${fmt(cable ? b.Ic / b.faces.size : b.Ic, 4)} A`); }
@@ -274,6 +311,47 @@ export async function compareAging() {
     $('ageOut').innerHTML = `<table class="stats"><tr><th>${partLabel(part)}</th><th class="num">新品</th><th class="num">${fmt(hours)} h 後</th></tr>${rows.map((r) => `<tr><td>${r[0]}</td><td class="num">${r[1]}</td><td class="num">${r[2]}</td></tr>`).join('')}</table>`;
     log(`新品／老化比較：最高溫 ${cell(a.T)} → ${cell(b.T)} °C`);
   } catch (e) {
+    if (e.message !== '已取消') { log(`錯誤：${e.message}`, 'e'); console.error(e); }
+  } finally {
+    showProgress(false);
+    renderAll();
+  }
+}
+
+/** 依實測溫度反推對流係數倍率（讓平均誤差趨近 0） */
+export async function calibrateConvection() {
+  const th = thermalBcs();
+  if (!th) return;
+  const pts = state.tPoints.filter((p) => p.T !== null && partById(p.partId));
+  if (!pts.length) return alert('請先點選量測位置並填入實測溫度');
+  if (!th.some((b) => b.type === 'conv')) return alert('校正需要「對流」邊界條件');
+  showProgress(true);
+  const old = state.hScale;
+  try {
+    const insOn = await thermalMesh();
+    const evalAt = async (c) => {
+      state.hScale = c;
+      const r = await solveSteady(th, insOn, 1, undefined, '校正對流');
+      const view = buildResultView(r);
+      const e = pts.reduce((a, p) => a + (tempAt(r, p, view) - p.T), 0) / pts.length;
+      log(`校正：對流倍率 ${fmt(c, 3)} → 平均誤差 ${fmt(e, 3)} °C`);
+      return e;
+    };
+    // 溫差誤差大致與 1/倍率 成線性：以 x = ln(倍率) 做割線
+    let x0 = Math.log(old), e0 = await evalAt(old), x1 = x0 + (e0 > 0 ? 0.4 : -0.4), e1 = await evalAt(Math.exp(x1));
+    for (let it = 0; it < 8 && Math.abs(e1) > 0.3; it++) {
+      let x2 = Math.abs(e1 - e0) > 1e-9 ? x1 - (e1 * (x1 - x0)) / (e1 - e0) : x1;
+      x2 = Math.min(Math.log(5), Math.max(Math.log(0.2), x2));
+      if (Math.abs(x2 - x1) < 1e-4) break;
+      x0 = x1; e0 = e1; x1 = x2; e1 = await evalAt(Math.exp(x1));
+    }
+    state.hScale = +Math.exp(x1).toPrecision(4);
+    if (Math.abs(e1) > 2) log(`對流倍率 0.2～5 內仍有 ${fmt(e1, 3)} °C 誤差：差異可能不在對流（請檢查發熱量、接觸電阻、接線與環境溫度）`, 'w');
+    showProgress(false);
+    invalidateResults();
+    await runThermal();
+  } catch (e) {
+    state.hScale = old;
     if (e.message !== '已取消') { log(`錯誤：${e.message}`, 'e'); console.error(e); }
   } finally {
     showProgress(false);

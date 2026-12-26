@@ -35,7 +35,7 @@ export function serializeProject(state, name, settings) {
       file: fileMap.get(p.fileIdx), mesh: p.meshIdx, name: p.name, color: p.color, visible: p.visible, material: p.material,
     })),
     bcs: state.bcs.map((b) => ({
-      type: b.type, name: b.name, dirs: b.dirs, vector: b.vector, p: b.p, T: b.T, mode: b.mode, P: b.P, qf: b.qf, h: b.h, Tinf: b.Tinf, eps: b.eps, allExt: b.allExt, dvec: b.dvec, Tq: b.Tq, axisMode: b.axisMode, prof: b.prof, auto: b.auto, gdir: b.gdir, hr: b.hr, hrr: b.hrr, forced: b.forced, vel: b.vel, Lc: b.Lc, bref: b.bref, brl: b.brl, wA: b.wA, wt: b.wt, wk: b.wk, wn: b.wn, wL: b.wL, wI: b.wI, wEnd: b.wEnd, wTe: b.wTe, wb: b.wb, cableH: b.cableH, bd: b.bd, bh: b.bh, bv: b.bv, bmode: b.bmode, bmass: b.bmass, gacc: b.gacc, rpm: b.rpm, cen: b.cen, Fb: b.Fb, Vv: b.Vv, Ic: b.Ic, V: b.V, I: b.I, R: b.R, eform: b.eform, eta: b.eta,
+      type: b.type, name: b.name, dirs: b.dirs, vector: b.vector, p: b.p, T: b.T, mode: b.mode, P: b.P, qf: b.qf, h: b.h, Tinf: b.Tinf, eps: b.eps, allExt: b.allExt, dvec: b.dvec, Tq: b.Tq, axisMode: b.axisMode, prof: b.prof, auto: b.auto, gdir: b.gdir, hr: b.hr, hrr: b.hrr, forced: b.forced, vel: b.vel, Lc: b.Lc, bref: b.bref, brl: b.brl, wA: b.wA, wt: b.wt, wk: b.wk, wn: b.wn, wL: b.wL, wI: b.wI, wEnd: b.wEnd, wTe: b.wTe, wb: b.wb, wv: b.wv, cableH: b.cableH, cableV: b.cableV, bd: b.bd, bh: b.bh, bv: b.bv, bmode: b.bmode, bmass: b.bmass, gacc: b.gacc, rpm: b.rpm, cen: b.cen, Fb: b.Fb, Vv: b.Vv, Ic: b.Ic, V: b.V, I: b.I, R: b.R, eform: b.eform, eta: b.eta,
       faces: [...b.faces].map((k) => { const [pid, fid] = k.split(':').map(Number); return [partIdx.get(pid), fid]; }).filter(([pi]) => pi !== undefined),
     })),
     contacts: remapPairs(state.contacts, partIdx),

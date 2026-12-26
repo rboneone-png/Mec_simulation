@@ -21,6 +21,7 @@ export function contactCoupling(pairs0, mats, opts = {}) {
   // 老化（應力鬆弛）：接觸力隨 log(時間) 下降，1000 h 保持率 = r1000 %；實測接觸電阻依 F^-1/2 放大
   const hours = opts.hours > 1 ? opts.hours : 0, r1000 = Math.min(100, Math.max(1, opts.r1000 || 85)) / 100;
   const retention = hours ? Math.max(0.1, 1 - (1 - r1000) * (Math.log10(hours) / 3)) : 1;
+  const oxide = 1 + (Math.max(0, opts.ox || 0) / 100) * Math.sqrt((opts.hours > 0 ? opts.hours : 0) / 1000);
   const pairs = retention < 1 ? pairs0.map((q) => ({ ...q, fn: q.fn * retention })) : pairs0;
   const conductive = (p) => mats[p].re > 0 && mats[p].re < 1e-2;
   const F = pairs.reduce((s, q) => s + q.fn, 0);
@@ -37,6 +38,8 @@ export function contactCoupling(pairs0, mats, opts = {}) {
       const H = 3 * Math.min(mats[q.a].sy || 250, mats[q.b].sy || 250);
       R = rho / (2 * Math.sqrt(Fe / (Math.PI * H)));
     }
+    // 氧化／微動磨耗：接觸電阻依 √t 增加（ox = 1000 h 時增加的百分比，需由試驗取得）
+    R *= oxide;
     Ge = elec.map((q) => q.fn / Fe / R); // S
   }
   // 導熱
@@ -51,7 +54,7 @@ export function contactCoupling(pairs0, mats, opts = {}) {
   return {
     thermal: couple(pairs, Gt),
     electric: Fe > 0 ? { ...couple(elec, Ge), pairs: elec, G: Ge } : null,
-    info: { retention, hours, F, area, R: R === null ? null : R * 1000, estimated, Gthermal: Gt.reduce((a, v) => a + v, 0), pairs: pairs.length },
+    info: { retention, hours, oxide, F, area, R: R === null ? null : R * 1000, estimated, Gthermal: Gt.reduce((a, v) => a + v, 0), pairs: pairs.length },
   };
 }
 
