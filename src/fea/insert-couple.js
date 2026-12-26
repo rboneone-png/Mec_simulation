@@ -1,0 +1,66 @@
+// 插入模擬 → 熱流耦合：以插入完成時的接觸配對，建立兩零件間的接觸導電與接觸導熱
+//   接觸電阻：使用者實測值，或 Holm 收縮電阻估計 R = ρ/(2a)、a = √(F/(πH))、H ≈ 3σy（不含鍍層、氧化膜）
+//   接觸熱導：Yovanovich  h_c = 1.25·k_s·(m/σ)·(p/H)^0.95 ＋ 空氣間隙傳導
+//   配對 pairs：{ slave, nodes: 面節點, N: 形狀函數值, fn: 法向力 [N], area: 從屬節點分擔面積 [mm²], a, b: 零件 }
+
+/** 三元組 (r, c, v)：每個配對加入 G·C·Cᵀ，C = [1（從屬節點）, −N（主面節點）] */
+function couple(pairs, G) {
+  const r = [], c = [], v = [];
+  pairs.forEach((q, i) => {
+    if (!(G[i] > 0)) return;
+    const idx = [q.slave, ...q.nodes], C = [1, ...q.N.map((x) => -x)];
+    for (let a = 0; a < idx.length; a++) for (let b = 0; b < idx.length; b++) { r.push(idx[a]); c.push(idx[b]); v.push(G[i] * C[a] * C[b]); }
+  });
+  return { r: Int32Array.from(r), c: Int32Array.from(c), v: Float64Array.from(v) };
+}
+
+/**
+ * mats：零件材料 [{ re [Ω·m], k [W/mK], sy [MPa] }]；opts：{ R: 實測接觸電阻 [mΩ]（null = 估計）, Ra [µm] }
+ */
+export function contactCoupling(pairs, mats, opts = {}) {
+  const conductive = (p) => mats[p].re > 0 && mats[p].re < 1e-2;
+  const F = pairs.reduce((s, q) => s + q.fn, 0);
+  if (!(F > 0)) throw new Error('插入完成位置沒有接觸：無法耦合（請確認插入模擬的行程與干涉量）');
+  const area = pairs.reduce((s, q) => s + 0.5 * q.area, 0); // 雙向配對：面積各計一半
+  // 導電：兩側都是導體的配對，依法向力分配總接觸電導
+  const elec = pairs.filter((q) => conductive(q.a) && conductive(q.b));
+  let R = null, Ge = [], Fe = elec.reduce((s, q) => s + q.fn, 0), estimated = false;
+  if (Fe > 0) {
+    if (opts.R > 0) R = opts.R * 1e-3;
+    else {
+      estimated = true;
+      const q = elec[0], rho = ((mats[q.a].re + mats[q.b].re) / 2) * 1000; // Ω·mm
+      const H = 3 * Math.min(mats[q.a].sy || 250, mats[q.b].sy || 250);
+      R = rho / (2 * Math.sqrt(Fe / (Math.PI * H)));
+    }
+    Ge = elec.map((q) => q.fn / Fe / R); // S
+  }
+  // 導熱
+  const sig = Math.SQRT2 * 1.25 * (opts.Ra || 1.6) * 1e-6, slope = 0.152 * Math.pow(sig * 1e6, 0.4);
+  const Gt = pairs.map((q) => {
+    const ka = mats[q.a].k, kb = mats[q.b].k, ks = (2 * ka * kb) / (ka + kb);
+    const H = 3 * Math.min(mats[q.a].sy || 250, mats[q.b].sy || 250);
+    const p = q.fn / Math.max(q.area, 1e-12);
+    const hc = 1.25 * ks * (slope / sig) * Math.pow(p / H, 0.95) + 0.026 / (3 * sig); // W/m²K
+    return hc * 1e-6 * 0.5 * q.area; // W/K
+  });
+  return {
+    thermal: couple(pairs, Gt),
+    electric: Fe > 0 ? { ...couple(elec, Ge), pairs: elec, G: Ge } : null,
+    info: { F, area, R: R === null ? null : R * 1000, estimated, Gthermal: Gt.reduce((a, v) => a + v, 0), pairs: pairs.length },
+  };
+}
+
+/** 接觸面焦耳熱：P = G·(φ從屬 − ΣNφ主面)²，一半給從屬節點、一半依形狀函數給主面節點 */
+export function contactHeat(electric, phi, Q) {
+  let P = 0;
+  electric.pairs.forEach((q, i) => {
+    let dphi = phi[q.slave];
+    q.nodes.forEach((n, k) => { dphi -= q.N[k] * phi[n]; });
+    const p = electric.G[i] * dphi * dphi;
+    P += p;
+    Q[q.slave] += 0.5 * p;
+    q.nodes.forEach((n, k) => { Q[n] += 0.5 * p * q.N[k]; });
+  });
+  return P;
+}

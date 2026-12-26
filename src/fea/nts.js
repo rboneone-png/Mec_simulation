@@ -138,7 +138,7 @@ export function createNTS(mesh, opts) {
   const best = new Int32Array(nS).fill(-1);
   const bestXi = new Float64Array(nS * 2);
   let frozen = false, changes = 0, faceLock = false;
-  const out = { fn: new Float64Array(nS), slip: new Uint8Array(nS) };
+  const out_ = { fn: new Float64Array(nS), slip: new Uint8Array(nS) };
 
   /** 投影點到面（目前構形）：回傳 { xi, eta, g, n, dist2 } */
   const P = new Float64Array(2);
@@ -273,7 +273,7 @@ export function createNTS(mesh, opts) {
       let on = bf >= 0 && res.g < 0;
       if (update && !frozen) { if ((on ? 1 : 0) !== active[s]) changes++; active[s] = on ? 1 : 0; }
       else on = on && active[s] === 1;
-      if (!on) { tTrial[3 * s] = tTrial[3 * s + 1] = tTrial[3 * s + 2] = 0; out.fn[s] = 0; out.slip[s] = 0; continue; }
+      if (!on) { tTrial[3 * s] = tTrial[3 * s + 1] = tTrial[3 * s + 2] = 0; out_.fn[s] = 0; out_.slip[s] = 0; continue; }
       best[s] = bf; bestXi[2 * s] = res.xi; bestXi[2 * s + 1] = res.eta;
       const g = res.g, nv = res.n;
       const kN = (penalty * Emin(fPart[bf] === moving ? nodePart[n] : fPart[bf]) * area[n]) / h;
@@ -282,7 +282,7 @@ export function createNTS(mesh, opts) {
       for (let k = 0; k < nfn; k++) { C[k + 1] = -N[k]; Cn[k + 1] = FN[bf * nfn + k]; }
       // 法向力（正值為壓力）
       const fn = -kN * g;
-      out.fn[s] = fn;
+      out_.fn[s] = fn;
       // 切向：步內相對位移增量（投影到切平面）+ 歷史切向力
       const dd = [0, 0, 0];
       for (let k = 0; k <= nfn; k++) { const q = 3 * Cn[k]; for (let d = 0; d < 3; d++) dd[d] += C[k] * (u[q + d] - uStart[q + d]); }
@@ -293,8 +293,8 @@ export function createNTS(mesh, opts) {
       const trN = Math.hypot(tr[0], tr[1], tr[2]);
       const lim = mu * fn;
       let t = tr, kt = kN, that = null;
-      if (trN > lim && trN > 0) { that = tr.map((v) => v / trN); t = that.map((v) => v * lim); kt = (kN * lim) / trN; out.slip[s] = 1; }
-      else out.slip[s] = 0;
+      if (trN > lim && trN > 0) { that = tr.map((v) => v / trN); t = that.map((v) => v * lim); kt = (kN * lim) / trN; out_.slip[s] = 1; }
+      else out_.slip[s] = 0;
       tTrial[3 * s] = t[0]; tTrial[3 * s + 1] = t[1]; tTrial[3 * s + 2] = t[2];
       const fv = [kN * g * nv[0] + t[0], kN * g * nv[1] + t[1], kN * g * nv[2] + t[2]];
       for (let k = 0; k <= nfn; k++) { const q = 3 * Cn[k]; fint[q] += C[k] * fv[0]; fint[q + 1] += C[k] * fv[1]; fint[q + 2] += C[k] * fv[2]; }
@@ -320,9 +320,9 @@ export function createNTS(mesh, opts) {
     const fnode = new Float64Array(nNode);
     let nAct = 0, nSlip = 0, Fn = 0;
     for (let s = 0; s < nS; s++) {
-      if (!active[s] || !(out.fn[s] > 0) || best[s] < 0) continue;
-      nAct++; if (out.slip[s]) nSlip++;
-      const f = out.fn[s];
+      if (!active[s] || !(out_.fn[s] > 0) || best[s] < 0) continue;
+      nAct++; if (out_.slip[s]) nSlip++;
+      const f = out_.fn[s];
       Fn += f;
       fnode[S[s]] += f;
       shape(kind, bestXi[2 * s], bestXi[2 * s + 1], N, Nx, Ny);
@@ -335,5 +335,17 @@ export function createNTS(mesh, opts) {
     return { cp, nAct, nSlip, Fn };
   }
 
-  return { surfaceNodes: S, beginStep, assemble, commit, freeze, lockFaces, summary, nonsymmetric: mu > 0, get changes() { return changes; }, slaves: nS, faces: nF };
+  /** 目前接觸中的配對（熱流耦合用） */
+  function pairs() {
+    const out = [];
+    for (let s = 0; s < nS; s++) {
+      if (!active[s] || !(out_.fn[s] > 0) || best[s] < 0) continue;
+      shape(kind, bestXi[2 * s], bestXi[2 * s + 1], N, Nx, Ny);
+      const f = best[s];
+      out.push({ slave: S[s], nodes: Array.from(FN.subarray(f * nfn, f * nfn + nfn)), N: Array.from(N), fn: out_.fn[s], area: area[S[s]], a: nodePart[S[s]], b: fPart[f] });
+    }
+    return out;
+  }
+
+  return { pairs, surfaceNodes: S, beginStep, assemble, commit, freeze, lockFaces, summary, nonsymmetric: mu > 0, get changes() { return changes; }, slaves: nS, faces: nF };
 }

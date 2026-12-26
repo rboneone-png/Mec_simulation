@@ -683,6 +683,10 @@ function renderThermalResults(r, s, multi) {
       html += `<tr><td>${p.name}</td><td class="num">${fmt(vm)} MPa</td><td class="num">${fmt(s.partMaxU[i])} mm</td><td class="num ${sf < 1 ? 'sf-bad' : sf < 1.5 ? 'sf-mid' : 'sf-ok'}">${sf > 1e4 ? '>9999' : fmt(sf, 3)}</td></tr>`;
     });
   } else if (r.thermal.stress) html += `<tr><td colspan="4" style="color:var(--text-dim);font-size:11px">此時間步未計算熱應力（勾選「每個時間步都算」可全部計算）</td></tr>`;
+  if (r.insertCoupling) {
+    const c = r.insertCoupling;
+    html += `<tr><th colspan="4">插入模擬 → 熱流耦合</th></tr><tr><td colspan="4" style="font-size:12px">最大插入力 ${fmt(c.Fmax)} N・接觸正向力合計 ${fmt(c.F)} N・接觸面積約 ${fmt(c.area)} mm²<br>接觸熱導合計 ${fmt(c.Gthermal, 3)} W/K${c.R !== null ? `<br>接觸電阻 <b>${fmt(c.R, 3)} mΩ</b>（${c.estimated ? '理論估計' : '輸入值'}）${c.P !== undefined ? `・接觸面發熱 ${fmt(c.P, 3)} W` : ''}` : ''}</td></tr>`;
+  }
   if (r.coupling) {
     const c = r.coupling;
     html += `<tr><th colspan="4">結構 → 熱流耦合</th></tr><tr><td colspan="4" style="font-size:12px">結構分析最大 σvm ${fmt(c.maxVM)} MPa${c.pressure ? `<br>接觸壓力：最大 ${fmt(c.pressure.pmax)} MPa、平均 ${fmt(c.pressure.pavg)} MPa（${c.pressure.nodes} 個接觸節點，Ra ${fmt(c.pressure.Ra)} µm）${c.pressure.hc ? `<br>接觸熱導 h_c：${fmt(c.pressure.hc.min)} ～ ${fmt(c.pressure.hc.max)} W/m²K` : ''}` : ''}${c.plastic ? `<br>塑性功發熱：${fmt(c.plastic.E, 4)} J（β = ${fmt(c.plastic.beta)}），${fmt(c.plastic.time)} s 內釋放 → 平均 ${fmt(c.plastic.E / c.plastic.time, 4)} W` : ''}</td></tr>`;
@@ -728,6 +732,7 @@ export function renderAll() {
   document.body.classList.toggle('harm', eig === 'harmonic');
   document.body.classList.toggle('trn', eig === 'transient');
   document.body.classList.toggle('cp-on', $('cpOn').checked);
+  document.body.classList.toggle('ins-on', $('insOn').checked);
   document.body.classList.toggle('ph-on', $('phOn').checked);
   $('eigenNote').textContent = eig === 'modal' ? '求最低的幾個自然頻率與振型（需固定約束；不需負載，負載會被忽略）。振型以最大位移 1 mm 正規化，應力為相對值。' : eig === 'buckling' ? '以目前的負載求線性挫屈負載倍數：臨界負載 = 倍數 × 目前負載（倍數 < 1 表示會挫屈）。' : eig === 'harmonic' ? '目前的負載視為正弦振動的振幅，以模態疊加計算各頻率的穩態振幅（響應點自動取靜力位移最大處），並顯示共振時的變形。模態數越多越準。' : eig === 'transient' ? '目前的負載依時間變化施加（突加、衝擊脈衝…），以 Newmark 平均加速度法逐步積分（線彈性），可看到動態放大與振動衰減。' : '';
   document.body.classList.toggle('sim-insert', isInsert());

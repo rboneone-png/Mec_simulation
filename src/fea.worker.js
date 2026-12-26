@@ -13,9 +13,11 @@ import { ELEMENTS, precomputeGeometry } from './fea/elements.js';
 import { detectInterfaces, applyInterfaces } from './fea/contact.js';
 import { meshSeparately } from './fea/mesh-separate.js';
 import { createNTS } from './fea/nts.js';
+import { contactCoupling, contactHeat } from './fea/insert-couple.js';
 import { solveThermal, buildThermalLoads, interfaceConductance, solveElectric, jouleHeat, volumeHeat } from './fea/thermal.js';
 
 let mesh = null;
+let lastInsert = null; // 最近一次插入模擬（熱流耦合用）
 
 const post = (msg, transfer) => self.postMessage(msg, transfer || []);
 
@@ -58,7 +60,9 @@ self.onmessage = async (e) => {
       post({ id, type: 'done', result });
     } else if (cmd === 'thermal') {
       if (!mesh) throw new Error('請先產生網格');
-      if (mesh.separate) throw new Error('熱流模擬需要一般（共用介面）網格，請重新產生網格');
+      if (data.insert) {
+        if (!lastInsert || lastInsert.mesh !== mesh) throw new Error('請先執行插入模擬，之後不要重新產生網格，再回熱流模擬');
+      } else if (mesh.separate) throw new Error('熱流模擬需要一般（共用介面）網格，請重新產生網格');
       const r = solveThermalJob(data, progress);
       post({ id, type: 'done', result: r }, [...r.steps.flatMap((s) => [s.T.buffer, s.q.buffer, ...(s.u ? [s.u.buffer, s.vm.buffer, s.pe.buffer] : [])]), ...(r.electric ? [r.electric.phi.buffer, r.electric.J.buffer] : [])]);
     } else if (cmd === 'insert') {
@@ -186,6 +190,8 @@ function solveInsertion(data, progress) {
     ...data.setup, loadFactor: 1, steps: I.steps, fixed, F, h,
     drive: { push: Int32Array.from(push), body, d0, d1 }, nts,
   }, progress);
+  // 熱流耦合：保留插入完成時的接觸配對與變形位置
+  lastInsert = pull ? null : { mesh, pairs: nts.pairs(), u: Float64Array.from(r.steps[r.steps.length - 1].u), Fmax: Math.max(0, ...r.steps.map((s) => s.insert?.force || 0)) };
   r.warnings = [...warnings, ...r.warnings];
   r.totalLoad = [0, 0, 0];
   const Fmax = Math.max(0, ...r.steps.map((s) => s.insert?.force || 0));
@@ -247,6 +253,11 @@ function solveThermalJob(data, progress) {
     coupInfo.pressure = { pmax, pavg: pc ? pa / pc : 0, nodes: pc, Ra: C.pressure.Ra || 1.6 };
   }
   // 接觸熱阻：有設定熱導 h_c 的介面拆開節點，以熱導彈簧連接（彈簧 k 取為節點分擔面積）
+  // 插入模擬耦合：零件位置取插入完成時的變形位置，接觸配對提供導電與導熱
+  const ins = data.insert ? (() => {
+    const X = Float64Array.from(mesh.nodes, (x, i) => x + lastInsert.u[i]);
+    return { X, ...contactCoupling(lastInsert.pairs, mats, data.insert) };
+  })() : null;
   const settings = {};
   const pressureIf = new Set();
   for (const I of mesh.interfaces || []) {
@@ -258,7 +269,8 @@ function solveThermalJob(data, progress) {
   }
   if (hcNode && !pressureIf.size) coupInfo.warnings.push('接觸熱導依接觸壓力：結構模擬的零件結合都是「黏合」，沒有接觸壓力可用（請把介面改為接觸／摩擦）');
   const unitMats = mats.map(() => ({ E: 1 }));
-  const { split, work } = splitWork(settings, unitMats, true);
+  const { split, work: work0 } = splitWork(settings, unitMats, true);
+  const work = ins ? { ...work0, nodes: ins.X } : work0;
   let hcStat = null;
   const iface = Object.keys(settings).length
     ? interfaceConductance(mesh, mesh.interfaces, split.copies, (a, b, nodes) => {
@@ -336,10 +348,12 @@ function solveThermalJob(data, progress) {
   };
   const runElectric = (Tn) => {
     const eFac = eFacOf(Tn);
-    const el = solveElectric(mesh, mats.map((m) => m.re), ebcs, (p) => progress({ ...p, stage: `電位場：${p.stage}`, frac: 0.02 }), eFac);
-    const jh = jouleHeat(mesh, el.phi, el.sigma, el.cond, eFac);
+    const emesh = ins ? { type: mesh.type, nodes: ins.X, elems: mesh.elems, elemPart: mesh.elemPart, mapFace: mesh.mapFace } : mesh;
+    const el = solveElectric(emesh, mats.map((m) => m.re), ebcs, (p) => progress({ ...p, stage: `電位場：${p.stage}`, frac: 0.02 }), eFac, ins?.electric || null);
+    const jh = jouleHeat(emesh, el.phi, el.sigma, el.cond, eFac);
     ld.Q.set(Qbase);
     for (let i = 0; i < jh.load.length; i++) ld.Q[split.elems[i]] += jh.load[i];
+    if (ins?.electric) { ins.info.P = contactHeat(ins.electric, el.phi, ld.Q); jh.P += ins.info.P; } // 插入網格未拆節點，索引相同
     const phi = new Float32Array(nTh), J = new Float32Array(nTh);
     for (let i = 0; i < split.elems.length; i++) { phi[split.elems[i]] = el.phi[mesh.elems[i]]; J[split.elems[i]] = jh.J[mesh.elems[i]]; }
     const dV = el.Vfix[1] - el.Vfix[0];
@@ -357,7 +371,7 @@ function solveThermalJob(data, progress) {
     for (let e = 0; e < mesh.elemPart.length; e++) if (el.cond[mesh.elemPart[e]]) for (let k = 0; k < nenT; k++) nodes.add(split.elems[e * nenT + k]);
     sources.push({ name: '焦耳熱（通電）', P: jh.P, nodes, joule: true });
   }
-  const thSetup = { ...data.setup, ...ld, iface };
+  const thSetup = { ...data.setup, ...ld, iface: ins ? ins.thermal : iface };
   let r;
   if (tcoup && !data.setup.transient) {
     // 穩態電熱耦合：電位場 ⇄ 溫度場 反覆計算到溫度收斂
@@ -399,6 +413,12 @@ function solveThermalJob(data, progress) {
   if (electric) r.electric = electric;
   if (split.nodes !== mesh.nodes) r.split = { nodes: Float32Array.from(split.nodes), elems: split.elems, copies: split.copies };
   r.thermal.contacts = iface ? Object.keys(settings).length : 0;
+  if (ins) {
+    r.split = { nodes: Float32Array.from(ins.X), elems: mesh.elems, copies: [] };
+    r.insertCoupling = { ...ins.info, Fmax: lastInsert.Fmax };
+    if (ebcs.length && !ins.electric) r.warnings.push('插入耦合：接觸的兩側不是都能導電，沒有接觸電流（只計接觸導熱）');
+    if (ins.info.estimated) r.warnings.push(`插入耦合：接觸電阻 ${ins.info.R.toPrecision(3)} mΩ 為 Holm 理論估計（不含鍍層、氧化膜），建議以實測值取代`);
+  }
 
   // ---------- 熱應力：以溫度場（相對參考溫度）產生熱應變，線彈性靜力分析 ----------
   if (data.stress) {
