@@ -243,6 +243,8 @@ body:not(.th-stress) .th-stress-only { display: none !important; }
 body:not(.sim-thermal) .thermal-top { display: none !important; }
 .tag.volt { background: color-mix(in srgb, #ffd43b 28%, transparent); color: #ffe58a; }
 body:not(.ins-on) .ins-show { display: none !important; }
+.allow-box { margin-top: 10px; font-size: 12px; }
+.allow-box summary { cursor: pointer; font-weight: 600; margin-bottom: 6px; }
 .tag.wire { background: color-mix(in srgb, #d98c4a 28%, transparent); color: #f0c097; }
 .tag.curr { background: color-mix(in srgb, #ff6b6b 28%, transparent); color: #ffb3b3; }
 

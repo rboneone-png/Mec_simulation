@@ -46,7 +46,7 @@ jobs:
       - run: npx playwright install chromium
         timeout-minutes: 8
       - run: npm run e2e
-        timeout-minutes: 15
+        timeout-minutes: 20
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

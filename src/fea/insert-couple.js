@@ -17,7 +17,11 @@ function couple(pairs, G) {
 /**
  * mats：零件材料 [{ re [Ω·m], k [W/mK], sy [MPa] }]；opts：{ R: 實測接觸電阻 [mΩ]（null = 估計）, Ra [µm] }
  */
-export function contactCoupling(pairs, mats, opts = {}) {
+export function contactCoupling(pairs0, mats, opts = {}) {
+  // 老化（應力鬆弛）：接觸力隨 log(時間) 下降，1000 h 保持率 = r1000 %；實測接觸電阻依 F^-1/2 放大
+  const hours = opts.hours > 1 ? opts.hours : 0, r1000 = Math.min(100, Math.max(1, opts.r1000 || 85)) / 100;
+  const retention = hours ? Math.max(0.1, 1 - (1 - r1000) * (Math.log10(hours) / 3)) : 1;
+  const pairs = retention < 1 ? pairs0.map((q) => ({ ...q, fn: q.fn * retention })) : pairs0;
   const conductive = (p) => mats[p].re > 0 && mats[p].re < 1e-2;
   const F = pairs.reduce((s, q) => s + q.fn, 0);
   if (!(F > 0)) throw new Error('插入完成位置沒有接觸：無法耦合（請確認插入模擬的行程與干涉量）');
@@ -26,7 +30,7 @@ export function contactCoupling(pairs, mats, opts = {}) {
   const elec = pairs.filter((q) => conductive(q.a) && conductive(q.b));
   let R = null, Ge = [], Fe = elec.reduce((s, q) => s + q.fn, 0), estimated = false;
   if (Fe > 0) {
-    if (opts.R > 0) R = opts.R * 1e-3;
+    if (opts.R > 0) R = (opts.R * 1e-3) / Math.sqrt(retention);
     else {
       estimated = true;
       const q = elec[0], rho = ((mats[q.a].re + mats[q.b].re) / 2) * 1000; // Ω·mm
@@ -47,7 +51,7 @@ export function contactCoupling(pairs, mats, opts = {}) {
   return {
     thermal: couple(pairs, Gt),
     electric: Fe > 0 ? { ...couple(elec, Ge), pairs: elec, G: Ge } : null,
-    info: { F, area, R: R === null ? null : R * 1000, estimated, Gthermal: Gt.reduce((a, v) => a + v, 0), pairs: pairs.length },
+    info: { retention, hours, F, area, R: R === null ? null : R * 1000, estimated, Gthermal: Gt.reduce((a, v) => a + v, 0), pairs: pairs.length },
   };
 }
 

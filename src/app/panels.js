@@ -257,8 +257,9 @@ function renderBcEditor() {
       ${num('wI', '每條電流 [A]（自發熱）', bc.wI, 'placeholder="取同面的電流邊界" min="0"')}${num('Tinf', '環境溫度 [°C]', bc.Tinf ?? 25)}
       <label>電線另一端<select data-th="wEnd"><option value="open" ${bc.wEnd !== 'fixed' ? 'selected' : ''}>懸空／很長</option><option value="fixed" ${bc.wEnd === 'fixed' ? 'selected' : ''}>接到固定溫度（電源端子、治具）</option></select></label>
       ${bc.wEnd === 'fixed' ? num('wTe', '另一端溫度 [°C]', bc.wTe ?? 25) : ''}
+      <label class="check full"><input type="checkbox" data-th="wb" ${bc.wb ? 'checked' : ''}> 線束（多條綁在一起，散熱較差）</label>
       <div class="full" style="font-size:11px;color:var(--text)">${info}</div>
-      <div class="full" style="font-size:11px;color:var(--text-dim)">點選接線的端子面。電線以一維散熱解析解代替（水平、靜止空氣、各線互不影響）；通電的焦耳熱仍請在同一面設「電流」。線束或強制風冷時請自行評估。</div></div>`;
+      <div class="full" style="font-size:11px;color:var(--text-dim)">點選接線的端子面。電線以一維散熱解析解代替（水平、靜止空氣；勾「線束」時以等效外徑估算互相加熱）；通電的焦耳熱仍請在同一面設「電流」。線束或強制風冷時請自行評估。</div></div>`;
   } else if (bc.type === 'rad') {
     html += `<div class="grid2" style="margin-top:8px"><label>放射率 ε（0–1）<input type="number" step="0.01" min="0" max="1" data-th="eps" value="${bc.eps}"></label><label>環境溫度 T∞ [°C]<input type="number" step="any" data-th="Tinf" value="${bc.Tinf}"></label>
       <label class="check full"><input type="checkbox" data-th="allExt" ${bc.allExt ? 'checked' : ''}> 套用到所有外表面（不需選面，已設固定溫度／熱流入的面除外）</label>
@@ -270,6 +271,7 @@ function renderBcEditor() {
     html += `<div class="grid2" style="margin-top:8px"><label class="full">對流係數 h<select data-th="hmode"><option value="manual" ${hm === 'manual' ? 'selected' : ''}>直接輸入 h</option><option value="nat" ${hm === 'nat' ? 'selected' : ''}>自動：空氣自然對流（依面方向、尺寸、溫差）</option><option value="forced" ${hm === 'forced' ? 'selected' : ''}>自動：空氣強制對流（輸入風速，例如風扇）</option></select></label>
       ${bc.forced ? `<label>風速 [m/s]<input type="number" step="any" min="0" data-th="vel" value="${bc.vel ?? 2}"></label><label>流動方向長度 L [mm]（0 = 取面的尺寸）<input type="number" step="any" min="0" data-th="Lc" value="${bc.Lc ?? 0}"></label><label>環境溫度 T∞ [°C]<input type="number" step="any" data-th="Tinf" value="${bc.Tinf}"></label>
       <div class="full" style="font-size:11px;color:var(--text-dim)">平板強制對流：層流（Re &lt; 5×10⁵）Nu = 0.664·Re^½·Pr^⅓，紊流 Nu = (0.037·Re^0.8 − 871)·Pr^⅓；Re = v·L/ν（空氣）。風扇出口典型 1～5 m/s。</div>` : bc.auto ? `<label>重力方向<select data-th="gdir">${[['z-', '−Z'], ['y-', '−Y'], ['x-', '−X'], ['z+', '+Z'], ['y+', '+Y'], ['x+', '+X']].map(([v, l]) => `<option value="${v}" ${gd === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : `<label>對流係數 h [W/m²·K]<input type="number" step="any" min="0" data-th="h" value="${bc.h}"></label>`}<label>環境溫度 T∞ [°C]<input type="number" step="any" data-th="Tinf" value="${bc.Tinf}"></label>
+      ${bc.cableH ? '<div class="full" style="font-size:11px;color:var(--warn)">多芯導線：h 依目前電流自動估算（改電流後執行時更新）；直接修改 h 即改用固定值。</div>' : ''}
       ${bc.auto && !bc.forced ? '<div class="full" style="font-size:11px;color:var(--text-dim)">Nu = C·Ra^¼（層流）：垂直面 C = 0.59（L = 高度）、朝上熱面 0.54、朝下 0.27（L ≈ √A/4）；h 隨溫差變化，以迭代求解。</div>' : ''}
       <label class="check full"><input type="checkbox" data-th="allExt" ${bc.allExt ? 'checked' : ''}> 套用到所有外表面（不需選面，已設固定溫度／熱流入的面除外）</label>
       <select class="full" data-hp><option value="">h 參考值…</option><option value="5">自然對流（空氣，靜止）：5</option><option value="10">自然對流（空氣）：10</option><option value="25">強制對流（空氣，風扇）：25</option><option value="100">強制對流（空氣，高風速）：100</option><option value="500">自然對流（水）：500</option><option value="3000">強制對流（水）：3000</option></select></div>`;
@@ -311,6 +313,7 @@ function renderBcEditor() {
     const k = inp.dataset.th;
     inp.onchange = () => {
       if (k === 'hmode') { bc.auto = inp.value === 'nat'; bc.forced = inp.value === 'forced'; changedBc(); renderBcs(); return; }
+      if (k === 'h') bc.cableH = false;
       bc[k] = inp.type === 'checkbox' ? inp.checked : k === 'mode' || k === 'eform' || k === 'gdir' || k === 'bmode' || k === 'wEnd' ? inp.value : k === 'wI' && inp.value === '' ? null : +inp.value || 0;
       changedBc();
       if (['mode', 'allExt', 'eform', 'V', 'I', 'R', 'eta', 'auto', 'bmode', 'bd', 'bmass', 'bref'].includes(k) || bc.type === 'wire') renderBcs();
@@ -324,7 +327,7 @@ function renderBcEditor() {
     bc.prof = pr; changedBc(); if (k === 'type') renderBcEditor();
   };
   const hp = ed.querySelector('[data-hp]');
-  if (hp) hp.onchange = () => { if (hp.value) { bc.h = +hp.value; changedBc(); renderBcs(); } };
+  if (hp) hp.onchange = () => { if (hp.value) { bc.cableH = false; bc.h = +hp.value; changedBc(); renderBcs(); } };
   const ep = ed.querySelector('[data-ep]');
   if (ep) ep.onchange = () => { if (ep.value) { bc.eps = +ep.value; changedBc(); renderBcs(); } };
   for (const cb of ed.querySelectorAll('[data-dir]'))
@@ -685,7 +688,7 @@ function renderThermalResults(r, s, multi) {
   } else if (r.thermal.stress) html += `<tr><td colspan="4" style="color:var(--text-dim);font-size:11px">此時間步未計算熱應力（勾選「每個時間步都算」可全部計算）</td></tr>`;
   if (r.insertCoupling) {
     const c = r.insertCoupling;
-    html += `<tr><th colspan="4">插入模擬 → 熱流耦合</th></tr><tr><td colspan="4" style="font-size:12px">最大插入力 ${fmt(c.Fmax)} N・接觸正向力合計 ${fmt(c.F)} N・接觸面積約 ${fmt(c.area)} mm²<br>接觸熱導合計 ${fmt(c.Gthermal, 3)} W/K${c.R !== null ? `<br>接觸電阻 <b>${fmt(c.R, 3)} mΩ</b>（${c.estimated ? '理論估計' : '輸入值'}）${c.P !== undefined ? `・接觸面發熱 ${fmt(c.P, 3)} W` : ''}` : ''}</td></tr>`;
+    html += `<tr><th colspan="4">插入模擬 → 熱流耦合</th></tr><tr><td colspan="4" style="font-size:12px">最大插入力 ${fmt(c.Fmax)} N・接觸正向力合計 ${fmt(c.F)} N・接觸面積約 ${fmt(c.area)} mm²<br>接觸熱導合計 ${fmt(c.Gthermal, 3)} W/K${c.hours ? `<br>使用 ${fmt(c.hours)} h 後：接觸力剩 <b>${fmt(c.retention * 100, 3)}%</b>（應力鬆弛估計）` : ''}${c.R !== null ? `<br>接觸電阻 <b>${fmt(c.R, 3)} mΩ</b>（${c.estimated ? '理論估計' : '輸入值'}）${c.P !== undefined ? `・接觸面發熱 ${fmt(c.P, 3)} W` : ''}` : ''}</td></tr>`;
   }
   if (r.coupling) {
     const c = r.coupling;
@@ -733,6 +736,9 @@ export function renderAll() {
   document.body.classList.toggle('trn', eig === 'transient');
   document.body.classList.toggle('cp-on', $('cpOn').checked);
   document.body.classList.toggle('ins-on', $('insOn').checked);
+  const ap = $('allowPart'), sel = ap.value;
+  ap.innerHTML = '<option value="-1">整個模型</option>' + state.parts.map((p, i) => `<option value="${i}">${p.name}</option>`).join('');
+  ap.value = sel !== '' && +sel < state.parts.length ? sel : '-1';
   document.body.classList.toggle('ph-on', $('phOn').checked);
   $('eigenNote').textContent = eig === 'modal' ? '求最低的幾個自然頻率與振型（需固定約束；不需負載，負載會被忽略）。振型以最大位移 1 mm 正規化，應力為相對值。' : eig === 'buckling' ? '以目前的負載求線性挫屈負載倍數：臨界負載 = 倍數 × 目前負載（倍數 < 1 表示會挫屈）。' : eig === 'harmonic' ? '目前的負載視為正弦振動的振幅，以模態疊加計算各頻率的穩態振幅（響應點自動取靜力位移最大處），並顯示共振時的變形。模態數越多越準。' : eig === 'transient' ? '目前的負載依時間變化施加（突加、衝擊脈衝…），以 Newmark 平均加速度法逐步積分（線彈性），可看到動態放大與振動衰減。' : '';
   document.body.classList.toggle('sim-insert', isInsert());

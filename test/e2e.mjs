@@ -93,6 +93,23 @@ try {
   await run();
   ok(await pg.evaluate(() => window.mecsim.state.results.steps.at(-1).Tmax > 30), '多芯導線專案存檔、重開、重算');
 
+  // 導線改電流 → h 自動更新；允許電流
+  const h0 = await pg.evaluate(() => window.mecsim.state.bcs.find((b) => b.cableH).h);
+  await pg.evaluate(() => { const s = window.mecsim.state; const c = s.bcs.find((b) => b.type === 'curr'); c.Ic *= 2; window.mecsim.renderAll(); });
+  await run();
+  const h1 = await pg.evaluate(() => window.mecsim.state.bcs.find((b) => b.cableH).h);
+  ok(h1 > h0 * 1.05, '多芯導線改電流後 h 自動更新', `${h0} → ${h1} W/m²K`);
+  await pg.click('.allow-box summary');
+  await pg.fill('#allowT', '70');
+  await pg.click('#btnAllow');
+  await pg.waitForSelector('#allowApply', { timeout: 300000 });
+  const info = await pg.$eval('#allowOut', (e) => e.innerText);
+  await pg.click('#allowApply');
+  await pg.waitForTimeout(500);
+  await pg.waitForFunction(() => window.mecsim.state.results?.thermal && !window.mecsim.state.results.stale && !document.querySelector('#btnRun').disabled, null, { timeout: 300000 });
+  const Tm = await pg.evaluate(() => window.mecsim.state.results.steps.at(-1).Tmax);
+  ok(Math.abs(Tm - 70) < 1.5, '允許電流（套用後最高溫 = 上限 70 °C）', `${Tm.toFixed(2)} °C｜${info.split('\n')[0]}`);
+
   // 虛擬接線：通電示範的銅排端子面接一條電線
   await pg.click('#btnDemoElec');
   await pg.waitForFunction(() => window.mecsim.state.parts.length === 1 && window.mecsim.state.bcs.some((b) => b.type === 'curr'), null, { timeout: 90000 });
@@ -118,7 +135,7 @@ try {
   await pg.evaluate(() => {
     const m = window.mecsim, s = m.state, C = m.viewer.camera.position.constructor;
     const pin = s.parts.find((p) => p.name.includes('鋼銷')), hub = s.parts.find((p) => p !== pin);
-    hub.material = { ...s.parts[0].material, key: 'c2600', name: '黃銅', E: 110000, nu: 0.34, sy: 125, rho: 8530, k: 120, cp: 375, re: 6.2e-8, are: 0, by: 0 };
+    hub.material = { ...hub.material, k: 120, re: 6.2e-8, are: 0 }; // 只改熱電性質（不影響插入結果）
     pin.material = { ...pin.material, re: 1.6e-7, are: 0 };
     const face = (p, z) => `${p.id}:${m.findFace(p, new C(0, 0, z))}`;
     const base = { vector: [0, 0, 0], p: 0, dirs: [true, true, true], h: 10, Tinf: 25, eps: 0.9 };
@@ -137,7 +154,23 @@ try {
   await run();
   const est = await pg.evaluate(() => window.mecsim.state.results.insertCoupling);
   ok(est?.estimated && est.R > 0 && est.R < 5, '接觸電阻理論估計', est ? `${est.R.toPrecision(3)} mΩ` : '');
+  // 老化：使用 10000 h 後接觸力下降、接觸電阻上升
+  await pg.fill('#insR', '5');
+  await pg.fill('#insHours', '10000');
+  await run();
+  const aged = await pg.evaluate(() => window.mecsim.state.results.insertCoupling);
+  ok(Math.abs(aged.retention - 0.8) < 0.01 && Math.abs(aged.R - 5 / Math.sqrt(0.8)) < 0.01 && Math.abs(aged.P - 0.5 / Math.sqrt(0.8)) < 0.02, '端子老化（接觸力鬆弛 → 電阻與發熱上升）', `保持率 ${(aged.retention * 100).toFixed(0)}%、R ${aged.R.toFixed(2)} mΩ`);
+  await pg.fill('#insHours', '');
+  // 存檔 → 清除 → 開啟 → 不重跑插入即可做耦合
+  const ip = await download(async () => { await pg.click('#btnSave'); await pg.locator('.modal:not([hidden]) button[type=submit], .modal:not([hidden]) .btn.primary').first().click(); });
+  await pg.click('#btnClear');
+  await pg.setInputFiles('#fileProj', ip.file);
+  await pg.waitForFunction(() => window.mecsim.state.parts.length === 2 && window.mecsim.state.insertData, null, { timeout: 90000 });
+  await run();
+  const re = await pg.evaluate(() => window.mecsim.state.results.insertCoupling);
+  ok(re && Math.abs(re.P - 0.5) < 0.02, '重開專案後直接做插入熱流耦合', re ? `接觸發熱 ${re.P.toFixed(3)} W` : '');
   await pg.uncheck('#insOn');
+
 
   // 主題、說明、手機版面
   await pg.click('#btnTheme');

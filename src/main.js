@@ -181,7 +181,7 @@ function addFile(name, bytes, parts) {
 
 export function clearAll() {
   fea.reset(new Error('已清除'));
-  Object.assign(state, { files: [], parts: [], bcs: [], activeBcId: null, selectedPartId: null, results: null, contacts: {}, contactMu: {}, thContacts: {}, sensor: null, sensorPick: false });
+  Object.assign(state, { files: [], parts: [], bcs: [], activeBcId: null, selectedPartId: null, results: null, contacts: {}, contactMu: {}, thContacts: {}, sensor: null, sensorPick: false, insertData: null });
   cases.length = 0;
   refCheck.set([]);
   viewer.setParts([]);
@@ -867,7 +867,7 @@ function linearOK() {
 /** 網格是否需依目前分析重建（局部加密改變、HEX8I 用在非線性分析） */
 export const meshStale = () => !state.mesh || state.mesh.separate || state.mesh.restored || refineKey() !== state.mesh.refineKey || (state.mesh.incompatible && !linearOK());
 /** 目前模型是多芯導線產生器建立時，回傳規格參數（否則 null） */
-function cableSpec() {
+export function cableSpec() {
   const f = (p) => state.files[p.fileIdx];
   const own = state.parts.filter((p) => /\.cable\.json$/i.test(f(p)?.name || ''));
   if (!own.length) return null;
@@ -879,11 +879,11 @@ function cableSpec() {
 }
 
 /** 網格產生的資料（與畫面狀態相同的設定）；quiet 時不寫紀錄 */
-export async function meshPayload(quiet = false) {
+export async function meshPayload(quiet = false, opts = {}) {
   const log2 = quiet ? () => {} : log;
   const cable = cableSpec();
   if (cable) return { method: 'cable', size: +$('meshSize').value || cableMeshSize(cable), separate: false, parts: [], cable };
-  const separate = isInsert();
+  const separate = opts.separate ?? isInsert();
   const refine = state.bcs.filter((b) => b.type === 'refine' && b.faces.size && b.hr > 0).map((b) => {
     const soups = [...b.faces].map((k) => { const [pid, fid] = k.split(':').map(Number); return faceSoup(partById(pid), fid); });
     const soup = new Float32Array(soups.reduce((a, x) => a + x.length, 0));
@@ -894,10 +894,10 @@ export async function meshPayload(quiet = false) {
   if (bz) { refine.push({ soup: bz.soup, size: bz.size, radius: bz.radius }); log2(`球擊撞擊點自動加密：Hertz 接觸半徑約 ${fmt(bz.a, 3)} mm → 元素 ${fmt(bz.size, 3)} mm、範圍半徑 ${fmt(bz.radius, 3)} mm`); }
   // 插入／拔出模擬固定用 TET10：表面貼合 CAD（< 0.001 mm），貼體六面體的品質鬆弛會造成大於干涉量的表面誤差
   // 依特徵自動調整網格密度：先在主執行緒偵測需要加密的特徵
-  const size0 = +$('meshSize').value || autoMeshSize();
+  const size0 = opts.size || +$('meshSize').value || autoMeshSize();
   const autoOn = $('autoMesh').checked;
   // 熱流只依曲率加密（薄壁、小面對溫度場影響小）；結構另加薄壁（彎曲需厚度方向 2 層）與小特徵
-  const autoOpts = isThermal() ? { thickness: false, small: false } : {};
+  const autoOpts = isThermal() && !opts.separate ? { thickness: false, small: false } : {};
   const autoZones = autoOn ? autoSizing(state.parts.map((p) => ({ positions: p.basePositions, faceOfTri: p.faceOfTri, bbox: p.bbox })), size0, autoOpts) : [];
   // 薄壁件（無需曲率加密）：維持六面體，元素尺寸取壁厚（HEX20 厚度方向 1 層即可準確承受彎曲，元素數遠少於四面體）
   const hexPick = $('meshMethod').value !== 'tet';
@@ -909,7 +909,7 @@ export async function meshPayload(quiet = false) {
   if (thinHex) log2(`偵測到薄壁（最薄約 ${fmt(autoZones.tMin, 3)} mm）：使用 ${{ hex8: 'HEX8', hex8i: 'HEX8I 實體殼', hex20: 'HEX20' }[method] || method}，元素尺寸 ${fmt(Math.min(size0, 0.95 * autoZones.tMin), 3)} mm（厚度方向 1 層）`, 'w');
   if (refine.length && !separate && $('meshMethod').value !== 'tet') log2('有局部加密：改用 TET10 四面體網格', 'w');
   else if (autoZones.length && !thinHex && !separate && $('meshMethod').value !== 'tet') log2(`偵測到需要加密的特徵（${[...new Set(autoZones.flatMap((z) => z.label.split('、')))].join('、')}）：改用 TET10 四面體網格並自動加密（可取消勾選「依產品特徵自動調整網格密度」）`, 'w');
-  const size = thinHex ? Math.min(size0, 0.95 * autoZones.tMin) : +$('meshSize').value || autoMeshSize();
+  const size = thinHex ? Math.min(size0, 0.95 * autoZones.tMin) : size0;
   let parts = state.parts.map((p) => ({ name: p.name, bbox: p.bbox, positions: p.basePositions, faceOfTri: p.faceOfTri }));
   if (separate) {
     // 插入模擬：以高精度三角化產生網格（干涉量常小於一般三角化的弦高誤差）
@@ -1418,7 +1418,7 @@ $('matRe').onchange = (e) => {
 $('btnMesh').onclick = meshOnly;
 $('btnRun').onclick = runSimulation;
 $('autoMesh').addEventListener('change', () => { clearMesh(); renderAll(); });
-for (const id of ['insOn', 'insR', 'insRa', 'cpOn', 'phOn', 'cpRa', 'phTime', 'phBeta', 'tetMod', 'nlgeom', 'dropH', 'dropDir', 'dropMu', 'impTime', 'impPlastic', 'dropAx', 'dropAy', 'dropGround', 'groundK', 'groundT', 'groundZ', 'impRate', 'impMs', 'impNl', 'impGc', 'impAms', 'impCfc', 'hardening', 'loadPath', 'nlTemp']) $(id).addEventListener('change', () => { invalidateResults(); renderAll(); });
+for (const id of ['insOn', 'insR', 'insRa', 'insHours', 'insRet', 'cpOn', 'phOn', 'cpRa', 'phTime', 'phBeta', 'tetMod', 'nlgeom', 'dropH', 'dropDir', 'dropMu', 'impTime', 'impPlastic', 'dropAx', 'dropAy', 'dropGround', 'groundK', 'groundT', 'groundZ', 'impRate', 'impMs', 'impNl', 'impGc', 'impAms', 'impCfc', 'hardening', 'loadPath', 'nlTemp']) $(id).addEventListener('change', () => { invalidateResults(); renderAll(); });
 
 // compare：見 app/compare.js
 initCompare();

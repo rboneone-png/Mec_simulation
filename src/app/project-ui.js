@@ -50,7 +50,7 @@ function currentSettings() {
     refs: refCheck.get(), sensor: state.sensor && partIndex(state.sensor.partId) >= 0 ? { part: partIndex(state.sensor.partId), point: state.sensor.point } : null, loadFactor: $('loadFactor').value, nlTemp: $('nlTemp').value, nSteps: $('nSteps').value, tol: $('tol').value, bands: $('bands').value,
     page: state.page, insertion: getInsertionState(),
     ins3: { ...state.ins3, part: partIndex(state.ins3.partId) },
-    thermal: { type: $('thType').value, T0: $('thT0').value, time: $('thTime').value, steps: $('thSteps').value, stress: $('thStress').checked, Tref: $('thTref').value, stressAll: $('thStressAll').checked, plastic: $('thPlastic').checked, insOn: $('insOn').checked, insR: $('insR').value, insRa: $('insRa').value, cpOn: $('cpOn').checked, cpRa: $('cpRa').value, phOn: $('phOn').checked, phTime: $('phTime').value, phBeta: $('phBeta').value },
+    thermal: { type: $('thType').value, T0: $('thT0').value, time: $('thTime').value, steps: $('thSteps').value, stress: $('thStress').checked, Tref: $('thTref').value, stressAll: $('thStressAll').checked, plastic: $('thPlastic').checked, insOn: $('insOn').checked, insR: $('insR').value, insRa: $('insRa').value, insHours: $('insHours').value, insRet: $('insRet').value, allowT: $('allowT').value, cpOn: $('cpOn').checked, cpRa: $('cpRa').value, phOn: $('phOn').checked, phTime: $('phTime').value, phBeta: $('phBeta').value },
   };
 }
 
@@ -65,10 +65,10 @@ async function analysisPayload() {
     name: c.name, page: c.page, step: c.step, sum: c.sum, desc: c.desc,
     ...(c.mesh === state.mesh && c.R ? (valid && c.R === R ? { cur: true } : { results: stripRes(c.R) }) : {}),
   }));
-  if (!state.mesh || (!valid && !caseList.some((c) => c.cur || c.results))) return caseList.length ? packData({ cases: caseList }) : null;
+  if (!state.mesh || (!valid && !caseList.some((c) => c.cur || c.results))) return caseList.length || state.insertData ? packData({ cases: caseList, insertData: state.insertData || null }) : null;
   const { resultMeshes, wireNodes, wireParts, restored, ...mesh } = state.mesh;
   return packData({
-    mesh, results: valid ? stripRes(R) : null, cases: caseList,
+    mesh, results: valid ? stripRes(R) : null, cases: caseList, insertData: state.insertData || null,
     ui: {
       step: state.step, resultType: state.resultType, deformScale: state.deformScale, animType: $('animType').value,
       secOn: $('secOn').checked, secAxis: state.secAxis, secPos: $('secPos').value, secFlip: $('secFlip').checked,
@@ -101,6 +101,7 @@ export async function saveProject() {
 /** 由專案檔還原網格與結果，回傳是否成功 */
 async function restoreAnalysis(pk) {
   const A = await unpackData(pk);
+  state.insertData = A.insertData || null;
   if (A.mesh && A.mesh.display.length !== state.parts.length) throw new Error('零件數與結果不符');
   if (A.mesh) installMesh({ ...A.mesh, restored: true });
   if (A.results) state.results = { ...A.results, page: A.results.page || 'fea', stale: false, view: buildResultView(A.results) };
@@ -153,7 +154,7 @@ export async function openProject(file) {
   const id = (i) => ordered[i]?.id;
   state.bcs = P.bcs.map((b) => ({
     id: newBcId(), type: b.type, name: b.name, dirs: b.dirs || [true, true, true], vector: b.vector || [0, 0, 0], p: b.p ?? 0,
-    wA: b.wA ?? 0.823, wt: b.wt ?? 0.4, wk: b.wk ?? 0.16, wn: b.wn ?? 1, wL: b.wL ?? 1000, wI: b.wI ?? null, wEnd: b.wEnd || 'open', wTe: b.wTe ?? 25,
+    wA: b.wA ?? 0.823, wt: b.wt ?? 0.4, wk: b.wk ?? 0.16, wn: b.wn ?? 1, wL: b.wL ?? 1000, wI: b.wI ?? null, wEnd: b.wEnd || 'open', wTe: b.wTe ?? 25, wb: !!b.wb, cableH: !!b.cableH,
     T: b.T ?? 25, mode: b.mode || 'power', P: b.P ?? 10, qf: b.qf ?? 10000, h: b.h ?? 10, Tinf: b.Tinf ?? 25, eps: b.eps ?? 0.9, allExt: !!b.allExt, dvec: b.dvec || [0, 0, 0], Tq: b.Tq ?? 10, axisMode: b.axisMode || 'auto', prof: b.prof || { type: 'const' }, auto: !!b.auto, forced: !!b.forced, vel: b.vel ?? 2, Lc: b.Lc ?? 0, gdir: b.gdir || 'z-', hr: b.hr ?? 1, hrr: b.hrr ?? 0, bref: b.bref ?? true, brl: b.brl ?? 3, bd: b.bd ?? 50, bh: b.bh ?? 500, bv: b.bv ?? 3, bmode: b.bmode || 'h', bmass: b.bmass || 0, gacc: b.gacc || [0, 0, -1], rpm: b.rpm ?? 3000, cen: b.cen || [0, 0, 0], Fb: b.Fb ?? 10000, Vv: b.Vv ?? 0, Ic: b.Ic ?? 10, V: b.V ?? 12, I: b.I ?? 1, R: b.R ?? 1, eform: b.eform || 'VI', eta: b.eta ?? 100,
     faces: new Set(b.faces.filter(([pi]) => id(pi) !== undefined).map(([pi, fid]) => `${id(pi)}:${fid}`)),
   }));
@@ -180,7 +181,7 @@ export async function openProject(file) {
   if (S.dyn) { $('dynZeta').value = S.dyn.zeta ?? 2; $('hFmin').value = S.dyn.fmin ?? 0; $('hFmax').value = S.dyn.fmax ?? ''; $('trProf').value = S.dyn.prof || 'step'; $('trTd').value = S.dyn.td ?? ''; $('trTime').value = S.dyn.time ?? ''; $('trSteps').value = S.dyn.steps ?? 300; $('nModes').value = S.dyn.nModes ?? 6; }
   if (S.autoMesh !== undefined) $('autoMesh').checked = !!S.autoMesh;
   if (S.insertion) setInsertionState(S.insertion);
-  if (S.thermal) { $('thType').value = S.thermal.type || 'steady'; $('thT0').value = S.thermal.T0 ?? 25; $('thTime').value = S.thermal.time ?? 600; $('thSteps').value = S.thermal.steps ?? 30; $('thStress').checked = !!S.thermal.stress; $('thTref').value = S.thermal.Tref ?? 25; $('thStressAll').checked = !!S.thermal.stressAll; $('thPlastic').checked = !!S.thermal.plastic; $('cpOn').checked = !!S.thermal.cpOn; $('insOn').checked = !!S.thermal.insOn; $('insR').value = S.thermal.insR ?? ''; $('insRa').value = S.thermal.insRa ?? 1.6; $('cpRa').value = S.thermal.cpRa ?? 1.6; $('phOn').checked = !!S.thermal.phOn; $('phTime').value = S.thermal.phTime ?? 1; $('phBeta').value = S.thermal.phBeta ?? 0.9; }
+  if (S.thermal) { $('thType').value = S.thermal.type || 'steady'; $('thT0').value = S.thermal.T0 ?? 25; $('thTime').value = S.thermal.time ?? 600; $('thSteps').value = S.thermal.steps ?? 30; $('thStress').checked = !!S.thermal.stress; $('thTref').value = S.thermal.Tref ?? 25; $('thStressAll').checked = !!S.thermal.stressAll; $('thPlastic').checked = !!S.thermal.plastic; $('cpOn').checked = !!S.thermal.cpOn; $('insOn').checked = !!S.thermal.insOn; $('insR').value = S.thermal.insR ?? ''; $('insRa').value = S.thermal.insRa ?? 1.6; $('insHours').value = S.thermal.insHours ?? ''; $('insRet').value = S.thermal.insRet ?? 85; $('allowT').value = S.thermal.allowT ?? 70; $('cpRa').value = S.thermal.cpRa ?? 1.6; $('phOn').checked = !!S.thermal.phOn; $('phTime').value = S.thermal.phTime ?? 1; $('phBeta').value = S.thermal.phBeta ?? 0.9; }
   if (S.ins3) { const { part, ...rest } = S.ins3; Object.assign(state.ins3, rest, { partId: ordered[part]?.id ?? null }); }
   if (S.page) setPage(S.page);
   $('projName').value = P.name || file.name.replace(/\.[^.]+$/, '');

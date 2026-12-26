@@ -28,7 +28,7 @@ async function build(q) {
   const keys = (list, face) => new Set(list.map((p) => `${p.id}:${face}`));
   add({ type: 'volt', name: '各芯一端接地 0 V', faces: keys(conductors, 0) });
   add({ type: 'curr', name: `通電 ${q.loaded} 芯 × ${fmt(q.current)} A`, Ic: q.loaded * q.current, faces: keys(conductors.slice(0, q.loaded), 1) });
-  add({ type: 'conv', name: `外被自然對流（h 依 ${fmt(q.current)} A 估算）`, h: q.h || s.h, faces: keys([sheath], 2) });
+  add({ type: 'conv', name: `外被自然對流（h 依 ${fmt(q.current)} A 估算）`, h: q.h || s.h, cableH: !q.h, faces: keys([sheath], 2) });
   if (q.eps > 0) add({ type: 'rad', name: `外被熱輻射 ε = ${fmt(q.eps)}`, faces: keys([sheath], 2) });
   $('thType').value = 'steady';
   $('thStress').checked = false;
