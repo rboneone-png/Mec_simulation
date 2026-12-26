@@ -113,6 +113,10 @@
       </section>
 
       <section>
+        <details class="thermal-only guide">
+          <summary>端子／導線分析引導</summary>
+          <div id="guideBox"></div>
+        </details>
         <h3>邊界條件</h3>
         <div class="btn-row">
           <button class="btn sm mech-only th-stress-show" data-add="fixed">＋ 固定約束</button>
@@ -250,6 +254,10 @@
           </div>
           <div class="btn-row" style="margin-top:6px"><button id="btnAllow" type="button" class="btn sm">計算允許電流</button></div>
           <div id="allowOut" style="font-size:12px"></div>
+          <div class="ins-show">
+            <div class="btn-row" style="margin-top:6px"><button id="btnAge" type="button" class="btn sm" title="用上面的「使用時數」比較新品與老化後的溫度、接觸電阻與允許電流">新品／老化比較</button></div>
+            <div id="ageOut" style="font-size:12px"></div>
+          </div>
         </details>
       </section>
 

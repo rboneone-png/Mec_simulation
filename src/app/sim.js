@@ -1,3 +1,4 @@
+import { thermalKey } from './thermal-report.js';
 import { cableSurface } from '../cable.js';
 import { wireEquivalent } from '../wire.js';
 // 由 main.js 拆出；initSim() 需在 main.js 原位置呼叫（綁定事件、建立狀態）
@@ -69,7 +70,9 @@ export function thermalPayload(th, insOn, scale = 1) {
         const wp = wireParams(b);
         const w = wireEquivalent({ ...wp, current: wp.current * scale });
         const area = [...b.faces].reduce((a, k) => { const [pid, fid] = k.split(':').map(Number); return a + faceInfo(faceSoup(partById(pid), fid)).area; }, 0) * 1e-6;
-        return { ...base, type: 'conv', h: w.G / area, Tinf: w.Teq, auto: false, forced: false, wire: { name: b.name, G: w.G, Teq: w.Teq } };
+        const amps = wp.current * scale;
+        const desc = `${wp.n} 條 ${wp.area} mm²、長 ${wp.length} mm、${+amps.toFixed(2)} A／條、${wp.end === 'fixed' ? `另一端 ${wp.Tend} °C` : '另一端懸空'}${wp.bundle && wp.n > 1 ? '、線束' : ''}`;
+        return { ...base, type: 'conv', h: w.G / area, Tinf: w.Teq, auto: false, forced: false, wire: { name: b.name, desc, G: w.G, Teq: w.Teq } };
       }
       return base;
     });
@@ -153,60 +156,75 @@ export async function runThermal() {
   }
 }
 
+const ambient = (th) => Math.min(...th.filter((b) => ['conv', 'rad', 'wire', 'temp'].includes(b.type)).map((b) => (b.type === 'temp' ? b.T ?? 25 : b.Tinf ?? 25)));
+const partT = (r, part) => { const last = r.steps[r.steps.length - 1]; const T = part >= 0 ? last.partTmax[part] : last.Tmax; if (!Number.isFinite(T)) throw new Error('無法取得溫度'); return T; };
+const partLabel = (part) => (part >= 0 ? state.parts[part].name : '整個模型');
+/** 穩態求解（不含熱應力）；hours：覆寫插入耦合的使用時數 */
+async function solveSteady(th, insOn, scale, hours, stage) {
+  const data = thermalPayload(th, insOn, scale);
+  data.setup.transient = false;
+  data.stress = null;
+  if (insOn && hours !== undefined) data.insert.hours = hours;
+  return fea.call('thermal', data, (m) => onProgress({ ...m, stage: `${stage}：${m.stage}` }));
+}
+
 /**
- * 允許電流：把所有「電流」邊界（沒有時為電位）按同一倍率縮放，找出指定零件（或整個模型）最高溫 = 上限的倍率
+ * 找出「指定零件（或整個模型）最高溫 = 上限」的電流（沒有電流邊界時為電位）倍率
  * 溫升大致正比於電流平方：以 x = 倍率² 做割線法
  */
+async function searchScale(th, insOn, { limit, part, hours, label = '允許電流' }) {
+  const amb = ambient(th);
+  let count = 0;
+  const evalAt = async (s) => {
+    const T = partT(await solveSteady(th, insOn, s, hours, `${label} 第 ${++count} 次`), part);
+    log(`${label}：倍率 ${fmt(s, 4)} → ${fmt(T, 4)} °C`);
+    return T;
+  };
+  let s0 = 1, T0;
+  for (;;) { // 目前電流若已熱失控（虛擬接線），先減半
+    try { T0 = await evalAt(s0); break; } catch (e) { if (!/穩定值/.test(e.message) || s0 < 1e-3) throw e; s0 /= 2; }
+  }
+  if (!(T0 > amb + 1e-3)) throw new Error('目前電流幾乎沒有溫升，無法推算：請確認通電邊界與檢查零件');
+  let x0 = s0 * s0, x1 = x0 * ((limit - amb) / (T0 - amb)), T1;
+  let lo = T0 <= limit ? x0 : 0, hi = T0 > limit ? x0 : Infinity; // 已知合格／超溫的範圍
+  for (let it = 0; it < 12; it++) {
+    try { T1 = await evalAt(Math.sqrt(x1)); } catch (e) { if (!/穩定值/.test(e.message)) throw e; hi = x1; x1 = (lo + hi) / 2; continue; }
+    if (T1 <= limit) lo = Math.max(lo, x1); else hi = Math.min(hi, x1);
+    if (Math.abs(T1 - limit) < 0.3) return { s: Math.sqrt(x1), T: T1 };
+    const slope = (T1 - T0) / (x1 - x0);
+    let next = slope > 0 ? x1 + (limit - T1) / slope : x1 * 2;
+    if (!(next > lo && next < hi)) next = Number.isFinite(hi) ? (lo + hi) / 2 : x1 * 2;
+    x0 = x1; T0 = T1; x1 = next;
+  }
+  throw new Error('12 次內未收斂到溫度上限：請確認散熱條件');
+}
+
+/** 允許電流／老化比較的共同輸入檢查 */
+function limitInput(th) {
+  const cur = th.filter((b) => b.type === 'curr' && b.Ic);
+  const hasSource = cur.length || th.some((b) => b.type === 'volt' && b.Vv);
+  const limit = +$('allowT').value, part = +$('allowPart').value, amb = ambient(th);
+  if (!Number.isFinite(limit) || !(limit > amb + 1)) { alert(`溫度上限需高於環境溫度（${fmt(amb)} °C）`); return null; }
+  return { cur, hasSource, limit, part, total: cur.reduce((a, b) => a + Math.abs(b.Ic), 0), faces: cur.reduce((a, b) => a + b.faces.size, 0) };
+}
+
 export async function findAllowableCurrent() {
   const th = thermalBcs();
   if (!th) return;
-  const cur = th.filter((b) => b.type === 'curr' && b.Ic);
-  if (!cur.length && !th.some((b) => b.type === 'volt' && b.Vv)) return alert('允許電流計算需要「電流」邊界（或不為 0 的電位差）');
-  const limit = +$('allowT').value, part = +$('allowPart').value;
-  if (!Number.isFinite(limit)) return alert('請輸入溫度上限');
-  const amb = Math.min(...th.filter((b) => ['conv', 'rad', 'wire', 'temp'].includes(b.type)).map((b) => (b.type === 'temp' ? b.T ?? 25 : b.Tinf ?? 25)));
-  if (!(limit > amb + 1)) return alert(`溫度上限需高於環境溫度（${fmt(amb)} °C）`);
+  const inp = limitInput(th);
+  if (!inp) return;
+  const { cur, limit, part, total, faces } = inp;
+  if (!inp.hasSource) return alert('允許電流計算需要「電流」邊界（或不為 0 的電位差）');
   $('allowOut').innerHTML = '';
   showProgress(true);
   try {
     const insOn = await thermalMesh();
-    const hist = [];
-    const evalAt = async (s) => {
-      const data = thermalPayload(th, insOn, s);
-      data.setup.transient = false;
-      data.stress = null;
-      const r = await fea.call('thermal', data, (m) => onProgress({ ...m, stage: `允許電流 第 ${hist.length + 1} 次：${m.stage}` }));
-      const last = r.steps[r.steps.length - 1];
-      const T = part >= 0 ? last.partTmax[part] : last.Tmax;
-      if (!Number.isFinite(T)) throw new Error('無法取得溫度');
-      hist.push([s, T]);
-      log(`允許電流：倍率 ${fmt(s, 4)} → ${fmt(T, 4)} °C`);
-      return T;
-    };
-    let s0 = 1, T0;
-    for (;;) { // 目前電流若已熱失控（虛擬接線），先減半
-      try { T0 = await evalAt(s0); break; } catch (e) { if (!/穩定值/.test(e.message) || s0 < 1e-3) throw e; s0 /= 2; }
-    }
-    if (!(T0 > amb + 1e-3)) throw new Error('目前電流幾乎沒有溫升，無法推算：請確認通電邊界與檢查零件');
-    let x0 = s0 * s0, x1 = x0 * ((limit - amb) / (T0 - amb)), T1;
-    let lo = T0 <= limit ? x0 : 0, hi = T0 > limit ? x0 : Infinity; // 已知合格／超溫的範圍
-    let best = null;
-    for (let it = 0; it < 12; it++) {
-      try { T1 = await evalAt(Math.sqrt(x1)); } catch (e) { if (!/穩定值/.test(e.message)) throw e; hi = x1; x1 = (lo + hi) / 2; continue; }
-      if (T1 <= limit) lo = Math.max(lo, x1); else hi = Math.min(hi, x1);
-      if (Math.abs(T1 - limit) < 0.3) { best = [Math.sqrt(x1), T1]; break; }
-      const slope = (T1 - T0) / (x1 - x0);
-      let next = slope > 0 ? x1 + (limit - T1) / slope : x1 * 2;
-      if (!(next > lo && next < hi)) next = Number.isFinite(hi) ? (lo + hi) / 2 : x1 * 2;
-      x0 = x1; T0 = T1; x1 = next;
-    }
-    if (!best) throw new Error('12 次內未收斂到溫度上限：請確認散熱條件');
-    const [s, T] = best;
-    const total = cur.reduce((a, b) => a + Math.abs(b.Ic), 0);
-    const what = cur.length ? `總電流 <b>${fmt(total * s, 4)} A</b>（目前 ${fmt(total, 4)} A 的 ${fmt(s, 3)} 倍）` : `電位差為目前的 <b>${fmt(s, 3)} 倍</b>`;
+    const { s, T } = await searchScale(th, insOn, { limit, part });
     const cable = cableSpec();
-    const per = cable && cur.length ? `，每芯 <b>${fmt((total * s) / cur.reduce((a, b) => a + b.faces.size, 0), 4)} A</b>` : '';
-    $('allowOut').innerHTML = `→ ${part >= 0 ? state.parts[part].name : '整個模型'}最高溫達 ${fmt(T, 4)} °C 時：${what}${per}<br><span style="color:var(--text-dim)">穩態、依目前散熱條件計算；未含安全係數與降載規定。</span><br><button type="button" class="btn sm" id="allowApply">套用此電流並模擬</button>`;
+    const per = cable && cur.length ? (total * s) / faces : null;
+    state.allow = { key: thermalKey(), limit, partName: partLabel(part), factor: s, total: cur.length ? total * s : null, per, hours: insOn ? num('insHours') : null };
+    const what = cur.length ? `總電流 <b>${fmt(total * s, 4)} A</b>（目前 ${fmt(total, 4)} A 的 ${fmt(s, 3)} 倍）` : `電位差為目前的 <b>${fmt(s, 3)} 倍</b>`;
+    $('allowOut').innerHTML = `→ ${partLabel(part)}最高溫達 ${fmt(T, 4)} °C 時：${what}${per ? `，每芯 <b>${fmt(per, 4)} A</b>` : ''}<br><span style="color:var(--text-dim)">穩態、依目前散熱條件計算；未含安全係數與降載規定。</span><br><button type="button" class="btn sm" id="allowApply">套用此電流並模擬</button>`;
     log(`允許電流：溫度上限 ${fmt(limit)} °C → ${cur.length ? `總電流 ${fmt(total * s, 4)} A` : `電位差倍率 ${fmt(s, 3)}`}`);
     $('allowApply').onclick = () => {
       if (cur.length) for (const b of cur) { b.Ic = +(b.Ic * s).toPrecision(5); b.name = b.name.replace(/(\d+(\.\d+)?) A$/, `${fmt(cable ? b.Ic / b.faces.size : b.Ic, 4)} A`); }
@@ -214,6 +232,47 @@ export async function findAllowableCurrent() {
       invalidateResults();
       runThermal();
     };
+  } catch (e) {
+    if (e.message !== '已取消') { log(`錯誤：${e.message}`, 'e'); console.error(e); }
+  } finally {
+    showProgress(false);
+    renderAll();
+  }
+}
+
+/** 插入耦合：新品與使用一段時間後並列（溫度、接觸電阻、發熱、允許電流） */
+export async function compareAging() {
+  const th = thermalBcs();
+  if (!th) return;
+  if (!$('insOn').checked) return alert('新品／老化比較用於插入模擬耦合：請先勾選「接續插入模擬結果」');
+  const hours = num('insHours');
+  if (!(hours > 1)) return alert('請輸入「使用時數」');
+  const inp = limitInput(th);
+  if (!inp) return;
+  const { cur, limit, part, total } = inp;
+  $('ageOut').innerHTML = '';
+  showProgress(true);
+  try {
+    const insOn = await thermalMesh();
+    const res = [];
+    for (const [h, name] of [[null, '新品'], [hours, '老化']]) {
+      const r = await solveSteady(th, insOn, 1, h, name);
+      const c = r.insertCoupling;
+      const allow = inp.hasSource ? (await searchScale(th, insOn, { limit, part, hours: h, label: `${name}允許電流` })).s : null;
+      res.push({ T: partT(r, part), F: c.F, R: c.R, P: c.P, allow });
+    }
+    const [a, b] = res;
+    const cell = (v, d = 4) => (v === null || v === undefined ? '—' : fmt(v, d));
+    const rows = [
+      ['最高溫度 [°C]', cell(a.T), cell(b.T)],
+      ['接觸正向力 [N]', cell(a.F), cell(b.F)],
+      ['接觸電阻 [mΩ]', cell(a.R, 3), cell(b.R, 3)],
+      ['接觸面發熱 [W]', cell(a.P, 3), cell(b.P, 3)],
+      ...(inp.hasSource ? [[cur.length ? `允許總電流 [A]（≤ ${fmt(limit)} °C）` : `允許電位差倍率（≤ ${fmt(limit)} °C）`, cell(cur.length ? total * a.allow : a.allow), cell(cur.length ? total * b.allow : b.allow)]] : []),
+    ];
+    state.ageCmp = { key: thermalKey(), hours, partName: partLabel(part), current: total, rows };
+    $('ageOut').innerHTML = `<table class="stats"><tr><th>${partLabel(part)}</th><th class="num">新品</th><th class="num">${fmt(hours)} h 後</th></tr>${rows.map((r) => `<tr><td>${r[0]}</td><td class="num">${r[1]}</td><td class="num">${r[2]}</td></tr>`).join('')}</table>`;
+    log(`新品／老化比較：最高溫 ${cell(a.T)} → ${cell(b.T)} °C`);
   } catch (e) {
     if (e.message !== '已取消') { log(`錯誤：${e.message}`, 'e'); console.error(e); }
   } finally {
@@ -331,6 +390,7 @@ export function buildResultView(r) {
 
 export function initSim() {
   $('btnAllow').onclick = findAllowableCurrent;
+  $('btnAge').onclick = compareAging;
   $('ins3MuPreset').innerHTML = '<option value="">選擇…</option>' + MU_PRESETS.map(([n, v]) => `<option value="${v}">${n}：${v}</option>`).join('')
     + ['PC–PC：0.5', 'ABS–ABS：0.5', 'PA–PA：0.35', 'POM–POM：0.25', 'POM–鋼：0.2', 'PC／ABS–鋼：0.4', 'PP–鋼：0.3'].map((t) => `<option value="${t.split('：')[1]}">${t}</option>`).join('');
   for (const b of $('ins3Mode').querySelectorAll('button')) b.onclick = () => { state.ins3.mode = b.dataset.m; autoInsert(); insChanged(); };

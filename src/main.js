@@ -1,3 +1,4 @@
+import { initGuide } from './app/guide.js';
 import { cableMeshSize, cablePartNames } from './cable.js';
 import { initCableUi } from './app/cable-ui.js';
 import { initHelp } from './help.js';
@@ -181,7 +182,7 @@ function addFile(name, bytes, parts) {
 
 export function clearAll() {
   fea.reset(new Error('已清除'));
-  Object.assign(state, { files: [], parts: [], bcs: [], activeBcId: null, selectedPartId: null, results: null, contacts: {}, contactMu: {}, thContacts: {}, sensor: null, sensorPick: false, insertData: null });
+  Object.assign(state, { files: [], parts: [], bcs: [], activeBcId: null, selectedPartId: null, results: null, contacts: {}, contactMu: {}, thContacts: {}, sensor: null, sensorPick: false, insertData: null, allow: null, ageCmp: null });
   cases.length = 0;
   refCheck.set([]);
   viewer.setParts([]);
@@ -1553,5 +1554,6 @@ themeBtn();
 $('btnPanel').onclick = () => document.body.classList.toggle('panel-closed');
 initHelp();
 initCableUi();
+initGuide();
 
 window.mecsim = { state, setPage, renderAll, runSimulation, generateMesh, viewer, faceSoup, faceInfo, findFace };
