@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { MATERIALS } from '../materials.js';
 import { drawCurve, drawXY, fmt } from '../plots.js';
 import { $, PoolClient, THERMAL_BC, addBc, autoMeshSize, contactMu, contactType, fea, generateMesh, hasResults, impactPayload, invalidateResults, isInsert, isThermal, meshPayload, meshStale, onProgress, probes, renderProbes, repaint, runSimulation, setPage, showProgress, solvePayload, state, viewer, withBusy } from '../main.js';
-import { buildResultView } from './sim.js';
+import { buildResultView, cancelPools } from './sim.js';
 import { log, renderAll, renderFatigueInfo, renderMaterial, renderMeshInfo, renderResults, setMode } from './panels.js';
 import { cases, renderCases, saveCase, summarize } from './compare.js';
 
@@ -377,7 +377,7 @@ export function initTools() {
     }
     state.sweep = { label: P.label, rows };
   };
-  $('btnCancel').onclick = () => { fea.reset(new Error('已取消')); log('已取消（網格需重新產生）', 'w'); showProgress(false); renderAll(); };
+  $('btnCancel').onclick = () => { cancelPools(); fea.reset(new Error('已取消')); log('已取消（網格需重新產生）', 'w'); showProgress(false); renderAll(); };
   $('meshMethod').onchange = () => { renderMeshInfo(); };
   $('anaType').onchange = () => { invalidateResults(); renderAll(); };
   for (const id of ['thType', 'thT0', 'thTime', 'thSteps', 'thStress', 'thTref', 'thStressAll', 'thPlastic']) $(id).onchange = () => { invalidateResults(); renderAll(); };

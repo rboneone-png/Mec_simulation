@@ -84,7 +84,7 @@ const beamBCs = (p) => [
   { name: 'load', type: 'force', vector: [0, 0, -F], faces: [faceAt(p, 0, 1)] },
 ];
 
-// 分組執行（CI 平行化）：TEST_GROUP=core｜contact｜insert；未指定時全部執行
+// 分組執行（CI 平行化）：TEST_GROUP=core｜contact｜insert｜cycle；未指定時全部執行
 const inGroup = (g) => !process.env.TEST_GROUP || process.env.TEST_GROUP === g;
 if (inGroup('core')) {
 for (const [label, mesh] of [
@@ -1115,7 +1115,7 @@ if (inGroup('insert')) {
     const S = mode === 'insert' ? 11 : 11;
     const d0 = mode === 'insert' ? [0, 0, S] : [0, 0, 0], d1 = mode === 'insert' ? [0, 0, 0] : [0, 0, S];
     const nts = createNTS(mesh, { moving: mv, h: 2.5, E: mats.map((m) => m.E), mu: 0.15, offset: o.offset });
-    return solveStatic(mesh, { materials: mats, steps: o.cycles ? 16 * o.cycles : 8, loadFactor: 1, tol: 1e-6, fixed, F: new Float64Array(nNode * 3), h: 2.5, drive: { push: Int32Array.from(push), body, d0, d1, cycles: o.cycles }, nts });
+    return solveStatic(mesh, { materials: o.plastic ? mats.map((m) => (m.name === 'pom' ? { ...m, sy: 30, su: 33 } : m)) : mats, plastic: !!o.plastic, steps: o.cycles ? 16 * o.cycles : 8, loadFactor: 1, tol: 1e-6, fixed, F: new Float64Array(nNode * 3), h: 2.5, drive: { push: Int32Array.from(push), body, d0, d1, cycles: o.cycles }, nts });
   };
   const ins = run('insert');
   const fi = ins.steps.map((s) => s.insert);
@@ -1133,11 +1133,40 @@ if (inGroup('insert')) {
   console.log(`${okPull ? '✔' : '✘'}   拔出：起點最大、隨嚙合長度遞減，完全拔出後為 0`);
   const tight = run('insert', { offset: 0.05 }); // 單邊 +0.05 mm（原單邊干涉 0.1）
   check('公差偏差 +50% 單邊干涉：末端插入力比', tight.steps.at(-1).insert.force / fi.at(-1).force, 1.5, 0.15);
-  const two = run('insert', { cycles: 2 }).steps.map((s) => s.insert);
-  const half = two.length / 4; // 單程步數
-  const okCyc = two.length === 32 && Math.min(...two.slice(8, 16).map((x) => x.force)) < 0 && two[31].stroke < 1e-9 && Math.abs(two[23].force / two[7].force - 1) < 0.05;
-  if (!okCyc) failed++;
-  console.log(`${okCyc ? '✔' : '✘'}   來回 2 次：插到底 ${two[7].force.toFixed(0)} → ${two[23].force.toFixed(0)} N（彈性應相同），退回時為拔出力（單程 ${half} 步）`);
+}
+
+// ---------- 彈塑性彈片來回插拔：永久變形與正向力下降 ----------
+{
+  console.log('\n[彈塑性往復] 懸臂彈片端點下壓超過降伏再放回，對照理想彈塑性樑理論');
+  const bb = beam[0].bbox, L = bb[3] - bb[0], b = bb[4] - bb[1], h = bb[5] - bb[2];
+  const E = 100000, sy = 400, I = (b * h ** 3) / 12, My = (sy * b * h * h) / 6;
+  const Py = My / L, dy = (Py * L ** 3) / (3 * E * I), dmax = 2 * dy;
+  // 理論：M ≤ My 時 κ = M/EI，否則 κ = κy / √(3 − 2M/My)；δ = ∫κ(L − x)dx
+  const tipOf = (P) => { let s = 0; const n = 4000; for (let i = 0; i < n; i++) { const a = ((i + 0.5) * L) / n, M = P * a; const k = M <= My ? M / (E * I) : My / (E * I) / Math.sqrt(Math.max(1e-6, 3 - (2 * M) / My)); s += (k * a * L) / n; } return s; };
+  let lo = 0, hi = 1.4999 * Py;
+  for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if (tipOf(m) < dmax) lo = m; else hi = m; }
+  const Pmax = lo, dp = dmax - (Pmax * L ** 3) / (3 * E * I);
+  const mesh = hexMesh(beam, { size: h / 2, order: 2 });
+  const X = mesh.nodes, nNode = X.length / 3;
+  const fixed = new Uint8Array(nNode * 3), uPre = new Float64Array(nNode * 3), tip = [];
+  for (let n = 0; n < nNode; n++) {
+    if (X[3 * n] < bb[0] + 1e-6) fixed[3 * n] = fixed[3 * n + 1] = fixed[3 * n + 2] = 1;
+    if (X[3 * n] > bb[3] - 1e-6 && Math.abs(X[3 * n + 2] - (bb[2] + bb[5]) / 2) < 1e-6) { tip.push(n); fixed[3 * n + 2] = 1; uPre[3 * n + 2] = -dmax; }
+  }
+  const N = 8;
+  // 端點位移 0 → 2δy → 0 → 2δy
+  const r = solveStatic(mesh, { materials: [{ name: 'spring', E, nu: 0, sy, su: sy * 1.02, eu: 0.2 }], plastic: true, steps: N, loadPath: [0, 1, 0, 1], loadFactor: 1, tol: 1e-8, direct: true, fixed, F: new Float64Array(nNode * 3), uPre, reactionGroups: [{ name: 'tip', type: 'disp', nodes: tip }] });
+  const f = r.steps.map((s) => -s.reactions[0].F[2]), d = r.steps.map((s) => s.lambda * dmax);
+  check('  下壓到 2δy 的端點力（第 1 次）[N]', f[N - 1], Pmax, 0.05);
+  check('  卸載剛性 = 彈性剛性 [N/mm]', (f[N - 1] - f[N]) / (d[N - 1] - d[N]), (3 * E * I) / L ** 3, 0.05);
+  let x0 = NaN; // 永久變形：卸載途中力過零的位移（內插）
+  for (let i = N; i < 2 * N; i++) if (f[i - 1] > 0 && f[i] <= 0) x0 = d[i - 1] + ((d[i] - d[i - 1]) * f[i - 1]) / (f[i - 1] - f[i]);
+  check('  永久變形（力歸零位移）[mm]', x0, dp, 0.2);
+  // 同一插入高度（位移 = δy）的正向力：第 2 次比第 1 次小
+  const at = N / 2 - 1, at2 = 2 * N + at, drop = f[at2] / f[at];
+  const okDrop = drop > 0 && drop < 0.8 && Math.abs(f[3 * N - 1] / f[N - 1] - 1) < 0.05;
+  if (!okDrop) failed++;
+  console.log(`${okDrop ? '✔' : '✘'}   位移 δy 處的力：第 1 次 ${f[at].toFixed(0)} N → 第 2 次 ${f[at2].toFixed(0)} N（下降 ${((1 - drop) * 100).toFixed(0)}%）；插到底 ${f[N - 1].toFixed(0)} → ${f[3 * N - 1].toFixed(0)} N`);
 }
 
 // ---------- 專案檔：網格＋結果打包還原 ----------
@@ -1152,6 +1181,38 @@ if (inGroup('insert')) {
 }
 
 } // insert
+
+if (inGroup('cycle')) {
+// ---------- 多次插拔（彈性＋彈塑性）：銷／軸套，單程 5 步 ----------
+{
+  console.log('\n[多次插拔] 鋼銷插到底再退回，重複 2 次；降低軸套降伏強度使其產生永久變形');
+  const ph = loadStep('test/data/pinhub.step', true);
+  const mesh = await meshSeparately(ph, (ps) => tetwildMesh(ps, { size: 2.5 }));
+  const mv = ph[0].bbox[5] > ph[1].bbox[5] ? 0 : 1;
+  const X = mesh.nodes, nNode = X.length / 3, nen = mesh.elems.length / mesh.elemPart.length;
+  const body = new Uint8Array(nNode);
+  for (let e = 0; e < mesh.elemPart.length; e++) if (mesh.elemPart[e] === mv) for (let k = 0; k < nen; k++) body[mesh.elems[e * nen + k]] = 1;
+  const pom = { name: 'pom', E: 2900, nu: 0.37, sy: 65, su: 68, eu: 0.1, ef: 0.4 }, st = { name: 's45c', E: 205000, nu: 0.29, sy: 490, su: 690, eu: 0.12, ef: 0.17 };
+  const mats = mv === 0 ? [st, pom] : [pom, st];
+  const run = (mode, o = {}) => {
+    const fixed = new Uint8Array(nNode * 3);
+    for (let n = 0; n < nNode; n++) if (!body[n] && X[3 * n + 2] < 0.05) fixed[3 * n] = fixed[3 * n + 1] = fixed[3 * n + 2] = 1; // 軸套底面
+    const zr = mode === 'insert' ? Math.max(...Array.from({ length: nNode }, (_, n) => (body[n] ? X[3 * n + 2] : -Infinity))) : null;
+    const push = [];
+    for (let n = 0; n < nNode; n++) if (body[n] && (mode === 'insert' ? X[3 * n + 2] > zr - 0.05 : X[3 * n + 2] > 15.95)) push.push(n);
+    const S = mode === 'insert' ? 11 : 11;
+    const d0 = mode === 'insert' ? [0, 0, S] : [0, 0, 0], d1 = mode === 'insert' ? [0, 0, 0] : [0, 0, S];
+    const nts = createNTS(mesh, { moving: mv, h: 2.5, E: mats.map((m) => m.E), mu: 0.15, offset: o.offset });
+    return solveStatic(mesh, { materials: o.plastic ? mats.map((m) => (m.name === 'pom' ? { ...m, sy: 30, su: 33 } : m)) : mats, plastic: !!o.plastic, steps: o.cycles ? 10 * o.cycles : 8, loadFactor: 1, tol: 1e-6, fixed, F: new Float64Array(nNode * 3), h: 2.5, drive: { push: Int32Array.from(push), body, d0, d1, cycles: o.cycles }, nts });
+  };
+  // 第 2 次插入時，同一深度（行程 40%）的正向力比第 1 次小；插到底相近
+  const soft = run('insert', { cycles: 2, plastic: true }).steps.map((s) => s.insert);
+  const early = soft[11]?.Fn / soft[1].Fn, full = soft[14]?.Fn / soft[4].Fn;
+  const okSoft = soft.length === 20 && soft[19].stroke < 1e-9 && Math.min(...soft.map((x) => x.force)) < 0 && early < 0.9 && early > 0.3 && full > 0.9 && full < 1.05;
+  if (!okSoft) failed++;
+  console.log(`${okSoft ? '✔' : '✘'}   彈塑性來回 2 次：行程 40% 正向力 ${soft[1].Fn.toFixed(0)} → ${soft[11]?.Fn.toFixed(0)} N；插到底 ${soft[4].Fn.toFixed(0)} → ${soft[14]?.Fn.toFixed(0)} N`);
+}
+} // cycle
 
 console.log(failed ? `\n${failed} 項失敗` : '\n全部通過');
 process.exit(failed ? 1 : 0);

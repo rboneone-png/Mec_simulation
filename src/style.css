@@ -346,3 +346,7 @@ body.noadv .adv-tools { display: none !important; }
 /* ---------- 多芯導線產生器 ---------- */
 .cable-dlg { width: min(620px, calc(100vw - 32px)); max-height: 92vh; overflow-y: auto; }
 .cable-dlg .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+/* 左欄進階設定（預設收合） */
+details.adv > summary { cursor: pointer; font-size: 12px; color: var(--text-dim); padding: 4px 0; }
+details.adv > .grid2 { margin-top: 6px; }

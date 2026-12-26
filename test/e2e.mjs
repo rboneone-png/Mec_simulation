@@ -30,6 +30,9 @@ try {
   await pg.waitForFunction(() => window.mecsim, null, { timeout: 60000 });
   ok(true, '頁面載入');
 
+  // 左欄「進階」區塊預設收合：測試時展開
+  const openAdv = () => pg.evaluate(() => { for (const d of document.querySelectorAll('details.adv')) d.open = true; });
+  await openAdv();
   const run = async () => {
     await pg.click('#btnRun');
     await pg.waitForFunction(() => !document.querySelector('#btnRun').disabled && window.mecsim.state.results && !window.mecsim.state.results.stale, null, { timeout: 600000 });
@@ -259,6 +262,33 @@ try {
   ok(re && Math.abs(re.P - 0.5) < 0.02, '重開專案後直接做插入熱流耦合', re ? `接觸發熱 ${re.P.toFixed(3)} W` : '');
   await pg.uncheck('#insOn');
 
+
+  // 範圍分析（多核心平行）與反推摩擦係數：重新載入示範，用少步數縮短時間
+  await pg.click('#pageTabs [data-page=ins3d]');
+  await pg.click('#btnDemo');
+  await pg.waitForFunction(() => window.mecsim.state.parts.length === 2 && window.mecsim.state.bcs.some((b) => b.type === 'fixed') && !window.mecsim.state.results, null, { timeout: 90000 });
+  await pg.waitForTimeout(500);
+  await openAdv();
+  await pg.uncheck('#autoMesh', { force: true });
+  await pg.fill('#meshSize', '4');
+  await pg.fill('#ins3Steps', '4');
+  await pg.locator('#ins3Steps').dispatchEvent('change');
+  await pg.evaluate(() => { document.querySelector('#insEvalBox').open = true; });
+  await pg.fill('#evCsv', '');
+  await pg.fill('#evMuLo', '0.1');
+  await pg.fill('#evMuHi', '0.3');
+  await pg.click('#evRange');
+  await pg.waitForFunction(() => window.mecsim.state.insEval.range.insert?.length === 3 && !document.querySelector('#btnRun').disabled && document.querySelector('#progress').hidden, null, { timeout: 400000 });
+  const rg = await pg.evaluate(() => window.mecsim.state.insEval.range.insert.map((r) => r.Fmax));
+  ok(rg[0] < rg[1] && rg[1] < rg[2], '公差／摩擦範圍分析', rg.map((v) => v.toFixed(0)).join(' < ') + ' N');
+  await pg.fill('#evCsv', `0,0\n10,${(rg[1] * 1.3).toFixed(1)}\n10.5,0`);
+  await pg.locator('#evCsv').dispatchEvent('change');
+  await pg.click('#evFit');
+  await pg.waitForFunction((t) => { const s = window.mecsim.state; return s.results && !s.results.stale && s.ins3.mu !== 0.2 && s.results.insertion.mu === s.ins3.mu && document.querySelector('#progress').hidden && Math.abs(s.results.insertion.Fmax / t - 1) < 0.08; }, rg[1] * 1.3, { timeout: 500000 });
+  ok(true, '依實測反推摩擦係數', `μ = ${await pg.evaluate(() => window.mecsim.state.ins3.mu)}`);
+  // 還原網格設定，避免影響後續測試
+  await pg.check('#autoMesh', { force: true });
+  await pg.fill('#meshSize', '');
 
   // 主題、說明、手機版面
   await pg.click('#btnTheme');
