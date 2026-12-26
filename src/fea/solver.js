@@ -894,7 +894,9 @@ export function solveStatic(mesh, setup, progress = () => {}) {
         if (cache) cache.tFactor = Date.now() - t1;
       }
       const tSolve = Date.now();
-      let res = (nts?.nonsymmetric ? bicgstab : pcg)(As, r, du, free, cgTol, reused ? cache.maxReuse : autoDirect && !preferDirect ? Math.min(600, cgMax) : cgMax, (ci, cr) =>
+      // 點對面接觸：Newton 收斂受接觸狀態變化主導，線性解不需太精確（收斂仍以真實殘差判斷；約快 40%）
+      const linGoal = nts ? Math.max(cgTol, 0.01) : cgTol;
+      let res = (nts?.nonsymmetric ? bicgstab : pcg)(As, r, du, free, linGoal, reused ? cache.maxReuse : autoDirect && !preferDirect ? Math.min(600, cgMax) : cgMax, (ci, cr) =>
         progress({ stage: plastic ? `負載步 ${k}/${nSteps}・Newton ${it + 1}` : contactNL ? `接觸迭代 ${it + 1}` : '求解線性系統', frac: 0.08 + (0.85 * (k - 0.5)) / nSteps, iter: ci, residual: cr }), prec);
       totalCG += res.iterations;
       if (reused && !(res.residual <= cgTol)) {

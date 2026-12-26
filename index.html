@@ -105,8 +105,10 @@
           </select></label>
           <label>摩擦係數 μ<input id="ins3Mu" type="number" step="0.01" min="0" max="2" value="0.2" /></label>
           <label>參考值<select id="ins3MuPreset"></select></label>
+          <details class="adv full"><summary>進階：公差偏差・多次插拔</summary><div class="grid2">
           <label title="公差分析用：接觸面額外增加（正）或減少（負）的單邊干涉量">干涉量偏差（單邊）[mm]<input id="ins3Offset" type="number" step="0.01" placeholder="0" /></label>
           <label class="ins-only-row" title="耐久：插到底再退回起點，重複數次（僅插入模式）。計算時間約為 2×次數倍">插拔次數<input id="ins3Cycles" type="number" step="1" min="1" max="10" value="1" /></label>
+          </div></details>
         </div>
         <div class="note" style="color:var(--text-dim)">插入件沿方向強制推進（推動面：可於邊界條件加「推動面」，未設定則取插入件尾端）；被插入件需設「固定約束」（未設定則自動固定前端）。零件之間以點對面接觸計算，含摩擦與材料應力-應變（選「彈塑性」）。拔出力：CAD 需為組裝完成位置，插入件沿插入方向的反向拔出。插入模擬固定使用 TET10 網格（曲面誤差 &lt; 0.001 mm，干涉量才算得準）。</div>
       </section>
@@ -208,25 +210,29 @@
           <label class="thermal-only th-tr">初始溫度 [°C]<input id="thT0" type="number" step="any" value="25" /></label>
           <label class="thermal-only th-tr">總時間 [s]<input id="thTime" type="number" step="any" min="0" value="600" /></label>
           <label class="thermal-only th-tr">時間步數<input id="thSteps" type="number" step="1" min="1" max="500" value="30" /></label>
-          <div class="full subhead thermal-only" style="margin-top:4px">結構 → 熱流耦合（先依「結構模擬」的負載與零件結合做結構分析）</div>
+          <details class="adv full thermal-only"><summary>進階：安裝環境・插入耦合・結構耦合</summary><div class="grid2">
+          <div class="full subhead">安裝環境</div>
           <label class="check full thermal-only" title="產品裝在密閉盒內：發熱先加熱盒內空氣，再經盒壁傳出"><input id="boxOn" type="checkbox" /> 安裝於密閉外殼</label>
           <label class="thermal-only box-show">外殼寬 [mm]<input id="boxW" type="number" step="any" min="1" value="100" /></label>
           <label class="thermal-only box-show">外殼深 [mm]<input id="boxD" type="number" step="any" min="1" value="80" /></label>
           <label class="thermal-only box-show">外殼高 [mm]<input id="boxH" type="number" step="any" min="1" value="50" /></label>
           <label class="thermal-only box-show">壁厚 [mm]<input id="boxT" type="number" step="any" min="0" value="2" /></label>
           <label class="thermal-only box-show">壁熱傳導係數 [W/m·K]<input id="boxK" type="number" step="any" min="0.01" value="0.2" /></label>
+          <div class="full subhead">插入模擬 → 熱流耦合</div>
           <label class="check full thermal-only" title="先在「插入模擬」執行插入，再勾選：以插入完成時的接觸力與接觸面積決定兩零件間的導電與導熱"><input id="insOn" type="checkbox" /> 接續插入模擬結果（端子接觸導電／導熱）</label>
           <label class="thermal-only ins-show">接觸電阻 [mΩ]<input id="insR" type="number" step="any" min="0" placeholder="空白 = 理論估計" /></label>
           <label class="thermal-only ins-show">表面粗糙度 Ra [µm]<input id="insRa" type="number" step="any" min="0.05" value="1.6" /></label>
           <label class="thermal-only ins-show" title="接觸力隨使用時間鬆弛（高溫端子）；空白 = 新品">使用時數 [h]<input id="insHours" type="number" step="any" min="0" placeholder="新品" /></label>
           <label class="thermal-only ins-show" title="1000 小時後剩下的接觸力百分比，請依材料商在使用溫度下的應力鬆弛資料填寫">1000 h 接觸力保持率 [%]<input id="insRet" type="number" step="any" min="1" max="100" value="85" /></label>
           <label class="thermal-only ins-show" title="氧化與微動磨耗使接觸電阻增加，依 √時間 推估；請由耐久試驗取得，0 = 不考慮">氧化：1000 h 電阻增加 [%]<input id="insOx" type="number" step="any" min="0" placeholder="0" /></label>
+          <div class="full subhead thermal-only" style="margin-top:4px">結構 → 熱流耦合（先依「結構模擬」的負載與零件結合做結構分析）</div>
           <label class="check full thermal-only" title="接觸壓力越大，接觸熱阻越小：h_c = 1.25·k_s·(m/σ)·(p/H_c)^0.95（Yovanovich），分離處以空氣間隙傳導"><input id="cpOn" type="checkbox" /> 接觸熱導依結構接觸壓力（例如螺栓鎖附、壓入配合）</label>
           <label class="thermal-only cp-show">表面粗糙度 Ra [µm]<input id="cpRa" type="number" step="any" min="0.05" value="1.6" /></label>
           <div class="thermal-only cp-show" style="font-size:11px;color:var(--text-dim);align-self:end">介面需在結構模擬設為「接觸」或「摩擦」</div>
           <label class="check full thermal-only" title="彈塑性變形的塑性功 β·∫σ:dεp dV 轉為熱（Taylor–Quinney β ≈ 0.9）"><input id="phOn" type="checkbox" /> 塑性功發熱（結構分析改用彈塑性）</label>
           <label class="thermal-only ph-show" title="暫態：塑性功在此時間內均勻釋放；穩態：視為以此週期反覆變形的持續發熱">變形歷時 [s]（熱在此時間內釋放）<input id="phTime" type="number" step="any" min="0" value="1" /></label>
           <label class="thermal-only ph-show">轉熱比例 β<input id="phBeta" type="number" step="0.05" min="0" max="1" value="0.9" /></label>
+          </div></details>
           <label class="check full thermal-only"><input id="thStress" type="checkbox" /> 同時計算熱應力（溫度變化造成的熱膨脹應力）</label>
           <label class="thermal-only th-stress-only">無應力參考溫度 [°C]<input id="thTref" type="number" step="any" value="25" /></label>
           <label class="check thermal-only th-stress-only th-tr" style="align-self:end"><input id="thStressAll" type="checkbox" /> 每個時間步都算</label>

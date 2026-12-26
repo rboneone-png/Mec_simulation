@@ -11,7 +11,7 @@ import { MATERIALS } from '../materials.js';
 import { MU_PRESETS } from '../fea/contact.js';
 import { elecPower } from '../fea/thermal.js';
 import { fmt } from '../plots.js';
-import { $, BODY_BC, cableSpec, installMesh, meshPayload, MECH_LOADS, THERMAL_BC, autoMeshSize, bodyPayload, contactMu, contactType, curStep, faceInfo, faceSoup, fea, generateMesh, invalidateResults, isInsert, meshStale, modelSize, onProgress, pairKey, partById, partIndex, showProgress, state } from '../main.js';
+import { PoolClient, $, BODY_BC, cableSpec, installMesh, meshPayload, MECH_LOADS, THERMAL_BC, autoMeshSize, bodyPayload, contactMu, contactType, curStep, faceInfo, faceSoup, fea, generateMesh, invalidateResults, isInsert, meshStale, modelSize, onProgress, pairKey, partById, partIndex, showProgress, state } from '../main.js';
 import { defaultAre, log, refineKey, renderAll, setMode } from './panels.js';
 
 /** 虛擬接線的計算參數；電流未填時取同面「電流」邊界（依線數均分） */
@@ -366,6 +366,31 @@ export const bcPayload = (b) => ({
   faces: [...b.faces].map((k) => { const [pid, fid] = k.split(':').map(Number); return { part: partIndex(pid), faceId: fid, soup: faceSoup(partById(pid), fid) }; }),
 });
 
+/** 目前設定的插入求解資料（over 覆寫 mu、offset、cycles） */
+function insertPayload(over = {}) {
+  const I = state.ins3;
+  const bcs = state.bcs.filter((b) => b.faces.size && (b.type === 'fixed' || b.type === 'push')).map(bcPayload);
+  const plastic = $('anaType').value === 'plastic';
+  const setup = { materials: state.parts.map((p) => ({ ...p.material, name: p.name })), plastic, tol: +$('tol').value, tetMod: $('tetMod').checked, bbar: $('tetMod').checked, nlgeom: $('nlgeom').checked };
+  const insertion = { mode: I.mode, moving: partIndex(I.partId), dir: I.dir, stroke: +I.stroke, steps: Math.max(4, +I.steps | 0), start: I.start, mu: +I.mu, offset: +I.offset || 0, cycles: +I.cycles || 1, ...over };
+  return { bcs, setup, insertion };
+}
+
+/** 在獨立 Worker 上求解一組插入工況（各自重建相同網格），供範圍分析平行計算 */
+const pools = new Set();
+export function cancelPools() { for (const w of pools) w.reset(new Error('已取消')); pools.clear(); }
+export async function insertInPool(over) {
+  const wk = new PoolClient();
+  pools.add(wk);
+  try {
+    await wk.call('mesh', await meshPayload(true));
+    return await wk.call('insert', insertPayload(over));
+  } finally {
+    wk.reset(new Error('結束'));
+    pools.delete(wk);
+  }
+}
+
 /**
  * 插入／拔出求解（不更新畫面）：over 可覆寫 mu、offset、cycles；回傳 Worker 結果，失敗或取消回傳 null
  */
@@ -377,10 +402,8 @@ export async function insertJob(over = {}, tag = '') {
   showProgress(true);
   try {
     if (!state.mesh || !state.mesh.separate || state.mesh.restored || refineKey() !== state.mesh.refineKey) await generateMesh();
-    const bcs = state.bcs.filter((b) => b.faces.size && (b.type === 'fixed' || b.type === 'push')).map(bcPayload);
-    const plastic = $('anaType').value === 'plastic';
-    const setup = { materials: state.parts.map((p) => ({ ...p.material, name: p.name })), plastic, tol: +$('tol').value, tetMod: $('tetMod').checked, bbar: $('tetMod').checked, nlgeom: $('nlgeom').checked };
-    const insertion = { mode: I.mode, moving: partIndex(I.partId), dir: I.dir, stroke: +I.stroke, steps: Math.max(4, +I.steps | 0), start: I.start, mu: +I.mu, offset: +I.offset || 0, cycles: +I.cycles || 1, ...over };
+    const { bcs, setup, insertion } = insertPayload(over);
+    const { plastic } = setup;
     log(`${tag ? `${tag}：` : ''}開始${I.mode === 'pull' ? '拔出' : '插入'}模擬（${plastic ? '彈塑性' : '線彈性'}，行程 ${fmt(insertion.stroke)} mm／${insertion.steps} 段${insertion.cycles > 1 && I.mode !== 'pull' ? `，來回 ${insertion.cycles} 次` : ''}，μ = ${fmt(insertion.mu)}${insertion.offset ? `，干涉偏差 ${fmt(insertion.offset)} mm` : ''}）…`);
     const r = await fea.call('insert', { bcs, setup, insertion }, onProgress);
     r.request = insertion;

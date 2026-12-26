@@ -3,7 +3,7 @@ import { combineCurve, cycleSummary, judge, parseCurve, parseGroups, peak } from
 import { drawXY, fmt } from '../plots.js';
 import { $, showProgress, state } from '../main.js';
 import { log, renderAll } from './panels.js';
-import { insertJob, runInsertion } from './sim.js';
+import { cancelPools, insertInPool, insertJob, runInsertion } from './sim.js';
 
 export const EVAL_IDS = ['evMuLo', 'evMuHi', 'evOffLo', 'evOffHi', 'evIns', 'evPull', 'evFn', 'evContacts', 'evPins', 'evGroups', 'evUnit', 'evWhole'];
 const val = (id) => ($(id).value === '' ? null : +$(id).value);
@@ -41,13 +41,32 @@ export async function runRange() {
   const I = state.ins3, mode = I.mode;
   const lo = { mu: val('evMuLo') ?? +I.mu, offset: val('evOffLo') ?? +I.offset }, hi = { mu: val('evMuHi') ?? +I.mu, offset: val('evOffHi') ?? +I.offset };
   if (lo.mu === hi.mu && lo.offset === hi.offset) return alert('請至少填一組不同的 μ 或干涉量偏差（下限／上限）');
-  const out = [];
-  for (const [label, c] of [['下限', lo], ['上限', hi]]) {
-    const r = await insertJob({ mu: c.mu, offset: c.offset, cycles: 1 }, `${label}工況`);
-    if (!r) return;
-    out.push(summarize(r, mode, c.mu, c.offset, `${label}（μ ${fmt(c.mu)}、偏差 ${fmt(c.offset)}）`));
+  // 多核心：下限／上限在獨立 Worker 同時計算，名目值在主 Worker（畫面與熱耦合資料維持名目值）
+  const parallel = (navigator.hardwareConcurrency || 1) >= 4;
+  const cases = [['下限', lo], ['上限', hi]];
+  const job = (c) => ({ mu: c.mu, offset: c.offset, cycles: 1 });
+  let side = null;
+  if (parallel) {
+    const pending = Promise.all(cases.map(([, c]) => insertInPool(job(c)))).then((v) => ({ v }), (e) => ({ e }));
+    if (!(await runInsertion())) { cancelPools(); return; }
+    showProgress(true);
+    $('progress').querySelector('.txt').textContent = '範圍分析：等待下限與上限工況完成…';
+    const done = await pending;
+    showProgress(false);
+    if (done.e?.message === '已取消') return;
+    if (done.e) log(`平行計算失敗（${done.e.message}），改為逐一計算`, 'w');
+    side = done.v || null;
   }
-  if (!(await runInsertion())) return; // 最後跑目前設定，畫面與熱耦合資料維持名目值
+  if (!side) {
+    side = [];
+    for (const [label, c] of cases) {
+      const r = await insertJob(job(c), `${label}工況`);
+      if (!r) return;
+      side.push(r);
+    }
+    if (!parallel && !(await runInsertion())) return;
+  }
+  const out = side.map((r, i) => { const [label, c] = cases[i]; return summarize(r, mode, c.mu, c.offset, `${label}（μ ${fmt(c.mu)}、偏差 ${fmt(c.offset)}）`); });
   const nom = current().hist[mode];
   current().range[mode] = [out[0], { ...nom, label: `名目（μ ${fmt(+I.mu)}、偏差 ${fmt(+I.offset)}）` }, out[1]];
   renderAll();

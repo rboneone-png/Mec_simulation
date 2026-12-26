@@ -751,6 +751,8 @@ export function renderAll() {
   renderGuide();
   renderMeasure();
   renderInsEval();
+  // 進階區塊：有啟用其中設定時（例如開啟舊專案）自動展開
+  for (const d of document.querySelectorAll('details.adv')) if (d.querySelector('input[type=checkbox]:checked') || (d.querySelector('#ins3Cycles') && (+$('ins3Offset').value || +$('ins3Cycles').value > 1))) d.open = true;
   document.body.classList.toggle('box-on', $('boxOn').checked);
   const du = DERATINGS[$('derSel').value]?.unit;
   $('derNWrap').hidden = !du;
