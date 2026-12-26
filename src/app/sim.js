@@ -23,7 +23,9 @@ export async function runThermal() {
   if (th.some((b) => b.type === 'curr') && !th.some((b) => b.type === 'volt')) return alert('通電分析需要至少一個「電位」邊界（例如接地 0 V）作為電流出口');
   showProgress(true);
   try {
-    if (meshStale()) await generateMesh();
+    const insOn = $('insOn').checked;
+    if (insOn) { if (!state.mesh?.separate) throw new Error('請先到「插入模擬」執行插入（之後不要重新產生網格），再回熱流模擬'); }
+    else if (meshStale()) await generateMesh();
     // 「套用到所有外表面」：展開為各零件全部 CAD 面（扣除已設定溫度／熱流入的面）
     const taken = new Set(th.filter((b) => b.type === 'temp' || b.type === 'heat' || b.type === 'wire').flatMap((b) => [...b.faces]));
     const bcs = th.map((b) => {
@@ -42,7 +44,8 @@ export async function runThermal() {
       }
       return base;
     });
-    const stressOn = $('thStress').checked;
+    const stressOn = $('thStress').checked && !insOn;
+    if ($('thStress').checked && insOn) log('插入耦合暫不支援同時計算熱應力，已略過', 'w');
     if (stressOn) for (const b of state.bcs) if (b.type === 'fixed' && b.faces.size) bcs.push(bcPayload(b));
     const transient = $('thType').value === 'transient';
     const setup = {
@@ -61,7 +64,7 @@ export async function runThermal() {
     if (stressOn && setup.materials.some((m) => !(m.alpha > 0))) log('部分零件沒有線膨脹係數 α，該零件不產生熱應變', 'w');
     // 結構 → 熱流耦合
     let coupling = null;
-    if ($('cpOn').checked || $('phOn').checked) {
+    if (!insOn && ($('cpOn').checked || $('phOn').checked)) {
       const mb = state.bcs.filter((b) => b.faces.size && (b.type === 'fixed' || (MECH_LOADS.has(b.type) && !BODY_BC.has(b.type)))).map((b) => ({ ...bcPayload(b), dvec: b.dvec, T: (b.Tq ?? 0) * 1000, axisMode: b.axisMode || 'auto', Fb: b.Fb ?? 0 }));
       if (!mb.some((b) => b.type === 'fixed' || b.type === 'disp')) throw new Error('結構耦合需要在「結構模擬」設定固定約束與負載');
       coupling = {
@@ -72,7 +75,7 @@ export async function runThermal() {
       for (const m of setup.materials) m.rho = m.rho ?? MATERIALS[m.key]?.rho;
       log(`結構耦合：先做結構分析（${coupling.plastic ? '彈塑性' : '線彈性'}）${coupling.pressure ? '，接觸熱導依接觸壓力' : ''}${coupling.plasticHeat ? '，塑性功發熱' : ''}`);
     }
-    const r = await fea.call('thermal', { bcs, setup, thContacts, contacts, stress, coupling }, onProgress);
+    const r = await fea.call('thermal', { insert: insOn ? { R: $('insR').value === '' ? null : +$('insR').value, Ra: +$('insRa').value || 1.6 } : null, bcs, setup, thContacts, contacts, stress, coupling }, onProgress);
     state.results = { ...r, page: 'thermal', stale: false, view: buildResultView(r) };
     state.step = r.steps.length - 1;
     state.resultType = 'temp'; $('resType').value = 'temp';

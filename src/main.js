@@ -1418,7 +1418,7 @@ $('matRe').onchange = (e) => {
 $('btnMesh').onclick = meshOnly;
 $('btnRun').onclick = runSimulation;
 $('autoMesh').addEventListener('change', () => { clearMesh(); renderAll(); });
-for (const id of ['cpOn', 'phOn', 'cpRa', 'phTime', 'phBeta', 'tetMod', 'nlgeom', 'dropH', 'dropDir', 'dropMu', 'impTime', 'impPlastic', 'dropAx', 'dropAy', 'dropGround', 'groundK', 'groundT', 'groundZ', 'impRate', 'impMs', 'impNl', 'impGc', 'impAms', 'impCfc', 'hardening', 'loadPath', 'nlTemp']) $(id).addEventListener('change', () => { invalidateResults(); renderAll(); });
+for (const id of ['insOn', 'insR', 'insRa', 'cpOn', 'phOn', 'cpRa', 'phTime', 'phBeta', 'tetMod', 'nlgeom', 'dropH', 'dropDir', 'dropMu', 'impTime', 'impPlastic', 'dropAx', 'dropAy', 'dropGround', 'groundK', 'groundT', 'groundZ', 'impRate', 'impMs', 'impNl', 'impGc', 'impAms', 'impCfc', 'hardening', 'loadPath', 'nlTemp']) $(id).addEventListener('change', () => { invalidateResults(); renderAll(); });
 
 // compare：見 app/compare.js
 initCompare();

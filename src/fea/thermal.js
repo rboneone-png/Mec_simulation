@@ -470,7 +470,7 @@ export const INSULATOR_RE = 1e-2;
  * bcs：[{ type: 'volt', V, faces } | { type: 'curr', I, faces }]
  * 回傳 { phi: Float64Array(nNode), cond: Uint8Array(零件是否為導體), sigma（S/m）, I, dV, warnings }
  */
-export function solveElectric(mesh, re, bcs, progress = () => {}, eFac = null) {
+export function solveElectric(mesh, re, bcs, progress = () => {}, eFac = null, iface = null) {
   const nE = mesh.elemPart.length, nen = mesh.elems.length / nE;
   const cond = re.map((r) => (r > 0 && r < INSULATOR_RE ? 1 : 0));
   if (!cond.some(Boolean)) throw new Error('沒有導電零件：請為導體設定電阻率（金屬材料已內建）');
@@ -486,7 +486,7 @@ export function solveElectric(mesh, re, bcs, progress = () => {}, eFac = null) {
   // 電流只能流入導體節點
   for (let n = 0; n < used.length; n++) if (!used[n]) ld.Q[n] = 0;
   const sigma = re.map((r, i) => (cond[i] ? 1 / r : 1));
-  const r = solveThermal(sub, { materials: sigma.map((s, i) => ({ k: s, name: `導體 ${i}` })), ...ld, Qvar: [], acCoef: null, kElem: eFac ? Float64Array.from(keep, (e) => eFac[e]) : null, convDiag: new Float64Array(used.length), convRhs: new Float64Array(used.length), tol: 1e-10 }, progress);
+  const r = solveThermal(sub, { materials: sigma.map((s, i) => ({ k: s, name: `導體 ${i}` })), ...ld, iface, Qvar: [], acCoef: null, kElem: eFac ? Float64Array.from(keep, (e) => eFac[e]) : null, convDiag: new Float64Array(used.length), convRhs: new Float64Array(used.length), tol: 1e-10 }, progress);
   const phi = Float64Array.from(r.steps[0].T);
   for (let n = 0; n < used.length; n++) if (!used[n]) phi[n] = 0;
   let vmin = Infinity, vmax = -Infinity;

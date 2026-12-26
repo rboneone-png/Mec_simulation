@@ -106,6 +106,39 @@ try {
   ok(vw.w && Math.abs(vw.Tmax - before) > 0.2 && Number.isFinite(vw.w.Q), '虛擬接線', `最高溫 ${before.toFixed(1)} → ${vw.Tmax.toFixed(1)} °C、流入電線 ${vw.w?.Q.toFixed(2)} W（等效環境 ${vw.w?.Teq.toFixed(1)} °C）`);
   if (process.env.SHOTS) await pg.screenshot({ path: path.join(process.env.SHOTS, 'wire.png') });
 
+  // 插入模擬 → 熱流耦合：鋼銷壓入（改為黃銅）軸套，通 10 A、接觸電阻 5 mΩ → 接觸面發熱應為 I²R = 0.5 W
+  await pg.click('#pageTabs [data-page=ins3d]');
+  await pg.click('#btnDemo');
+  await pg.waitForFunction(() => window.mecsim.state.parts.length === 2 && window.mecsim.state.bcs.some((b) => b.type === 'fixed'), null, { timeout: 90000 });
+  await pg.waitForTimeout(500);
+  await pg.fill('#meshSize', '2.5');
+  await run();
+  ok(await pg.evaluate(() => window.mecsim.state.results.insertion?.Fmax > 0), '插入模擬');
+  await pg.click('#pageTabs [data-page=thermal]');
+  await pg.evaluate(() => {
+    const m = window.mecsim, s = m.state, C = m.viewer.camera.position.constructor;
+    const pin = s.parts.find((p) => p.name.includes('鋼銷')), hub = s.parts.find((p) => p !== pin);
+    hub.material = { ...s.parts[0].material, key: 'c2600', name: '黃銅', E: 110000, nu: 0.34, sy: 125, rho: 8530, k: 120, cp: 375, re: 6.2e-8, are: 0, by: 0 };
+    pin.material = { ...pin.material, re: 1.6e-7, are: 0 };
+    const face = (p, z) => `${p.id}:${m.findFace(p, new C(0, 0, z))}`;
+    const base = { vector: [0, 0, 0], p: 0, dirs: [true, true, true], h: 10, Tinf: 25, eps: 0.9 };
+    s.bcs.push({ ...base, id: 901, type: 'curr', name: '銷端 10 A', Ic: 10, faces: new Set([face(pin, 1)]) });
+    s.bcs.push({ ...base, id: 902, type: 'volt', name: '軸套底 0 V', Vv: 0, faces: new Set([face(hub, -1)]) });
+    s.bcs.push({ ...base, id: 903, type: 'conv', name: '自然對流', allExt: true, faces: new Set() });
+    m.renderAll();
+  });
+  await pg.check('#insOn');
+  await pg.fill('#insR', '5');
+  await run();
+  const ic = await pg.evaluate(() => { const r = window.mecsim.state.results; return { c: r.insertCoupling, P: r.electric?.P, R: r.electric?.R, Tmax: r.steps.at(-1).Tmax, qin: r.steps.at(-1).qin, qc: r.steps.at(-1).qconv }; });
+  ok(ic.c && Math.abs(ic.c.P - 0.5) < 0.02 && ic.R > 0.005 && ic.Tmax > 26 && Math.abs(ic.qin + ic.qc) < 0.02 * ic.qin, '插入熱流耦合（接觸發熱 = I²R、熱平衡）', ic.c ? `接觸發熱 ${ic.c.P?.toFixed(3)} W、總電阻 ${(ic.R * 1000).toFixed(2)} mΩ、最高 ${ic.Tmax.toFixed(1)} °C、正向力 ${ic.c.F.toFixed(0)} N` : '');
+  if (process.env.SHOTS) await pg.screenshot({ path: path.join(process.env.SHOTS, 'inscouple.png') });
+  await pg.fill('#insR', '');
+  await run();
+  const est = await pg.evaluate(() => window.mecsim.state.results.insertCoupling);
+  ok(est?.estimated && est.R > 0 && est.R < 5, '接觸電阻理論估計', est ? `${est.R.toPrecision(3)} mΩ` : '');
+  await pg.uncheck('#insOn');
+
   // 主題、說明、手機版面
   await pg.click('#btnTheme');
   ok(await pg.evaluate(() => document.documentElement.dataset.theme === 'light'), '淺色主題');
