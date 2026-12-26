@@ -17,6 +17,7 @@ import { buildCableMesh, cableLayout } from '../src/cable.js';
 import { wireEquivalent, wireChain } from '../src/wire.js';
 import { enclosureRise } from '../src/enclosure.js';
 import { DERATINGS } from '../src/derate.js';
+import { combineCurve, judge, parseCurve, parseGroups, peak as evPeak } from '../src/insert-eval.js';
 import { contactCoupling } from '../src/fea/insert-couple.js';
 import { precomputeGeometry } from '../src/fea/elements.js';
 import { packData, unpackData } from '../src/project.js';
@@ -801,6 +802,23 @@ check('  伸長量 = L(σ/E + εp)', ux, 100 * (sigma / steel.E + epRef), 0.03);
   check('  氧化 1000 h +20%：接觸電阻 [mΩ]', contactCoupling(pairs, m2, { R: 1, hours: 1000, r1000: 100, ox: 20 }).info.R, 1.2, 1e-9);
 }
 
+// ---------- 2j. 插拔力評估 ----------
+{
+  console.log('\n[插拔評估] 多端子／長短針合成、規格判定、CSV 解析');
+  const c = [[0, 0], [1, 10], [2, 6]];
+  const same = combineCurve(c, parseGroups('', 4));
+  check('  4 端子同時接觸：最大力 [N]', evPeak(same), 40, 1e-9);
+  const st = combineCurve(c, parseGroups('2@0, 2@1', 0));
+  check('  長短針 2@0＋2@1：最大力 [N]', evPeak(st), 2 * 10 + 2 * 6, 1e-9);
+  check('  拔出合成（晚接觸者較早脫離）[N]', evPeak(combineCurve(c, parseGroups('1@0, 1@1', 0), true)), 16, 1e-9);
+  const rows = parseCurve('行程,力\n0,0\n1;1.5\n2\t2', 'kgf');
+  check('  CSV（kgf → N）', rows[2][1], 2 * 9.80665, 1e-9);
+  const j = judge([{ mode: 'insert', label: 'a', Fn: 8, curve: c }], { ins: 30, pull: 5, fn: 3, contacts: 2, groups: parseGroups('', 4) });
+  const okJ = j[0].ok === false && j[1].ok === null && j[2].ok === true;
+  if (!okJ) failed++;
+  console.log(`${okJ ? '✔' : '✘'}   規格判定：插入力超限、拔出無資料、正向力合格`);
+}
+
 // ---------- 2g. 多芯導線（大型模型解法） ----------
 {
   console.log('\n[多芯導線 127／37 芯] 芯線不重疊；大型模型的純量解法滿足熱平衡');
@@ -1088,7 +1106,7 @@ if (inGroup('insert')) {
   for (let e = 0; e < mesh.elemPart.length; e++) if (mesh.elemPart[e] === mv) for (let k = 0; k < nen; k++) body[mesh.elems[e * nen + k]] = 1;
   const pom = { name: 'pom', E: 2900, nu: 0.37, sy: 65, su: 68, eu: 0.1, ef: 0.4 }, st = { name: 's45c', E: 205000, nu: 0.29, sy: 490, su: 690, eu: 0.12, ef: 0.17 };
   const mats = mv === 0 ? [st, pom] : [pom, st];
-  const run = (mode) => {
+  const run = (mode, o = {}) => {
     const fixed = new Uint8Array(nNode * 3);
     for (let n = 0; n < nNode; n++) if (!body[n] && X[3 * n + 2] < 0.05) fixed[3 * n] = fixed[3 * n + 1] = fixed[3 * n + 2] = 1; // 軸套底面
     const zr = mode === 'insert' ? Math.max(...Array.from({ length: nNode }, (_, n) => (body[n] ? X[3 * n + 2] : -Infinity))) : null;
@@ -1096,8 +1114,8 @@ if (inGroup('insert')) {
     for (let n = 0; n < nNode; n++) if (body[n] && (mode === 'insert' ? X[3 * n + 2] > zr - 0.05 : X[3 * n + 2] > 15.95)) push.push(n);
     const S = mode === 'insert' ? 11 : 11;
     const d0 = mode === 'insert' ? [0, 0, S] : [0, 0, 0], d1 = mode === 'insert' ? [0, 0, 0] : [0, 0, S];
-    const nts = createNTS(mesh, { moving: mv, h: 2.5, E: mats.map((m) => m.E), mu: 0.15 });
-    return solveStatic(mesh, { materials: mats, steps: 8, loadFactor: 1, tol: 1e-6, fixed, F: new Float64Array(nNode * 3), h: 2.5, drive: { push: Int32Array.from(push), body, d0, d1 }, nts });
+    const nts = createNTS(mesh, { moving: mv, h: 2.5, E: mats.map((m) => m.E), mu: 0.15, offset: o.offset });
+    return solveStatic(mesh, { materials: mats, steps: o.cycles ? 16 * o.cycles : 8, loadFactor: 1, tol: 1e-6, fixed, F: new Float64Array(nNode * 3), h: 2.5, drive: { push: Int32Array.from(push), body, d0, d1, cycles: o.cycles }, nts });
   };
   const ins = run('insert');
   const fi = ins.steps.map((s) => s.insert);
@@ -1113,6 +1131,13 @@ if (inGroup('insert')) {
   const okPull = pull.steps.length === 8 && fp[0].force > 0 && fp.every((x, i) => !i || x.force <= fp[i - 1].force * 1.02 + 1e-3 * fp[0].force) && Math.abs(fp[fp.length - 1].force) < 0.01 * fp[0].force;
   if (!okPull) failed++;
   console.log(`${okPull ? '✔' : '✘'}   拔出：起點最大、隨嚙合長度遞減，完全拔出後為 0`);
+  const tight = run('insert', { offset: 0.05 }); // 單邊 +0.05 mm（原單邊干涉 0.1）
+  check('公差偏差 +50% 單邊干涉：末端插入力比', tight.steps.at(-1).insert.force / fi.at(-1).force, 1.5, 0.15);
+  const two = run('insert', { cycles: 2 }).steps.map((s) => s.insert);
+  const half = two.length / 4; // 單程步數
+  const okCyc = two.length === 32 && Math.min(...two.slice(8, 16).map((x) => x.force)) < 0 && two[31].stroke < 1e-9 && Math.abs(two[23].force / two[7].force - 1) < 0.05;
+  if (!okCyc) failed++;
+  console.log(`${okCyc ? '✔' : '✘'}   來回 2 次：插到底 ${two[7].force.toFixed(0)} → ${two[23].force.toFixed(0)} N（彈性應相同），退回時為拔出力（單程 ${half} 步）`);
 }
 
 // ---------- 專案檔：網格＋結果打包還原 ----------

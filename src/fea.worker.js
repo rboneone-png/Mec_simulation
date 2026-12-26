@@ -183,19 +183,24 @@ function solveInsertion(data, progress) {
   const S = I.stroke;
   const d0 = !pull && I.start === 'final' ? dir.map((v) => -v * S) : [0, 0, 0];
   const d1 = d0.map((v, i) => v + dir[i] * S);
-  const nts = createNTS(mesh, { moving: mv, h, E: data.setup.materials.map((m) => m.E), mu: I.mu, tetMod: !!data.setup.tetMod });
+  const nts = createNTS(mesh, { moving: mv, h, E: data.setup.materials.map((m) => m.E), mu: I.mu, offset: I.offset || 0, tetMod: !!data.setup.tetMod });
   const F = new Float64Array(nNode * 3);
+  // 多次插拔（僅插入模式）：每趟「插到底 → 退回起點」
+  const cycles = pull ? 1 : Math.min(10, Math.max(1, Math.round(I.cycles || 1)));
+  const multi = cycles > 1;
+  let full = null; // 最後一次插到底的接觸狀態
+  const onRecord = (k, u) => { if (multi && k === (2 * cycles - 1) * I.steps) full = { pairs: nts.pairs(), u: Float64Array.from(u) }; };
   const r = solveStatic(work, {
-    ...data.setup, loadFactor: 1, steps: I.steps, fixed, F, h,
-    drive: { push: Int32Array.from(push), body, d0, d1 }, nts,
+    ...data.setup, loadFactor: 1, steps: multi ? 2 * cycles * I.steps : I.steps, fixed, F, h,
+    drive: { push: Int32Array.from(push), body, d0, d1, ...(multi ? { cycles, onRecord } : {}) }, nts,
   }, progress);
   // 熱流耦合：插入完成時的接觸配對與變形位置（交給主程式保存，可隨專案存檔）
-  if (!pull) r.insertData = packPairs(nts.pairs(), Float64Array.from(r.steps[r.steps.length - 1].u), Math.max(0, ...r.steps.map((s) => s.insert?.force || 0)));
+  if (!pull && (!multi || full)) r.insertData = packPairs(full?.pairs || nts.pairs(), full?.u || Float64Array.from(r.steps[r.steps.length - 1].u), Math.max(0, ...r.steps.map((s) => s.insert?.force || 0)));
   r.warnings = [...warnings, ...r.warnings];
   r.totalLoad = [0, 0, 0];
   const Fmax = Math.max(0, ...r.steps.map((s) => s.insert?.force || 0));
   if (!r.steps.some((s) => s.insert?.nAct)) r.warnings.push(pull ? '拔出過程中零件都沒有接觸：請確認 CAD 為組裝完成位置、插入件與方向' : '整個行程中零件都沒有接觸：請確認插入件、插入方向與行程（以及 CAD 位置是「插入完成」或「插入起點」）');
-  r.insertion = { mode: pull ? 'pull' : 'insert', dir, stroke: S, moving: mv, Fmax, mu: I.mu, start: I.start, pushNodes: push.size, slaves: nts.slaves };
+  r.insertion = { mode: pull ? 'pull' : 'insert', dir, stroke: S, moving: mv, Fmax, mu: I.mu, start: I.start, pushNodes: push.size, slaves: nts.slaves, offset: I.offset || 0, cycles, half: I.steps };
   return r;
 }
 

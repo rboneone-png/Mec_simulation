@@ -128,6 +128,7 @@ export function createNTS(mesh, opts) {
   const penalty = opts.penalty ?? 10;
   const Emin = (p) => Math.min(opts.E[moving], opts.E[p]);
   const mu = opts.mu ?? 0.2;
+  const offset = opts.offset || 0; // 單邊干涉量偏差 [mm]（正 = 較緊），用於公差範圍分析
 
   // 狀態
   let cand = null; // 每個從屬節點的候選面（CSR）
@@ -268,7 +269,7 @@ export function createNTS(mesh, opts) {
         if (opp < 0.25) continue;
         const score = resB.dist2 - opp * 1e-6 * h * h;
         const better = (resB.inside && !bin) || (resB.inside === bin && score < bd);
-        if (better) { bf = f; bd = score; bin = resB.inside; res.xi = resB.xi; res.eta = resB.eta; res.g = resB.g; res.n = resB.n; }
+        if (better) { bf = f; bd = score; bin = resB.inside; res.xi = resB.xi; res.eta = resB.eta; res.g = resB.g - offset; res.n = resB.n; }
       }
       let on = bf >= 0 && res.g < 0;
       if (update && !frozen) { if ((on ? 1 : 0) !== active[s]) changes++; active[s] = on ? 1 : 0; }
