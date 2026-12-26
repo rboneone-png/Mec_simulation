@@ -138,7 +138,7 @@ export function solveThermal(mesh, setup, progress = () => {}) {
 
   const tol = setup.tol ?? 1e-8;
   // 大型模型（例如多芯導線）：純量重排序 IC 前置解法；以上一次的解暖啟動，非線性迭代間沿用分解
-  const large = nNode > 40000;
+  const large = nNode > 12000 && !ik; // 介面熱導（非常大的係數）仍用通用解法
   let big = null, guess = setup.x0 || null;
   const freeN = large ? Uint8Array.from({ length: nNode }, (_, n) => free[3 * n]) : null;
   // 兩層前置條件的群組：節點歸屬於相鄰零件中導熱最好者

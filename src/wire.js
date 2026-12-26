@@ -25,17 +25,20 @@ export function wireEquivalent(p) {
   const n = Math.max(1, Math.round(p.n || 1)), L = Math.max(p.length, 1) * 1e-3, I = Math.abs(p.current || 0);
   const Ta = p.Tinf, eps = p.eps ?? 0.9;
   if (!(p.area > 0 && p.tIns >= 0 && p.kIns > 0)) throw new Error('虛擬接線：截面積、絕緣熱傳導係數需大於 0');
+  // 線束：多條綁在一起時，以等效外徑（填充率 0.7）的單一圓柱散熱，各線發熱與導熱截面合併
+  const bundle = !!p.bundle && n > 1;
+  const Ds = bundle ? D * Math.sqrt(n / 0.7) : D, nb = bundle ? n : 1;
   let rise = 0, H = 0, h = 0, q = 0, dTs = 15;
   for (let i = 0; i < 200; i++) {
     // 自然對流係數依表面溫升（靠近端子處電線較熱，至少以 15 K 估計）
-    const Ts = Ta + dTs, hc = 1.32 * (dTs / D) ** 0.25;
+    const Ts = Ta + dTs, hc = 1.32 * (dTs / Ds) ** 0.25;
     const hr = eps * 5.67e-8 * (Ts + Ta + 546.3) * ((Ts + 273.15) ** 2 + (Ta + 273.15) ** 2);
     h = hc + hr;
-    const R = Math.log(ro / rc) / (2 * Math.PI * p.kIns) + 1 / (h * Math.PI * D); // K·m/W
+    const R = Math.log(ro / rc) / (2 * Math.PI * p.kIns * nb) + 1 / (h * Math.PI * Ds); // K·m/W
     H = 1 / R;
-    q = (I * I * RHO_20 * Math.max(0.2, 1 + ALPHA * (Ta + rise - 20))) / A; // W/m
+    q = (nb * I * I * RHO_20 * Math.max(0.2, 1 + ALPHA * (Ta + rise - 20))) / A; // W/m
     const next = q / H;
-    const surf = q / (h * Math.PI * D);
+    const surf = q / (h * Math.PI * Ds);
     if (next > 2000) {
       const s = suggestSize(p);
       throw new Error(`虛擬接線：每條 ${+I.toFixed(2)} A 通過 ${p.area} mm² 的電線，發熱大於散熱，溫度算不出穩定值。${s ? `請改用 ${s} 以上的線徑` : '請增加線數'}，或確認線數與「每條電流」是否正確（電流留空時取同一面的「電流」邊界 ÷ 線數）`);
@@ -44,9 +47,9 @@ export function wireEquivalent(p) {
     rise = next; dTs = Math.max(15, surf);
     if (done) break;
   }
-  const m = Math.sqrt(H / (K_CU * A)), mL = m * L, G0 = Math.sqrt(H * K_CU * A), far = Ta + rise;
+  const kA = K_CU * A * nb, m = Math.sqrt(H / kA), mL = m * L, G0 = Math.sqrt(H * kA), far = Ta + rise;
   const fixed = p.end === 'fixed';
-  const G = n * G0 * (fixed ? 1 / Math.tanh(mL) : Math.tanh(mL));
+  const G = (n / nb) * G0 * (fixed ? 1 / Math.tanh(mL) : Math.tanh(mL));
   const Teq = fixed ? far + ((p.Tend ?? Ta) - far) / Math.cosh(Math.min(mL, 700)) : far;
   return { G, Teq, selfRise: rise, h, H, reach: (3 / m) * 1000, qPerM: q, n };
 }

@@ -1,10 +1,11 @@
+import { cableSurface } from '../cable.js';
 import { wireEquivalent } from '../wire.js';
 // 由 main.js 拆出；initSim() 需在 main.js 原位置呼叫（綁定事件、建立狀態）
 import { MATERIALS } from '../materials.js';
 import { MU_PRESETS } from '../fea/contact.js';
 import { elecPower } from '../fea/thermal.js';
 import { fmt } from '../plots.js';
-import { $, BODY_BC, MECH_LOADS, THERMAL_BC, autoMeshSize, bodyPayload, contactMu, contactType, curStep, faceInfo, faceSoup, fea, generateMesh, invalidateResults, isInsert, meshStale, modelSize, onProgress, pairKey, partById, partIndex, showProgress, state } from '../main.js';
+import { $, BODY_BC, cableSpec, installMesh, meshPayload, MECH_LOADS, THERMAL_BC, autoMeshSize, bodyPayload, contactMu, contactType, curStep, faceInfo, faceSoup, fea, generateMesh, invalidateResults, isInsert, meshStale, modelSize, onProgress, pairKey, partById, partIndex, showProgress, state } from '../main.js';
 import { defaultAre, log, refineKey, renderAll, setMode } from './panels.js';
 
 /** 虛擬接線的計算參數；電流未填時取同面「電流」邊界（依線數均分） */
@@ -12,33 +13,61 @@ export function wireParams(b) {
   const n = Math.max(1, Math.round(b.wn || 1));
   const same = state.bcs.filter((c) => c.type === 'curr' && [...c.faces].some((k) => b.faces.has(k)));
   const current = b.wI ?? same.reduce((s, c) => s + Math.abs(c.Ic || 0), 0) / n;
-  return { area: b.wA ?? 0.823, tIns: b.wt ?? 0.4, kIns: b.wk ?? 0.16, n, length: b.wL ?? 1000, current, end: b.wEnd || 'open', Tend: b.wTe ?? 25, Tinf: b.Tinf ?? 25, eps: b.eps ?? 0.9 };
+  return { bundle: !!b.wb, area: b.wA ?? 0.823, tIns: b.wt ?? 0.4, kIns: b.wk ?? 0.16, n, length: b.wL ?? 1000, current, end: b.wEnd || 'open', Tend: b.wTe ?? 25, Tinf: b.Tinf ?? 25, eps: b.eps ?? 0.9 };
 }
 
 // ---------- 熱流模擬 ----------
-export async function runThermal() {
-  if (!state.parts.length) return alert('請先載入模型');
-  const th = state.bcs.filter((b) => THERMAL_BC.has(b.type) && (b.faces.size || ((b.type === 'conv' || b.type === 'rad') && b.allExt)));
-  if (!th.some((b) => ['temp', 'conv', 'rad', 'wire'].includes(b.type))) return alert('請至少設定一個「固定溫度」、「對流」或「熱輻射」邊界條件（熱需要散出去的地方）');
-  if (th.some((b) => b.type === 'curr') && !th.some((b) => b.type === 'volt')) return alert('通電分析需要至少一個「電位」邊界（例如接地 0 V）作為電流出口');
-  showProgress(true);
-  try {
-    const insOn = $('insOn').checked;
-    if (insOn) { if (!state.mesh?.separate) throw new Error('請先到「插入模擬」執行插入（之後不要重新產生網格），再回熱流模擬'); }
-    else if (meshStale()) await generateMesh();
+/** 插入模擬的輸入摘要：變更時舊的接觸結果即失效 */
+function insertKey() {
+  const I = state.ins3;
+  return JSON.stringify([
+    I.mode, partIndex(I.partId), I.dir, +I.stroke, +I.steps, I.start, +I.mu,
+    state.parts.map((p) => [p.material.E, p.material.nu, p.material.sy, p.material.su, p.material.eu]),
+    state.bcs.filter((b) => (b.type === 'fixed' || b.type === 'push') && b.faces.size).map((b) => [b.type, [...b.faces].map((k) => { const [pid, f] = k.split(':').map(Number); return `${partIndex(pid)}:${f}`; }).sort()]),
+  ]);
+}
+const meshSum = () => state.mesh.nodes.reduce((a, v) => a + Math.abs(v), 0);
+
+/** 接續插入模擬：確認接觸資料有效，需要時重建相同的插入網格 */
+async function prepareInsert() {
+  const d = state.insertData;
+  if (!d) throw new Error('請先到「插入模擬」執行插入（插入模式），再回熱流模擬');
+  if (d.key !== insertKey()) throw new Error('插入模擬的設定或材料已變更，請重新執行插入模擬');
+  if (!state.mesh || !state.mesh.separate || state.mesh.restored) {
+    log('重建插入模擬的網格…');
+    const data = await meshPayload(true, { separate: true, size: d.size });
+    const res = await fea.call('mesh', data, onProgress);
+    installMesh({ ...res, size: data.size, refineKey: refineKey() });
+    state.results = null;
+  }
+  if (state.mesh.nodes.length !== d.u.length || Math.abs(meshSum() - d.sum) > 1e-4 * d.sum) throw new Error('重建的網格與插入模擬時不同，請重新執行插入模擬');
+}
+
+/** 熱流模擬送給 Worker 的資料；scale：電流（或電壓）倍率，允許電流計算用 */
+export function thermalPayload(th, insOn, scale = 1) {
+  const cur = th.filter((b) => b.type === 'curr');
+  // 多芯導線的外被對流係數依目前電流重新估計
+  const cable = th.some((b) => b.cableH) ? cableSpec() : null;
+  if (cable) {
+    const loaded = Math.max(1, cur.reduce((a, b) => a + b.faces.size, 0));
+    const current = (cur.reduce((a, b) => a + Math.abs(b.Ic || 0), 0) * scale) / loaded;
+    const eps = state.bcs.find((b) => b.type === 'rad')?.eps ?? 0;
+    for (const b of th) if (b.cableH) { const est = cableSurface(cable, { current, loaded, ambient: b.Tinf, eps }).h; if (scale === 1) b.h = est; else b._h = est; }
+  }
     // 「套用到所有外表面」：展開為各零件全部 CAD 面（扣除已設定溫度／熱流入的面）
     const taken = new Set(th.filter((b) => b.type === 'temp' || b.type === 'heat' || b.type === 'wire').flatMap((b) => [...b.faces]));
     const bcs = th.map((b) => {
       const faces = (b.type === 'conv' || b.type === 'rad') && b.allExt ? state.parts.flatMap((p) => Array.from({ length: p.faceCount }, (_, f) => `${p.id}:${f}`)).filter((k) => !taken.has(k)) : [...b.faces];
-      const base = { ...bcPayload({ ...b, faces: new Set(faces) }), T: b.T, mode: b.mode, P: b.P, qf: b.qf, h: b.h, Tinf: b.Tinf, eps: b.eps, V: b.V, I: b.I, R: b.R, eform: b.eform, eta: b.eta, prof: b.prof, auto: !!b.auto && !b.forced, forced: !!b.forced, vel: b.vel ?? 2, Lc: b.Lc ?? 0, gdir: { 'z-': [0, 0, -1], 'y-': [0, -1, 0], 'x-': [-1, 0, 0], 'z+': [0, 0, 1], 'y+': [0, 1, 0], 'x+': [1, 0, 0] }[b.gdir || 'z-'] };
+      const base = { ...bcPayload({ ...b, faces: new Set(faces) }), T: b.T, mode: b.mode, P: b.P, qf: b.qf, h: b.cableH && scale !== 1 ? b._h : b.h, Tinf: b.Tinf, eps: b.eps, V: b.V, I: b.I, R: b.R, eform: b.eform, eta: b.eta, prof: b.prof, auto: !!b.auto && !b.forced, forced: !!b.forced, vel: b.vel ?? 2, Lc: b.Lc ?? 0, gdir: { 'z-': [0, 0, -1], 'y-': [0, -1, 0], 'x-': [-1, 0, 0], 'z+': [0, 0, 1], 'y+': [0, 1, 0], 'x+': [1, 0, 0] }[b.gdir || 'z-'] };
       if (b.type === 'vheat') base.parts = [...new Set([...b.faces].map((k) => partIndex(+k.split(':')[0])))].filter((i) => i >= 0);
       if (b.type === 'heat') base.Pw = b.mode === 'flux' ? (b.qf || 0) * 1e-6 * [...b.faces].reduce((a, k) => { const [pid, fid] = k.split(':').map(Number); return a + faceInfo(faceSoup(partById(pid), fid)).area; }, 0) : b.mode === 'elec' ? elecPower(b) : b.P || 0;
       // 通電邊界：電位 V／電流 I 欄位
-      if (b.type === 'volt') base.V = b.Vv ?? 0;
-      if (b.type === 'curr') base.I = b.Ic ?? 0;
+      if (b.type === 'volt') base.V = (b.Vv ?? 0) * (cur.length ? 1 : scale);
+      if (b.type === 'curr') base.I = (b.Ic ?? 0) * scale;
       // 虛擬接線：換算成端子面的等效對流（h = G ÷ 面積、環境溫度 = 等效值）
       if (b.type === 'wire') {
-        const w = wireEquivalent(wireParams(b));
+        const wp = wireParams(b);
+        const w = wireEquivalent({ ...wp, current: wp.current * scale });
         const area = [...b.faces].reduce((a, k) => { const [pid, fid] = k.split(':').map(Number); return a + faceInfo(faceSoup(partById(pid), fid)).area; }, 0) * 1e-6;
         return { ...base, type: 'conv', h: w.G / area, Tinf: w.Teq, auto: false, forced: false, wire: { name: b.name, G: w.G, Teq: w.Teq } };
       }
@@ -52,7 +81,6 @@ export async function runThermal() {
       materials: state.parts.map((p) => { const lib = MATERIALS[p.material.key] || {}; return { ...p.material, name: p.name, k: p.material.k ?? lib.k, cp: p.material.cp ?? lib.cp, rho: p.material.rho ?? lib.rho, alpha: p.material.alpha ?? lib.alpha, re: 're' in p.material ? p.material.re : lib.re, are: p.material.are ?? defaultAre(p.material), bk: p.material.bk || 0, bc: p.material.bc || 0, by: p.material.by || 0 }; }),
       transient, T0: +$('thT0').value || 0, time: +$('thTime').value || 0, steps: +$('thSteps').value || 1, tol: 1e-8, bbar: $('tetMod').checked,
     };
-    log(`開始熱流模擬（${transient ? `暫態，${setup.time} s／${setup.steps} 步` : '穩態'}）…`);
     // 接觸熱阻（依網格偵測到的介面）與熱應力用的結構零件結合設定
     const thContacts = {}, contacts = {};
     for (const I of state.mesh.interfaces || []) {
@@ -75,7 +103,38 @@ export async function runThermal() {
       for (const m of setup.materials) m.rho = m.rho ?? MATERIALS[m.key]?.rho;
       log(`結構耦合：先做結構分析（${coupling.plastic ? '彈塑性' : '線彈性'}）${coupling.pressure ? '，接觸熱導依接觸壓力' : ''}${coupling.plasticHeat ? '，塑性功發熱' : ''}`);
     }
-    const r = await fea.call('thermal', { insert: insOn ? { R: $('insR').value === '' ? null : +$('insR').value, Ra: +$('insRa').value || 1.6 } : null, bcs, setup, thContacts, contacts, stress, coupling }, onProgress);
+  return { insert: insOn ? insertRequest() : null, bcs, setup, thContacts, contacts, stress, coupling };
+}
+
+const num = (id) => ($(id).value === '' ? null : +$(id).value);
+const insertRequest = () => ({ ...state.insertData, R: num('insR'), Ra: +$('insRa').value || 1.6, hours: num('insHours'), r1000: +$('insRet').value || 85 });
+
+/** 熱流邊界條件檢查；回傳使用中的條件，不足時回傳 null */
+export function thermalBcs() {
+  if (!state.parts.length) { alert('請先載入模型'); return null; }
+  const th = state.bcs.filter((b) => THERMAL_BC.has(b.type) && (b.faces.size || ((b.type === 'conv' || b.type === 'rad') && b.allExt)));
+  if (!th.some((b) => ['temp', 'conv', 'rad', 'wire'].includes(b.type))) { alert('請至少設定一個「固定溫度」、「對流」或「熱輻射」邊界條件（熱需要散出去的地方）'); return null; }
+  if (th.some((b) => b.type === 'curr') && !th.some((b) => b.type === 'volt')) { alert('通電分析需要至少一個「電位」邊界（例如接地 0 V）作為電流出口'); return null; }
+  return th;
+}
+
+/** 準備熱流模擬需要的網格 */
+export async function thermalMesh() {
+  if ($('insOn').checked) await prepareInsert();
+  else if (meshStale()) await generateMesh();
+  return $('insOn').checked;
+}
+
+export async function runThermal() {
+  const th = thermalBcs();
+  if (!th) return;
+  showProgress(true);
+  try {
+    const insOn = await thermalMesh();
+    const data = thermalPayload(th, insOn);
+    const transient = data.setup.transient;
+    log(`開始熱流模擬（${transient ? `暫態，${data.setup.time} s／${data.setup.steps} 步` : '穩態'}）…`);
+    const r = await fea.call('thermal', data, onProgress);
     state.results = { ...r, page: 'thermal', stale: false, view: buildResultView(r) };
     state.step = r.steps.length - 1;
     state.resultType = 'temp'; $('resType').value = 'temp';
@@ -86,6 +145,75 @@ export async function runThermal() {
     const last = curStep();
     log(`完成：${r.stats.seconds.toFixed(1)} s，溫度 ${fmt(last.Tmin, 4)} ～ ${fmt(last.Tmax, 4)} °C`);
     setMode('result');
+  } catch (e) {
+    if (e.message !== '已取消') { log(`錯誤：${e.message}`, 'e'); console.error(e); }
+  } finally {
+    showProgress(false);
+    renderAll();
+  }
+}
+
+/**
+ * 允許電流：把所有「電流」邊界（沒有時為電位）按同一倍率縮放，找出指定零件（或整個模型）最高溫 = 上限的倍率
+ * 溫升大致正比於電流平方：以 x = 倍率² 做割線法
+ */
+export async function findAllowableCurrent() {
+  const th = thermalBcs();
+  if (!th) return;
+  const cur = th.filter((b) => b.type === 'curr' && b.Ic);
+  if (!cur.length && !th.some((b) => b.type === 'volt' && b.Vv)) return alert('允許電流計算需要「電流」邊界（或不為 0 的電位差）');
+  const limit = +$('allowT').value, part = +$('allowPart').value;
+  if (!Number.isFinite(limit)) return alert('請輸入溫度上限');
+  const amb = Math.min(...th.filter((b) => ['conv', 'rad', 'wire', 'temp'].includes(b.type)).map((b) => (b.type === 'temp' ? b.T ?? 25 : b.Tinf ?? 25)));
+  if (!(limit > amb + 1)) return alert(`溫度上限需高於環境溫度（${fmt(amb)} °C）`);
+  $('allowOut').innerHTML = '';
+  showProgress(true);
+  try {
+    const insOn = await thermalMesh();
+    const hist = [];
+    const evalAt = async (s) => {
+      const data = thermalPayload(th, insOn, s);
+      data.setup.transient = false;
+      data.stress = null;
+      const r = await fea.call('thermal', data, (m) => onProgress({ ...m, stage: `允許電流 第 ${hist.length + 1} 次：${m.stage}` }));
+      const last = r.steps[r.steps.length - 1];
+      const T = part >= 0 ? last.partTmax[part] : last.Tmax;
+      if (!Number.isFinite(T)) throw new Error('無法取得溫度');
+      hist.push([s, T]);
+      log(`允許電流：倍率 ${fmt(s, 4)} → ${fmt(T, 4)} °C`);
+      return T;
+    };
+    let s0 = 1, T0;
+    for (;;) { // 目前電流若已熱失控（虛擬接線），先減半
+      try { T0 = await evalAt(s0); break; } catch (e) { if (!/穩定值/.test(e.message) || s0 < 1e-3) throw e; s0 /= 2; }
+    }
+    if (!(T0 > amb + 1e-3)) throw new Error('目前電流幾乎沒有溫升，無法推算：請確認通電邊界與檢查零件');
+    let x0 = s0 * s0, x1 = x0 * ((limit - amb) / (T0 - amb)), T1;
+    let lo = T0 <= limit ? x0 : 0, hi = T0 > limit ? x0 : Infinity; // 已知合格／超溫的範圍
+    let best = null;
+    for (let it = 0; it < 12; it++) {
+      try { T1 = await evalAt(Math.sqrt(x1)); } catch (e) { if (!/穩定值/.test(e.message)) throw e; hi = x1; x1 = (lo + hi) / 2; continue; }
+      if (T1 <= limit) lo = Math.max(lo, x1); else hi = Math.min(hi, x1);
+      if (Math.abs(T1 - limit) < 0.3) { best = [Math.sqrt(x1), T1]; break; }
+      const slope = (T1 - T0) / (x1 - x0);
+      let next = slope > 0 ? x1 + (limit - T1) / slope : x1 * 2;
+      if (!(next > lo && next < hi)) next = Number.isFinite(hi) ? (lo + hi) / 2 : x1 * 2;
+      x0 = x1; T0 = T1; x1 = next;
+    }
+    if (!best) throw new Error('12 次內未收斂到溫度上限：請確認散熱條件');
+    const [s, T] = best;
+    const total = cur.reduce((a, b) => a + Math.abs(b.Ic), 0);
+    const what = cur.length ? `總電流 <b>${fmt(total * s, 4)} A</b>（目前 ${fmt(total, 4)} A 的 ${fmt(s, 3)} 倍）` : `電位差為目前的 <b>${fmt(s, 3)} 倍</b>`;
+    const cable = cableSpec();
+    const per = cable && cur.length ? `，每芯 <b>${fmt((total * s) / cur.reduce((a, b) => a + b.faces.size, 0), 4)} A</b>` : '';
+    $('allowOut').innerHTML = `→ ${part >= 0 ? state.parts[part].name : '整個模型'}最高溫達 ${fmt(T, 4)} °C 時：${what}${per}<br><span style="color:var(--text-dim)">穩態、依目前散熱條件計算；未含安全係數與降載規定。</span><br><button type="button" class="btn sm" id="allowApply">套用此電流並模擬</button>`;
+    log(`允許電流：溫度上限 ${fmt(limit)} °C → ${cur.length ? `總電流 ${fmt(total * s, 4)} A` : `電位差倍率 ${fmt(s, 3)}`}`);
+    $('allowApply').onclick = () => {
+      if (cur.length) for (const b of cur) { b.Ic = +(b.Ic * s).toPrecision(5); b.name = b.name.replace(/(\d+(\.\d+)?) A$/, `${fmt(cable ? b.Ic / b.faces.size : b.Ic, 4)} A`); }
+      else for (const b of th) if (b.type === 'volt') b.Vv = +(b.Vv * s).toPrecision(5);
+      invalidateResults();
+      runThermal();
+    };
   } catch (e) {
     if (e.message !== '已取消') { log(`錯誤：${e.message}`, 'e'); console.error(e); }
   } finally {
@@ -114,6 +242,8 @@ export async function runInsertion() {
     const insertion = { mode: I.mode, moving: partIndex(I.partId), dir: I.dir, stroke: +I.stroke, steps: Math.max(4, +I.steps | 0), start: I.start, mu: +I.mu };
     log(`開始${I.mode === 'pull' ? '拔出' : '插入'}模擬（${plastic ? '彈塑性' : '線彈性'}，行程 ${fmt(insertion.stroke)} mm／${insertion.steps} 段，μ = ${insertion.mu}）…`);
     const r = await fea.call('insert', { bcs, setup, insertion }, onProgress);
+    state.insertData = r.insertData ? { ...r.insertData, key: insertKey(), size: state.mesh.size, sum: meshSum() } : null;
+    delete r.insertData;
     // 移動件節點遮罩（顯示時扣除剛體平移）
     const nNode = state.mesh.nodes.length / 3, moving = new Uint8Array(nNode);
     const nen = state.mesh.elems.length / state.mesh.elemPart.length;
@@ -200,6 +330,7 @@ export function buildResultView(r) {
 }
 
 export function initSim() {
+  $('btnAllow').onclick = findAllowableCurrent;
   $('ins3MuPreset').innerHTML = '<option value="">選擇…</option>' + MU_PRESETS.map(([n, v]) => `<option value="${v}">${n}：${v}</option>`).join('')
     + ['PC–PC：0.5', 'ABS–ABS：0.5', 'PA–PA：0.35', 'POM–POM：0.25', 'POM–鋼：0.2', 'PC／ABS–鋼：0.4', 'PP–鋼：0.3'].map((t) => `<option value="${t.split('：')[1]}">${t}</option>`).join('');
   for (const b of $('ins3Mode').querySelectorAll('button')) b.onclick = () => { state.ins3.mode = b.dataset.m; autoInsert(); insChanged(); };

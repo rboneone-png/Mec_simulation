@@ -174,6 +174,8 @@
           <label class="check full thermal-only" title="先在「插入模擬」執行插入，再勾選：以插入完成時的接觸力與接觸面積決定兩零件間的導電與導熱"><input id="insOn" type="checkbox" /> 接續插入模擬結果（端子接觸導電／導熱）</label>
           <label class="thermal-only ins-show">接觸電阻 [mΩ]<input id="insR" type="number" step="any" min="0" placeholder="空白 = 理論估計" /></label>
           <label class="thermal-only ins-show">表面粗糙度 Ra [µm]<input id="insRa" type="number" step="any" min="0.05" value="1.6" /></label>
+          <label class="thermal-only ins-show" title="接觸力隨使用時間鬆弛（高溫端子）；空白 = 新品">使用時數 [h]<input id="insHours" type="number" step="any" min="0" placeholder="新品" /></label>
+          <label class="thermal-only ins-show" title="1000 小時後剩下的接觸力百分比，請依材料商在使用溫度下的應力鬆弛資料填寫">1000 h 接觸力保持率 [%]<input id="insRet" type="number" step="any" min="1" max="100" value="85" /></label>
           <label class="check full thermal-only" title="接觸壓力越大，接觸熱阻越小：h_c = 1.25·k_s·(m/σ)·(p/H_c)^0.95（Yovanovich），分離處以空氣間隙傳導"><input id="cpOn" type="checkbox" /> 接觸熱導依結構接觸壓力（例如螺栓鎖附、壓入配合）</label>
           <label class="thermal-only cp-show">表面粗糙度 Ra [µm]<input id="cpRa" type="number" step="any" min="0.05" value="1.6" /></label>
           <div class="thermal-only cp-show" style="font-size:11px;color:var(--text-dim);align-self:end">介面需在結構模擬設為「接觸」或「摩擦」</div>
@@ -240,6 +242,15 @@
         </div>
         <div class="progress" id="progress" hidden><div class="bar"></div><span class="txt"></span></div>
         <div id="log" class="log"></div>
+        <details class="thermal-only allow-box">
+          <summary>允許電流計算</summary>
+          <div class="grid2">
+            <label>溫度上限 [°C]<input id="allowT" type="number" step="any" value="70" /></label>
+            <label>檢查零件<select id="allowPart"></select></label>
+          </div>
+          <div class="btn-row" style="margin-top:6px"><button id="btnAllow" type="button" class="btn sm">計算允許電流</button></div>
+          <div id="allowOut" style="font-size:12px"></div>
+        </details>
       </section>
 
       <section class="noins sweep-sec">

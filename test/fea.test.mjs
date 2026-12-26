@@ -15,6 +15,7 @@ import { createNTS } from '../src/fea/nts.js';
 import { MATERIALS } from '../src/materials.js';
 import { buildCableMesh, cableLayout } from '../src/cable.js';
 import { wireEquivalent } from '../src/wire.js';
+import { contactCoupling } from '../src/fea/insert-couple.js';
 import { precomputeGeometry } from '../src/fea/elements.js';
 import { packData, unpackData } from '../src/project.js';
 import { bodyForces, G0 } from '../src/fea/bodyload.js';
@@ -742,6 +743,21 @@ check('  伸長量 = L(σ/E + εp)', ux, 100 * (sigma / steel.E + epRef), 0.03);
   const okM = /150 A/.test(msg) && /0\.823 mm²/.test(msg) && /請改用 .+mm²/.test(msg);
   if (!okM) failed++;
   console.log(`${okM ? '✔' : '✘'}   電流過大時的訊息：${msg}`);
+}
+
+// ---------- 2h. 線束與端子老化 ----------
+{
+  console.log('\n[線束／老化] 綁成一束的每條散熱能力低於分開；接觸力鬆弛使實測接觸電阻依 F^-1/2 上升');
+  const p = { area: 0.823, tIns: 0.4, kIns: 0.16, n: 7, length: 1000, current: 5, Tinf: 25, end: 'open' };
+  const sep = wireEquivalent(p), bun = wireEquivalent({ ...p, bundle: true }), one = wireEquivalent({ ...p, n: 1, bundle: true }), one0 = wireEquivalent({ ...p, n: 1 });
+  const ok = bun.selfRise > 1.3 * sep.selfRise && bun.G < sep.G && Math.abs(one.G - one0.G) < 1e-12;
+  if (!ok) failed++;
+  console.log(`${ok ? '✔' : '✘'}   7 條 5 A：分開溫升 ${sep.selfRise.toFixed(1)} K、線束 ${bun.selfRise.toFixed(1)} K`);
+  const pairs = [{ slave: 0, nodes: [1, 2, 3], N: [0.3, 0.3, 0.4], fn: 10, area: 1, a: 0, b: 1 }];
+  const mats = [{ re: 1.7e-8, k: 390, sy: 200 }, { re: 1.7e-8, k: 390, sy: 200 }];
+  const aged = contactCoupling(pairs, mats, { R: 1, hours: 1000, r1000: 80 });
+  check('  1000 h 保持率 80%：接觸力', aged.info.F, 8, 1e-9);
+  check('  實測 1 mΩ → 老化後 [mΩ]', aged.info.R, 1 / Math.sqrt(0.8), 1e-9);
 }
 
 // ---------- 2g. 多芯導線（大型模型解法） ----------
