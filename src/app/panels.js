@@ -1,3 +1,4 @@
+import { renderGuide } from './guide.js';
 import { WIRE_SIZES } from '../cable.js';
 import { wireEquivalent } from '../wire.js';
 import { wireParams } from './sim.js';
@@ -740,6 +741,7 @@ export function renderAll() {
   ap.innerHTML = '<option value="-1">整個模型</option>' + state.parts.map((p, i) => `<option value="${i}">${p.name}</option>`).join('');
   ap.value = sel !== '' && +sel < state.parts.length ? sel : '-1';
   document.body.classList.toggle('ph-on', $('phOn').checked);
+  renderGuide();
   $('eigenNote').textContent = eig === 'modal' ? '求最低的幾個自然頻率與振型（需固定約束；不需負載，負載會被忽略）。振型以最大位移 1 mm 正規化，應力為相對值。' : eig === 'buckling' ? '以目前的負載求線性挫屈負載倍數：臨界負載 = 倍數 × 目前負載（倍數 < 1 表示會挫屈）。' : eig === 'harmonic' ? '目前的負載視為正弦振動的振幅，以模態疊加計算各頻率的穩態振幅（響應點自動取靜力位移最大處），並顯示共振時的變形。模態數越多越準。' : eig === 'transient' ? '目前的負載依時間變化施加（突加、衝擊脈衝…），以 Newmark 平均加速度法逐步積分（線彈性），可看到動態放大與振動衰減。' : '';
   document.body.classList.toggle('sim-insert', isInsert());
   document.body.classList.toggle('sim-thermal', isThermal());

@@ -1,3 +1,4 @@
+import { thermalExtras } from './thermal-report.js';
 // 由 main.js 拆出；initExport() 需在 main.js 原位置呼叫（綁定事件、建立狀態）
 import { safeFileName } from '../project.js';
 import { colormap, fmt } from '../plots.js';
@@ -63,6 +64,7 @@ export function initExport() {
     if (s.partMaxVM) sheets.push({ name: '零件結果', rows: [['零件', '材料', 'E [MPa]', 'ν', 'σy [MPa]', '最大 σvm [MPa]', '最大位移 [mm]', '最大 PEEQ', '安全係數'], ...R.partElems.map((ne, i) => { const m = state.parts[i].material; return [state.parts[i].name, m.name, m.E, m.nu, m.sy, +s.partMaxVM[i].toPrecision(6), +s.partMaxU[i].toPrecision(6), +(s.partMaxPE?.[i] ?? 0).toPrecision(4), s.partMaxVM[i] > 0 ? +(s.partSF?.[i] ?? m.sy / s.partMaxVM[i]).toPrecision(4) : '—']; })] });
     if (s.reactions) sheets.push({ name: '反作用力', rows: [['邊界條件', 'Fx [N]', 'Fy [N]', 'Fz [N]', '合力 [N]'], ...s.reactions.map((g) => [g.name, ...g.F.map((v) => +v.toPrecision(6)), +Math.hypot(...g.F).toPrecision(6)])] });
     for (const c of curveSheets(R)) sheets.push({ name: c.name, rows: [c.head, ...c.rows.map((r) => r.map((v) => (typeof v === 'number' ? +v.toPrecision(7) : v)))] });
+    for (const t of thermalExtras(R)) sheets.push({ name: t.title.split(/[（→]/)[0].replace(/[\\/?*[\]:]/g, '／').slice(0, 31), rows: [t.cols.map((c) => c.label), ...t.rows] });
     const cl = cases.filter((c) => c.page === state.page);
     if (cl.length) { const labels = [...new Set(cl.flatMap((c) => c.sum.map((m) => m[0])))]; sheets.push({ name: '工況比較', rows: [['工況', ...labels], ...cl.map((c) => [c.name, ...labels.map((l) => { const m = c.sum.find((x) => x[0] === l); return m && Number.isFinite(m[1]) ? +m[1].toPrecision(6) : '—'; })])] }); }
     // 節點結果（目前步）

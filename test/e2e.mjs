@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import { unzipSync, strFromU8 } from 'fflate';
 
 const PORT = 4179;
 const URL0 = `http://localhost:${PORT}/`;
@@ -123,6 +124,17 @@ try {
   ok(vw.w && Math.abs(vw.Tmax - before) > 0.2 && Number.isFinite(vw.w.Q), '虛擬接線', `最高溫 ${before.toFixed(1)} → ${vw.Tmax.toFixed(1)} °C、流入電線 ${vw.w?.Q.toFixed(2)} W（等效環境 ${vw.w?.Teq.toFixed(1)} °C）`);
   if (process.env.SHOTS) await pg.screenshot({ path: path.join(process.env.SHOTS, 'wire.png') });
 
+  // 端子／導線分析引導（銅排：已有流入面與接地面）
+  await pg.click('.guide summary');
+  await pg.waitForSelector('#guideBox .guide-step');
+  await pg.click('#guideBox [data-g="wireGnd"]');
+  const gwire = await pg.evaluate(() => { const s = window.mecsim.state, w = s.bcs.filter((b) => b.type === 'wire').at(-1), g = s.bcs.find((b) => b.type === 'volt'); return { same: [...w.faces].join() === [...g.faces].join(), I: w.wI }; });
+  ok(gwire.same && gwire.I === 150, '分析引導：在接地面加接線（帶入相同電流）', JSON.stringify(gwire));
+  await pg.evaluate(() => { const s = window.mecsim.state; s.bcs = s.bcs.filter((b) => b !== s.bcs.filter((x) => x.type === 'wire').at(-1)); window.mecsim.renderAll(); });
+  await run();
+  const readDocx = async () => { const d = await download(() => pg.click('#btnDocx')); return strFromU8(unzipSync(new Uint8Array(fs.readFileSync(d.file)))['word/document.xml']); };
+  ok((await readDocx()).includes('虛擬接線（流入電線為正'), 'Word 報告含虛擬接線結果');
+
   // 插入模擬 → 熱流耦合：鋼銷壓入（改為黃銅）軸套，通 10 A、接觸電阻 5 mΩ → 接觸面發熱應為 I²R = 0.5 W
   await pg.click('#pageTabs [data-page=ins3d]');
   await pg.click('#btnDemo');
@@ -161,6 +173,25 @@ try {
   const aged = await pg.evaluate(() => window.mecsim.state.results.insertCoupling);
   ok(Math.abs(aged.retention - 0.8) < 0.01 && Math.abs(aged.R - 5 / Math.sqrt(0.8)) < 0.01 && Math.abs(aged.P - 0.5 / Math.sqrt(0.8)) < 0.02, '端子老化（接觸力鬆弛 → 電阻與發熱上升）', `保持率 ${(aged.retention * 100).toFixed(0)}%、R ${aged.R.toFixed(2)} mΩ`);
   await pg.fill('#insHours', '');
+  // 新品／老化比較
+  await pg.fill('#insHours', '10000');
+  await pg.evaluate(() => { document.querySelector('.allow-box').open = true; });
+  await pg.fill('#allowT', '60');
+  await pg.click('#btnAge');
+  await pg.waitForSelector('#ageOut table', { timeout: 400000 });
+  const age = await pg.evaluate(() => window.mecsim.state.ageCmp.rows);
+  const val = (name, k) => +age.find((r) => r[0].startsWith(name))[k];
+  ok(val('接觸電阻', 2) > val('接觸電阻', 1) && val('允許總電流', 2) < val('允許總電流', 1), '新品／老化比較（電阻上升、允許電流下降）', age.map((r) => r.join(' ')).join('｜'));
+  await run();
+  const doc = await readDocx();
+  ok(doc.includes('插入模擬 → 熱流耦合') && doc.includes('新品／老化比較'), 'Word 報告含插入耦合與老化比較');
+  const xl = await download(() => pg.click('#btnXlsx'));
+  const wb = strFromU8(unzipSync(new Uint8Array(fs.readFileSync(xl.file)))['xl/workbook.xml']);
+  ok(wb.includes('插入模擬') && wb.includes('新品／老化比較'), 'Excel 含熱分析附加工作表');
+  const pdf = await download(async () => { await pg.click('#btnPdf'); await pg.locator('.modal:not([hidden]) button[type=submit], .modal:not([hidden]) .btn.primary').first().click(); });
+  ok(pdf.size > 20000, 'PDF 報告（含附加表格）', `${(pdf.size / 1024).toFixed(0)} KB`);
+  await pg.fill('#insHours', '');
+
   // 存檔 → 清除 → 開啟 → 不重跑插入即可做耦合
   const ip = await download(async () => { await pg.click('#btnSave'); await pg.locator('.modal:not([hidden]) button[type=submit], .modal:not([hidden]) .btn.primary').first().click(); });
   await pg.click('#btnClear');

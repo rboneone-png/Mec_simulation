@@ -1,3 +1,4 @@
+import { thermalExtras } from './thermal-report.js';
 // 由 main.js 拆出；initPdf() 需在 main.js 原位置呼叫（綁定事件、建立狀態）
 import * as THREE from 'three';
 import { CATEGORIES } from '../materials.js';
@@ -101,7 +102,7 @@ function reportData(name) {
       ...(s.partMaxVM ? [`熱應力（參考溫度 ${fmt(R.thermal.stress.Tref)} °C）：最大 σvm ${fmt(s.maxVM)} MPa、最大位移 ${fmt(s.maxU)} mm`] : []),
       `${R.stats.type.toUpperCase()}・元素 ${R.stats.elements.toLocaleString()}・求解 ${R.stats.seconds.toFixed(1)} s`,
     ];
-    data.results = { cols, rows, notes, warnings: R.warnings || [] };
+    data.results = { cols, rows, notes, warnings: R.warnings || [], extra: thermalExtras(R) };
   } else if (R) {
     const cols = [{ label: '零件', w: 2.4 }, { label: '最大 σvm [MPa]', w: 1.5, align: 'right' }, { label: '最大位移 [mm]', w: 1.5, align: 'right' }, { label: plastic ? '最大 PEEQ' : '安全係數', w: 1.3, align: 'right' }];
     const rows = R.partElems.map((ne, i) => {
@@ -158,7 +159,7 @@ function reportData(name) {
       const unit = Object.fromEntries(cl.flatMap((c) => c.sum.map((m) => [m[0], m[2]])));
       ex.push({ title: '工況比較', cols: [{ label: '工況', w: 2 }, ...labels.map((l) => ({ label: `${l}${unit[l] ? ` [${unit[l]}]` : ''}`, w: 1.3, align: 'right' }))], rows: cl.map((c) => [c.name, ...labels.map((l) => { const m = c.sum.find((x) => x[0] === l); return m && Number.isFinite(m[1]) ? fmt(m[1], 4) : '—'; })]) });
     }
-    data.results.extra = ex;
+    data.results.extra = [...(data.results.extra || []), ...ex];
   }
   data.nlgeom = $('nlgeom').checked || state.parts.some((p) => p.material.hyper);
   return data;
