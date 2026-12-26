@@ -21,9 +21,34 @@ export function solveThermal(mesh, setup, progress = () => {}) {
   const t0 = Date.now();
   const el = ELEMENTS[mesh.type];
   const { nen } = el, ng = el.gauss.length;
-  const nNode = mesh.nodes.length / 3, ne = mesh.elemPart.length;
+  const nBase = mesh.nodes.length / 3, ne = mesh.elemPart.length;
   const { elems, elemPart } = mesh;
   const warnings = [];
+  // 一維接線鏈（虛擬接線暫態）：額外節點接在端子面節點上，face = [[節點, 面積占比]]
+  const chains = setup.chains || [];
+  const nNode = nBase + chains.reduce((a, c) => a + c.dx.length, 0);
+  const chainC = chains.length ? new Float64Array(nNode) : null;
+  if (chains.length) {
+    const grow = (a, Type = Float64Array) => { const b = new Type(nNode); if (a) b.set(a); return b; };
+    const s = { ...setup, fixedT: grow(setup.fixedT, Uint8Array), Tfix: grow(setup.Tfix), Q: grow(setup.Q), convDiag: grow(setup.convDiag), convRhs: grow(setup.convRhs), radCoef: grow(setup.radCoef), radTa: grow(setup.radTa), acCoef: grow(setup.acCoef), acTa: grow(setup.acTa), Qvar: (setup.Qvar || []).map((v) => ({ ...v, Q: grow(v.Q) })) };
+    const r = [], c = [], v = [];
+    const link = (a, b, G) => { r.push(a, b, a, b); c.push(a, b, b, a); v.push(G, G, -G, -G); };
+    let base = nBase;
+    for (const ch of chains) {
+      const N = ch.dx.length;
+      // 各段：導熱 kA/dx；側面散熱、熱容量、自發熱各半分給兩端節點（第 0 端分給端子面節點）
+      ch.dx.forEach((dx, i) => {
+        const G = (ch.m * ch.kA) / dx, half = (ch.m * dx) / 2;
+        const ends = [i === 0 ? ch.face : [[base + i - 1, 1]], [[base + i, 1]]];
+        for (const [n, w] of ends[0]) link(n, base + i, G * w);
+        for (const list of ends) for (const [n, w] of list) { s.convDiag[n] += ch.H * half * w; s.convRhs[n] += ch.H * half * w * ch.Ta; s.Q[n] += ch.q * half * w; chainC[n] += ch.Cl * half * w; }
+      });
+      if (ch.fixed) { s.fixedT[base + N - 1] = 1; s.Tfix[base + N - 1] = ch.Tend; }
+      base += N;
+    }
+    const old = setup.iface;
+    setup = { ...s, iface: { r: Int32Array.from([...(old?.r || []), ...r]), c: Int32Array.from([...(old?.c || []), ...c]), v: Float64Array.from([...(old?.v || []), ...v]), mild: !old } };
+  }
   const mats = setup.materials.map((m, i) => {
     const k = Number(m.k), cp = Number(m.cp), rho = Number(m.rho);
     if (!(k > 0)) throw new Error(`零件「${m.name ?? i}」缺少熱傳導係數 k`);
@@ -67,6 +92,7 @@ export function solveThermal(mesh, setup, progress = () => {}) {
       if (m.rc) { const c = m.rc * Math.max(0.01, 1 + m.bc * (Te - 20)) * Ve[e] / nen; for (let a = 0; a < nen; a++) C[elems[e * nen + a]] += c; }
     }
     if (ik) for (let q = 0; q < ik.r.length; q++) K[A.find(ik.r[q], ik.c[q])] += ik.v[q];
+    if (chainC) for (let n = 0; n < nNode; n++) C[n] += chainC[n];
   };
   buildK(null);
   const diagIdx = new Int32Array(nNode);
@@ -74,6 +100,7 @@ export function solveThermal(mesh, setup, progress = () => {}) {
 
   const used = new Uint8Array(nNode);
   for (let i = 0; i < elems.length; i++) used[elems[i]] = 1;
+  used.fill(1, nBase);
   const fixedT = setup.fixedT, Tfix = setup.Tfix;
   const convDiag = setup.convDiag, convRhs = setup.convRhs, Q = setup.Q;
   // 熱輻射：q = εσ(T⁴ − T∞⁴)，以 h_r = εσ(T² + T∞²)(T + T∞)（絕對溫度）線性化後 Picard 迭代
@@ -138,7 +165,7 @@ export function solveThermal(mesh, setup, progress = () => {}) {
 
   const tol = setup.tol ?? 1e-8;
   // 大型模型（例如多芯導線）：純量重排序 IC 前置解法；以上一次的解暖啟動，非線性迭代間沿用分解
-  const large = nNode > 12000 && !ik; // 介面熱導（非常大的係數）仍用通用解法
+  const large = nNode > 12000 && (!ik || ik.mild); // 接觸熱導（非常大的係數）仍用通用解法
   let big = null, guess = setup.x0 || null;
   const freeN = large ? Uint8Array.from({ length: nNode }, (_, n) => free[3 * n]) : null;
   // 兩層前置條件的群組：節點歸屬於相鄰零件中導熱最好者
@@ -220,8 +247,11 @@ export function solveThermal(mesh, setup, progress = () => {}) {
       if (radCoef[n] > 0) qrad -= radCoef[n] * ((Tn[n] + 273.15) ** 4 - (radTa[n] + 273.15) ** 4);
     }
     let Tmax = -Infinity, Tmin = Infinity;
-    for (let n = 0; n < nNode; n++) if (used[n]) { Tmax = Math.max(Tmax, Tn[n]); Tmin = Math.min(Tmin, Tn[n]); }
-    steps.push({ lambda: time, time, T: Float32Array.from(Tn), q, partTmax: pMax, partTmin: pMin, partQmax: pQ, Tmax, Tmin, qin, qconv, qrad });
+    for (let n = 0; n < nBase; n++) if (used[n]) { Tmax = Math.max(Tmax, Tn[n]); Tmin = Math.min(Tmin, Tn[n]); }
+    // 流入各接線的熱量（端子面 → 鏈的第一個節點）
+    let at = nBase;
+    const chainQ = chains.map((ch) => { const G = (ch.m * ch.kA) / ch.dx[0]; const Q1 = ch.face.reduce((a, [n, w]) => a + G * w * (Tn[n] - Tn[at]), 0); at += ch.dx.length; return Q1; });
+    steps.push({ lambda: time, time, T: Float32Array.from(Tn.subarray(0, nBase)), q: q.slice(0, nBase), chainQ, partTmax: pMax, partTmin: pMin, partQmax: pQ, Tmax, Tmin, qin, qconv, qrad });
   };
 
   let prec = null, picard = 0;
@@ -276,7 +306,7 @@ export function solveThermal(mesh, setup, progress = () => {}) {
   for (const p of elemPart) partElems[p]++;
   return {
     thermal: { transient, time: transient ? setup.time : 0 },
-    steps, used, partElems, warnings,
+    steps, used: used.subarray(0, nBase), partElems, warnings,
     stats: { picard, type: mesh.type, elements: ne, nodes: used.reduce((s, v) => s + v, 0), dofs: free.reduce((s, v) => s + v, 0), cg: totalCG, seconds: (Date.now() - t0) / 1000, plastic: false },
   };
 }
@@ -335,10 +365,10 @@ export function buildThermalLoads(mesh, bcs) {
       const c = Math.min(1, Math.max(0, bc.eps ?? 0.9)) * 5.670374e-14; // σ [W/(mm²·K⁴)]
       for (const t of tris) for (const [n, w] of pos(t.nw)) { radCoef[n] += c * t.area * w; radTa[n] = bc.Tinf ?? 25; }
     } else if (bc.type === 'conv' && bc.auto) {
-      for (const t of tris) for (const [n, w] of pos(t.nw)) { acCoef[n] += t.c * 1e-6 * t.area * w; acTa[n] = bc.Tinf ?? 25; }
+      for (const t of tris) for (const [n, w] of pos(t.nw)) { acCoef[n] += t.c * 1e-6 * t.area * w * (bc.scale || 1); acTa[n] = bc.Tinf ?? 25; }
     } else if (bc.type === 'conv') {
       const h0 = (bc.h || 0) * 1e-6; // W/m²K → W/mm²K
-      for (const t of tris) { const h = t.hf !== undefined ? t.hf * 1e-6 : h0; for (const [n, w] of pos(t.nw)) { convDiag[n] += h * t.area * w; convRhs[n] += h * t.area * w * (bc.Tinf ?? 20); } }
+      for (const t of tris) { const h = (t.hf !== undefined ? t.hf * 1e-6 : h0) * (bc.scale || 1); for (const [n, w] of pos(t.nw)) { convDiag[n] += h * t.area * w; convRhs[n] += h * t.area * w * (bc.Tinf ?? 20); } }
     }
   }
   // 固定溫度節點不參與對流（已知）

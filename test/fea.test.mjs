@@ -14,7 +14,9 @@ import { meshSeparately } from '../src/fea/mesh-separate.js';
 import { createNTS } from '../src/fea/nts.js';
 import { MATERIALS } from '../src/materials.js';
 import { buildCableMesh, cableLayout } from '../src/cable.js';
-import { wireEquivalent } from '../src/wire.js';
+import { wireEquivalent, wireChain } from '../src/wire.js';
+import { enclosureRise } from '../src/enclosure.js';
+import { DERATINGS } from '../src/derate.js';
 import { contactCoupling } from '../src/fea/insert-couple.js';
 import { precomputeGeometry } from '../src/fea/elements.js';
 import { packData, unpackData } from '../src/project.js';
@@ -758,6 +760,45 @@ check('  伸長量 = L(σ/E + εp)', ux, 100 * (sigma / steel.E + epRef), 0.03);
   const aged = contactCoupling(pairs, mats, { R: 1, hours: 1000, r1000: 80 });
   check('  1000 h 保持率 80%：接觸力', aged.info.F, 8, 1e-9);
   check('  實測 1 mΩ → 老化後 [mΩ]', aged.info.R, 1 / Math.sqrt(0.8), 1e-9);
+}
+
+// ---------- 2i. 接線暫態、外殼、降載、垂直 ----------
+{
+  console.log('\n[接線暫態] 一維電線鏈長時間後應回到穩態解析解；加入熱容量後升溫較慢');
+  const mesh = hexMesh(beam, { size: 10, order: 1 });
+  const face = faceAt(beam[0], 0, 1), hot = faceAt(beam[0], 0, -1);
+  const p = { area: 3.309, tIns: 0.8, kIns: 0.16, n: 2, length: 1000, current: 10, Tinf: 25, end: 'open' };
+  const w = wireEquivalent(p);
+  const share = new Map(); let A = 0;
+  mesh.mapFace(face, (nw, area) => { for (const [n, wt] of nw) share.set(n, (share.get(n) || 0) + area * wt); A += area; });
+  const chain = { ...wireChain(p), face: [...share].map(([n, a2]) => [n, a2 / A]) };
+  const mats = [{ k: 390, rho: 8900, cp: 385 }];
+  const base = () => buildThermalLoads(mesh, [{ type: 'temp', T: 80, faces: [hot] }]);
+  const eq = buildThermalLoads(mesh, [{ type: 'temp', T: 80, faces: [hot] }, { type: 'conv', h: w.G / (A * 1e-6), Tinf: w.Teq, faces: [face] }]);
+  const rs = solveThermal(mesh, { materials: mats, ...eq, tol: 1e-10 }).steps.at(-1);
+  const long = solveThermal(mesh, { materials: mats, ...base(), chains: [chain], transient: true, T0: 25, time: 4000, steps: 200, tol: 1e-10 });
+  const tipOf = (T) => { let s2 = 0; for (const [n, a2] of share) s2 += (a2 / A) * T[n]; return s2; };
+  check('  穩定後流入接線熱量 = 解析解 G·(T−Teq) [W]', long.steps.at(-1).chainQ[0], w.G * (tipOf(rs.T) - w.Teq), 0.03);
+  // 不通電時比較「流入熱量 ÷ 端子溫升」：電線升溫中要吸熱，有效熱導大於穩態
+  const cold = { ...wireChain({ ...p, current: 0 }), face: chain.face };
+  const tr = solveThermal(mesh, { materials: mats, ...base(), chains: [cold], transient: true, T0: 25, time: 4000, steps: 200, tol: 1e-10 });
+  const ratio = (st) => st.chainQ[0] / (tipOf(st.T) - 25);
+  const okT = tr.steps.at(-1).T.length === mesh.nodes.length / 3 && ratio(tr.steps[10]) > 1.05 * ratio(tr.steps.at(-1));
+  if (!okT) failed++;
+  console.log(`${okT ? '✔' : '✘'}   電線熱容量：200 s 時等效熱導 ${ratio(tr.steps[10]).toFixed(4)} W/K > 穩定後 ${ratio(tr.steps.at(-1)).toFixed(4)} W/K`);
+  const v = wireEquivalent({ ...p, vertical: true });
+  const okV = v.h < w.h && v.selfRise > w.selfRise;
+  if (!okV) failed++;
+  console.log(`${okV ? '✔' : '✘'}   垂直走線 h ${v.h.toFixed(1)} < 水平 ${w.h.toFixed(1)} W/m²K`);
+  const e1 = enclosureRise({ w: 100, d: 80, h: 50, t: 2, k: 0.2 }, 3, 25), e2 = enclosureRise({ w: 200, d: 160, h: 100, t: 2, k: 0.2 }, 3, 25);
+  const okE = e1.dT > e2.dT && e1.dT > 5 && e1.dT < 60 && enclosureRise({ w: 100, d: 80, h: 50, t: 2, k: 0.2 }, 0, 25).dT === 0;
+  if (!okE) failed++;
+  console.log(`${okE ? '✔' : '✘'}   密閉外殼 3 W：小盒溫升 ${e1.dT.toFixed(1)} K、大盒 ${e2.dT.toFixed(1)} K`);
+  check('  IEC 60364-5-52 成束 4 迴路係數', DERATINGS.iec60364.factor(4), 0.65, 1e-9);
+  check('  NEC 310.15 9 導體係數', DERATINGS.nec.factor(9), 0.7, 1e-9);
+  const pairs = [{ slave: 0, nodes: [1, 2, 3], N: [0.3, 0.3, 0.4], fn: 10, area: 1, a: 0, b: 1 }];
+  const m2 = [{ re: 1.7e-8, k: 390, sy: 200 }, { re: 1.7e-8, k: 390, sy: 200 }];
+  check('  氧化 1000 h +20%：接觸電阻 [mΩ]', contactCoupling(pairs, m2, { R: 1, hours: 1000, r1000: 100, ox: 20 }).info.R, 1.2, 1e-9);
 }
 
 // ---------- 2g. 多芯導線（大型模型解法） ----------

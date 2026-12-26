@@ -28,13 +28,13 @@ async function build(q) {
   const keys = (list, face) => new Set(list.map((p) => `${p.id}:${face}`));
   add({ type: 'volt', name: '各芯一端接地 0 V', faces: keys(conductors, 0) });
   add({ type: 'curr', name: `通電 ${q.loaded} 芯 × ${fmt(q.current)} A`, Ic: q.loaded * q.current, faces: keys(conductors.slice(0, q.loaded), 1) });
-  add({ type: 'conv', name: `外被自然對流（h 依 ${fmt(q.current)} A 估算）`, h: q.h || s.h, cableH: !q.h, faces: keys([sheath], 2) });
+  add({ type: 'conv', name: `外被自然對流（h 依 ${fmt(q.current)} A 估算）`, h: q.h || s.h, cableH: !q.h, cableV: !!q.vertical, faces: keys([sheath], 2) });
   if (q.eps > 0) add({ type: 'rad', name: `外被熱輻射 ε = ${fmt(q.eps)}`, faces: keys([sheath], 2) });
   $('thType').value = 'steady';
   $('thStress').checked = false;
   $('meshSize').value = cableMeshSize(q);
   renderAll();
-  log(`已建立 ${q.cores} 芯導線：外徑 ${fmt(cableLayout(q).D, 3)} mm、每芯 ${fmt(q.area)} mm²；通電 ${q.loaded} 芯 × ${fmt(q.current)} A，外被 h = ${fmt(q.h || s.h)} W/m²K${q.h ? '' : `（水平圓線自然對流估計，表面約高於環境 ${fmt(s.dT, 3)} °C）`}`);
+  log(`已建立 ${q.cores} 芯導線：外徑 ${fmt(cableLayout(q).D, 3)} mm、每芯 ${fmt(q.area)} mm²；通電 ${q.loaded} 芯 × ${fmt(q.current)} A，外被 h = ${fmt(q.h || s.h)} W/m²K${q.h ? '' : `（${q.vertical ? '垂直' : '水平'}圓線自然對流估計，表面約高於環境 ${fmt(s.dT, 3)} °C）`}`);
 }
 
 export function initCableUi() {
@@ -60,6 +60,7 @@ export function initCableUi() {
       ${num('cbTa', '環境溫度 [°C]', 25)}
       ${num('cbEps', '外被放射率（0 = 不計輻射）', 0.9, 'min="0" max="1"')}
       ${num('cbH', '對流係數 h [W/m²K]', '', 'placeholder="自動估計" min="0"')}
+      <label>走線方向<select id="cbDir"><option value="h">水平</option><option value="v">垂直（以 1 m 高估算）</option></select></label>
     </div>
     <div class="dlg-hint" id="cbInfo"></div>
     <div class="btn-row dlg-btns"><button type="button" class="btn ghost" id="cbClose">取消</button><button type="submit" class="btn" id="cbRun">建立並模擬</button></div></form>`;
@@ -68,7 +69,7 @@ export function initCableUi() {
     cores: Math.round(+$('cbCores').value), area: +$('cbArea').value, tIns: +$('cbTi').value, tSheath: +$('cbTs').value,
     insulation: $('cbIns').value, sheath: $('cbSheath').value, filler: $('cbFill').value, fillerK: +$('cbFillK').value,
     current: +$('cbI').value, loaded: Math.max(1, Math.min(Math.round(+$('cbCores').value), Math.round(+$('cbLoaded').value) || 1)),
-    ambient: +$('cbTa').value, eps: Math.max(0, Math.min(1, +$('cbEps').value || 0)), h: +$('cbH').value || 0,
+    vertical: $('cbDir').value === 'v', ambient: +$('cbTa').value, eps: Math.max(0, Math.min(1, +$('cbEps').value || 0)), h: +$('cbH').value || 0,
   });
   const info = () => {
     try {

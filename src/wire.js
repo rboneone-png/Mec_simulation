@@ -7,6 +7,34 @@ import { WIRE_SIZES } from './cable.js';
 
 const K_CU = 391, RHO_20 = 1.72e-8, ALPHA = 0.0039;
 
+/**
+ * 靜止空氣自然對流係數 [W/m²K]：直徑 D 的圓柱；height = 0 為水平（層流 1.32(ΔT/D)^¼），
+ * > 0 為垂直（Churchill–Chu 垂直面，細圓柱曲率修正）
+ */
+export function airH(dT, D, height = 0, Ta = 25) {
+  if (!height) return 1.32 * (Math.max(dT, 0.5) / D) ** 0.25;
+  const L = Math.max(height, D), nu = 1.7e-5, Pr = 0.71, k = 0.027, beta = 1 / (Ta + Math.max(dT, 0.5) / 2 + 273.15);
+  const Gr = (9.81 * beta * Math.max(dT, 0.5) * L ** 3) / nu ** 2;
+  const Nu = 0.68 + (0.67 * (Gr * Pr) ** 0.25) / (1 + (0.492 / Pr) ** (9 / 16)) ** (4 / 9);
+  const curve = 1 + 0.3 * ((Math.sqrt(32) * Gr ** -0.25 * L) / D) ** 0.909;
+  return (k / L) * Nu * curve;
+}
+
+/**
+ * 暫態分析用：端子外的電線離散為一維鏈（含熱容量）。回傳 solveThermal 的 chains 資料（不含端子面節點）
+ * 絕緣熱容量以 PVC（ρ 1300、cp 1400）估計
+ */
+export function wireChain(p) {
+  const w = wireEquivalent(p), A = p.area * 1e-6, rc = Math.sqrt(A / Math.PI), ro = rc + p.tIns * 1e-3;
+  const L = Math.max(p.length, 1) * 1e-3, Le = Math.min(L, 8 * w.mInv), N = 40;
+  const x = Array.from({ length: N + 1 }, (_, i) => Le * (i / N) ** 1.6);
+  return {
+    m: w.n / w.nb, dx: x.slice(1).map((v, i) => v - x[i]), kA: w.kA, H: w.H,
+    Cl: (8900 * 385 * A + 1300 * 1400 * Math.PI * (ro * ro - rc * rc)) * w.nb, q: w.qPerM, Ta: p.Tinf,
+    fixed: p.end === 'fixed' && Le >= L - 1e-9, Tend: p.Tend ?? p.Tinf,
+  };
+}
+
 /** 自發熱溫升不超過 50 K 的最小常用線徑名稱（沒有則 null） */
 export function suggestSize(p) {
   for (const [name, area] of [...WIRE_SIZES].sort((a, b) => a[1] - b[1])) {
@@ -31,7 +59,7 @@ export function wireEquivalent(p) {
   let rise = 0, H = 0, h = 0, q = 0, dTs = 15;
   for (let i = 0; i < 200; i++) {
     // 自然對流係數依表面溫升（靠近端子處電線較熱，至少以 15 K 估計）
-    const Ts = Ta + dTs, hc = 1.32 * (dTs / Ds) ** 0.25;
+    const Ts = Ta + dTs, hc = airH(dTs, Ds, p.vertical ? Math.min(L, 1) : 0, Ta);
     const hr = eps * 5.67e-8 * (Ts + Ta + 546.3) * ((Ts + 273.15) ** 2 + (Ta + 273.15) ** 2);
     h = hc + hr;
     const R = Math.log(ro / rc) / (2 * Math.PI * p.kIns * nb) + 1 / (h * Math.PI * Ds); // K·m/W
@@ -51,5 +79,5 @@ export function wireEquivalent(p) {
   const fixed = p.end === 'fixed';
   const G = (n / nb) * G0 * (fixed ? 1 / Math.tanh(mL) : Math.tanh(mL));
   const Teq = fixed ? far + ((p.Tend ?? Ta) - far) / Math.cosh(Math.min(mL, 700)) : far;
-  return { G, Teq, selfRise: rise, h, H, reach: (3 / m) * 1000, qPerM: q, n };
+  return { G, Teq, selfRise: rise, h, H, reach: (3 / m) * 1000, qPerM: q, n, kA, mInv: 1 / m, nb };
 }

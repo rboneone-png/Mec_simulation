@@ -135,6 +135,55 @@ try {
   const readDocx = async () => { const d = await download(() => pg.click('#btnDocx')); return strFromU8(unzipSync(new Uint8Array(fs.readFileSync(d.file)))['word/document.xml']); };
   ok((await readDocx()).includes('虛擬接線（流入電線為正'), 'Word 報告含虛擬接線結果');
 
+  // 密閉外殼、垂直接線暫態、降載、實測比對與校正、實際點選量測點（銅排）
+  await pg.click('#btnDemoElec');
+  await pg.waitForFunction(() => window.mecsim.state.parts.length === 1 && window.mecsim.state.bcs.some((b) => b.type === 'curr'), null, { timeout: 90000 });
+  await pg.waitForTimeout(500);
+  await run();
+  const tmax = () => pg.evaluate(() => window.mecsim.state.results.steps.at(-1).Tmax);
+  const T0 = await tmax();
+  await pg.check('#boxOn');
+  await run();
+  const Tbox = await tmax();
+  ok(Tbox > T0 + 3 && await pg.evaluate(() => window.mecsim.state.results.box?.dT > 3), '密閉外殼', `${T0.toFixed(1)} → ${Tbox.toFixed(1)} °C`);
+  await pg.uncheck('#boxOn');
+  // 模型上實際點選量測點 → 填實測值（比模擬高 3 °C）→ 校正對流
+  await pg.evaluate(() => { document.querySelector('#measureBox').closest('details').open = true; });
+  await pg.click('[data-view=top]');
+  await pg.waitForTimeout(400);
+  await pg.click('#mPick');
+  const scr = await pg.evaluate(() => { const v = window.mecsim.viewer, bb = window.mecsim.state.parts[0].bbox; const q = v.camera.position.clone().set(bb[0] + 0.8 * (bb[3] - bb[0]), (bb[1] + bb[4]) / 2, bb[5]).project(v.camera); const r = v.renderer.domElement.getBoundingClientRect(); return [r.x + ((q.x + 1) / 2) * r.width, r.y + ((1 - q.y) / 2) * r.height]; });
+  await pg.mouse.click(scr[0], scr[1]);
+  ok(await pg.evaluate(() => window.mecsim.state.tPoints.length === 1), '點選熱電偶位置');
+  await run();
+  const sim = await pg.evaluate(() => +document.querySelector('#measureBox tr:nth-child(2) td:nth-child(3)').textContent);
+  await pg.fill('#measureBox [data-mt="0"]', String((sim + 3).toFixed(1)));
+  await pg.locator('#measureBox [data-mt="0"]').dispatchEvent('change');
+  await pg.click('#mCal');
+  await pg.waitForFunction(() => window.mecsim.state.hScale !== 1 && window.mecsim.state.results && !window.mecsim.state.results.stale && !document.querySelector('#btnRun').disabled, null, { timeout: 300000 });
+  const cal = await pg.evaluate(() => ({ k: window.mecsim.state.hScale, row: [...document.querySelectorAll('#measureBox tr:nth-child(2) td')].map((t) => t.textContent) }));
+  ok(cal.k < 1 && Math.abs(+cal.row[3]) < 0.6, '依實測校正對流', `倍率 ${cal.k}、差 ${cal.row[3]} °C`);
+  await pg.click('#mReset');
+  // 降載
+  await pg.evaluate(() => { document.querySelector('#btnAllow').closest('details').open = true; });
+  await pg.selectOption('#derSel', 'iec60364');
+  await pg.fill('#derN', '4');
+  await pg.fill('#allowT', '50');
+  await pg.click('#btnAllow');
+  await pg.waitForSelector('#allowApply', { timeout: 300000 });
+  const al = await pg.evaluate(() => window.mecsim.state.allow);
+  ok(Math.abs(al.derated.total - 0.65 * al.total) < 1e-6, '允許電流降載', `${al.total.toFixed(1)} → ${al.derated.total.toFixed(1)} A`);
+  // 垂直接線＋暫態
+  await pg.click('[data-add="wire"]');
+  await pg.evaluate(() => { const s = window.mecsim.state, w = s.bcs.find((b) => b.type === 'wire'); w.faces = new Set(s.bcs.find((b) => b.type === 'curr').faces); w.wA = 70; w.wt = 1.5; w.wv = true; window.mecsim.renderAll(); });
+  await pg.selectOption('#thType', 'transient');
+  await pg.fill('#thTime', '600');
+  await pg.fill('#thSteps', '20');
+  await run();
+  const tr = await pg.evaluate(() => { const r = window.mecsim.state.results; return { n: r.steps.length, a: r.steps[2].Tmax, b: r.steps.at(-1).Tmax, w: r.wires?.[0], len: r.steps.at(-1).T.length, nodes: window.mecsim.state.mesh.nodeCount }; });
+  ok(tr.n === 21 && tr.b > tr.a && Number.isFinite(tr.w?.Q) && tr.len === tr.nodes, '垂直接線暫態（含電線熱容量）', `${tr.a.toFixed(1)} → ${tr.b.toFixed(1)} °C、流入電線 ${tr.w?.Q.toFixed(2)} W`);
+  await pg.selectOption('#thType', 'steady');
+
   // 插入模擬 → 熱流耦合：鋼銷壓入（改為黃銅）軸套，通 10 A、接觸電阻 5 mΩ → 接觸面發熱應為 I²R = 0.5 W
   await pg.click('#pageTabs [data-page=ins3d]');
   await pg.click('#btnDemo');

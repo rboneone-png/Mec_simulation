@@ -1,3 +1,5 @@
+import { renderMeasure } from './measure.js';
+import { DERATINGS } from '../derate.js';
 import { renderGuide } from './guide.js';
 import { WIRE_SIZES } from '../cable.js';
 import { wireEquivalent } from '../wire.js';
@@ -258,9 +260,10 @@ function renderBcEditor() {
       ${num('wI', '每條電流 [A]（自發熱）', bc.wI, 'placeholder="取同面的電流邊界" min="0"')}${num('Tinf', '環境溫度 [°C]', bc.Tinf ?? 25)}
       <label>電線另一端<select data-th="wEnd"><option value="open" ${bc.wEnd !== 'fixed' ? 'selected' : ''}>懸空／很長</option><option value="fixed" ${bc.wEnd === 'fixed' ? 'selected' : ''}>接到固定溫度（電源端子、治具）</option></select></label>
       ${bc.wEnd === 'fixed' ? num('wTe', '另一端溫度 [°C]', bc.wTe ?? 25) : ''}
+      <label class="check full"><input type="checkbox" data-th="wv" ${bc.wv ? 'checked' : ''}> 垂直走線（散熱較水平差）</label>
       <label class="check full"><input type="checkbox" data-th="wb" ${bc.wb ? 'checked' : ''}> 線束（多條綁在一起，散熱較差）</label>
       <div class="full" style="font-size:11px;color:var(--text)">${info}</div>
-      <div class="full" style="font-size:11px;color:var(--text-dim)">點選接線的端子面。電線以一維散熱解析解代替（水平、靜止空氣；勾「線束」時以等效外徑估算互相加熱）；通電的焦耳熱仍請在同一面設「電流」。線束或強制風冷時請自行評估。</div></div>`;
+      <div class="full" style="font-size:11px;color:var(--text-dim)">點選接線的端子面。電線以一維散熱代替（靜止空氣；勾「線束」時以等效外徑估算互相加熱；暫態分析含電線熱容量）；通電的焦耳熱仍請在同一面設「電流」。線束或強制風冷時請自行評估。</div></div>`;
   } else if (bc.type === 'rad') {
     html += `<div class="grid2" style="margin-top:8px"><label>放射率 ε（0–1）<input type="number" step="0.01" min="0" max="1" data-th="eps" value="${bc.eps}"></label><label>環境溫度 T∞ [°C]<input type="number" step="any" data-th="Tinf" value="${bc.Tinf}"></label>
       <label class="check full"><input type="checkbox" data-th="allExt" ${bc.allExt ? 'checked' : ''}> 套用到所有外表面（不需選面，已設固定溫度／熱流入的面除外）</label>
@@ -689,7 +692,7 @@ function renderThermalResults(r, s, multi) {
   } else if (r.thermal.stress) html += `<tr><td colspan="4" style="color:var(--text-dim);font-size:11px">此時間步未計算熱應力（勾選「每個時間步都算」可全部計算）</td></tr>`;
   if (r.insertCoupling) {
     const c = r.insertCoupling;
-    html += `<tr><th colspan="4">插入模擬 → 熱流耦合</th></tr><tr><td colspan="4" style="font-size:12px">最大插入力 ${fmt(c.Fmax)} N・接觸正向力合計 ${fmt(c.F)} N・接觸面積約 ${fmt(c.area)} mm²<br>接觸熱導合計 ${fmt(c.Gthermal, 3)} W/K${c.hours ? `<br>使用 ${fmt(c.hours)} h 後：接觸力剩 <b>${fmt(c.retention * 100, 3)}%</b>（應力鬆弛估計）` : ''}${c.R !== null ? `<br>接觸電阻 <b>${fmt(c.R, 3)} mΩ</b>（${c.estimated ? '理論估計' : '輸入值'}）${c.P !== undefined ? `・接觸面發熱 ${fmt(c.P, 3)} W` : ''}` : ''}</td></tr>`;
+    html += `<tr><th colspan="4">插入模擬 → 熱流耦合</th></tr><tr><td colspan="4" style="font-size:12px">最大插入力 ${fmt(c.Fmax)} N・接觸正向力合計 ${fmt(c.F)} N・接觸面積約 ${fmt(c.area)} mm²<br>接觸熱導合計 ${fmt(c.Gthermal, 3)} W/K${c.hours ? `<br>使用 ${fmt(c.hours)} h 後：接觸力剩 <b>${fmt(c.retention * 100, 3)}%</b>（應力鬆弛估計）${c.oxide > 1 ? `；氧化／微動使接觸電阻 ×${fmt(c.oxide, 3)}` : ''}` : ''}${c.R !== null ? `<br>接觸電阻 <b>${fmt(c.R, 3)} mΩ</b>（${c.estimated ? '理論估計' : '輸入值'}）${c.P !== undefined ? `・接觸面發熱 ${fmt(c.P, 3)} W` : ''}` : ''}</td></tr>`;
   }
   if (r.coupling) {
     const c = r.coupling;
@@ -742,6 +745,11 @@ export function renderAll() {
   ap.value = sel !== '' && +sel < state.parts.length ? sel : '-1';
   document.body.classList.toggle('ph-on', $('phOn').checked);
   renderGuide();
+  renderMeasure();
+  document.body.classList.toggle('box-on', $('boxOn').checked);
+  const du = DERATINGS[$('derSel').value]?.unit;
+  $('derNWrap').hidden = !du;
+  if (du) $('derNLabel').textContent = du;
   $('eigenNote').textContent = eig === 'modal' ? '求最低的幾個自然頻率與振型（需固定約束；不需負載，負載會被忽略）。振型以最大位移 1 mm 正規化，應力為相對值。' : eig === 'buckling' ? '以目前的負載求線性挫屈負載倍數：臨界負載 = 倍數 × 目前負載（倍數 < 1 表示會挫屈）。' : eig === 'harmonic' ? '目前的負載視為正弦振動的振幅，以模態疊加計算各頻率的穩態振幅（響應點自動取靜力位移最大處），並顯示共振時的變形。模態數越多越準。' : eig === 'transient' ? '目前的負載依時間變化施加（突加、衝擊脈衝…），以 Newmark 平均加速度法逐步積分（線彈性），可看到動態放大與振動衰減。' : '';
   document.body.classList.toggle('sim-insert', isInsert());
   document.body.classList.toggle('sim-thermal', isThermal());

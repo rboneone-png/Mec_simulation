@@ -1,3 +1,4 @@
+import { initMeasure } from './app/measure.js';
 import { initGuide } from './app/guide.js';
 import { cableMeshSize, cablePartNames } from './cable.js';
 import { initCableUi } from './app/cable-ui.js';
@@ -59,6 +60,7 @@ export function principalOf(s) {
 }
 
 export const state = {
+  tPoints: [], tPick: false, hScale: 1,
   files: [], // { name, bytes }
   parts: [],
   bcs: [],
@@ -182,7 +184,7 @@ function addFile(name, bytes, parts) {
 
 export function clearAll() {
   fea.reset(new Error('已清除'));
-  Object.assign(state, { files: [], parts: [], bcs: [], activeBcId: null, selectedPartId: null, results: null, contacts: {}, contactMu: {}, thContacts: {}, sensor: null, sensorPick: false, insertData: null, allow: null, ageCmp: null });
+  Object.assign(state, { files: [], parts: [], bcs: [], activeBcId: null, selectedPartId: null, results: null, contacts: {}, contactMu: {}, thContacts: {}, sensor: null, sensorPick: false, insertData: null, allow: null, ageCmp: null, tPoints: [], tPick: false, hScale: 1 });
   cases.length = 0;
   refCheck.set([]);
   viewer.setParts([]);
@@ -740,7 +742,10 @@ function updateLegend(range) {
   $('legendTitle').textContent = resLabel(state.resultType) + (state.results.impact ? `｜t = ${fmt(curStep().time * 1000, 4)} ms` : state.results.eigen?.kind === 'harmonic' ? `｜共振 ${fmt(curStep().freq, 4)} Hz` : state.results.eigen?.kind === 'transient' ? `｜t = ${fmt(curStep().time * 1000, 4)} ms` : state.results.eigen ? (state.results.eigen.kind === 'modal' ? `｜模態 ${state.step + 1}：${fmt(curStep().freq, 4)} Hz` : `｜挫屈模態 ${state.step + 1}：倍數 ${fmt(curStep().factor, 4)}`) : state.results.steps.length > 1 ? (state.results.thermal ? `｜t = ${fmt(curStep().time)} s` : `｜λ=${fmt(curStep().lambda)}`) : '');
   $('legendBar').style.background = colormapCss(12, +$('bands').value);
   const ticks = [];
-  for (let i = 0; i <= 10; i++) ticks.push(`<div>${fmt(range[1] - ((range[1] - range[0]) * i) / 10)}</div>`);
+  // 色階範圍很窄時（例如溫升不到 0.01 °C）增加有效位數，避免刻度全部相同
+  const span = range[1] - range[0], top = Math.max(Math.abs(range[0]), Math.abs(range[1]));
+  const digits = span > 0 && top > 0 ? Math.min(10, Math.max(3, Math.ceil(Math.log10(top / span)) + 2)) : 3;
+  for (let i = 0; i <= 10; i++) { const v = range[1] - (span * i) / 10; ticks.push(`<div>${digits > 3 ? String(+v.toPrecision(digits)) : fmt(v)}</div>`); }
   $('legendTicks').innerHTML = ticks.join('');
 }
 
@@ -768,6 +773,12 @@ $('btnSensor').onclick = () => {
 $('btnSensorClear').onclick = () => { state.sensor = null; invalidateResults(); renderAll(); };
 
 viewer.onPick = (hit) => {
+  if (state.tPick && hit) {
+    state.tPick = false;
+    state.tPoints.push({ partId: hit.partId, point: [hit.point.x, hit.point.y, hit.point.z].map((v) => +v.toFixed(3)), T: null });
+    renderAll();
+    return;
+  }
   if (state.sensorPick && hit && !hit.result) {
     state.sensorPick = false;
     state.sensor = { partId: hit.partId, point: [hit.point.x, hit.point.y, hit.point.z].map((v) => +v.toFixed(3)) };
@@ -821,7 +832,7 @@ viewer.onHover = (hit) => {
   $('status').textContent = txt;
 };
 
-window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && (state.activeBcId || state.sensorPick)) { state.activeBcId = null; state.sensorPick = false; renderAll(); } });
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && (state.activeBcId || state.sensorPick || state.tPick)) { state.activeBcId = null; state.sensorPick = false; state.tPick = false; renderAll(); } });
 
 // ---------- 網格 ----------
 export function autoMeshSize() {
@@ -1419,7 +1430,7 @@ $('matRe').onchange = (e) => {
 $('btnMesh').onclick = meshOnly;
 $('btnRun').onclick = runSimulation;
 $('autoMesh').addEventListener('change', () => { clearMesh(); renderAll(); });
-for (const id of ['insOn', 'insR', 'insRa', 'insHours', 'insRet', 'cpOn', 'phOn', 'cpRa', 'phTime', 'phBeta', 'tetMod', 'nlgeom', 'dropH', 'dropDir', 'dropMu', 'impTime', 'impPlastic', 'dropAx', 'dropAy', 'dropGround', 'groundK', 'groundT', 'groundZ', 'impRate', 'impMs', 'impNl', 'impGc', 'impAms', 'impCfc', 'hardening', 'loadPath', 'nlTemp']) $(id).addEventListener('change', () => { invalidateResults(); renderAll(); });
+for (const id of ['insOn', 'insR', 'insRa', 'insHours', 'insRet', 'insOx', 'boxOn', 'boxW', 'boxD', 'boxH', 'boxT', 'boxK', 'cpOn', 'phOn', 'cpRa', 'phTime', 'phBeta', 'tetMod', 'nlgeom', 'dropH', 'dropDir', 'dropMu', 'impTime', 'impPlastic', 'dropAx', 'dropAy', 'dropGround', 'groundK', 'groundT', 'groundZ', 'impRate', 'impMs', 'impNl', 'impGc', 'impAms', 'impCfc', 'hardening', 'loadPath', 'nlTemp']) $(id).addEventListener('change', () => { invalidateResults(); renderAll(); });
 
 // compare：見 app/compare.js
 initCompare();
@@ -1555,5 +1566,6 @@ $('btnPanel').onclick = () => document.body.classList.toggle('panel-closed');
 initHelp();
 initCableUi();
 initGuide();
+initMeasure();
 
 window.mecsim = { state, setPage, renderAll, runSimulation, generateMesh, viewer, faceSoup, faceInfo, findFace };
