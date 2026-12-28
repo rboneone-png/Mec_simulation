@@ -372,6 +372,28 @@ try {
   ok(types.join() === 'tet10,hex20', '網格方法照使用者選擇', `自動 → ${types[0]}、六面體 → ${types[1]}`);
   await pg.fill('#meshSize', '');
 
+  // 自動暫存：執行模擬後重新載入，可還原模型與結果
+  await pg.goto(URL0);
+  await pg.waitForFunction(() => window.mecsim, null, { timeout: 60000 });
+  await pg.waitForTimeout(1500);
+  await pg.click('#pageTabs [data-page=fea]');
+  await pg.click('#btnDemo');
+  await pg.waitForFunction(() => window.mecsim.state.parts.length === 3, null, { timeout: 90000 });
+  await pg.waitForTimeout(500);
+  await run();
+  const vmBefore = await pg.locator('#statsTable').textContent();
+  await pg.waitForTimeout(8000);
+  let warned = false;
+  const onDlg = (d) => { if (d.type() === 'beforeunload') warned = true; };
+  pg.on('dialog', onDlg);
+  await pg.reload();
+  pg.off('dialog', onDlg);
+  await pg.waitForFunction(() => window.mecsim, null, { timeout: 60000 });
+  await pg.click('#restoreBar [data-r=yes]', { timeout: 30000 });
+  await pg.waitForFunction(() => window.mecsim.state.parts.length === 3 && window.mecsim.state.results && !window.mecsim.state.results.stale, null, { timeout: 120000 });
+  const vmAfter = await pg.locator('#statsTable').textContent();
+  ok(warned && /MPa/.test(vmBefore) && vmBefore === vmAfter, '關閉前提醒與自動暫存還原', `提醒 ${warned}`);
+
   // 離線使用：快取完成後斷網重新開啟
   await pg.evaluate(() => new Promise((res) => { navigator.serviceWorker.addEventListener('message', (e) => e.data?.type === 'precached' && res(e.data)); navigator.serviceWorker.ready.then((r) => r.active.postMessage({ type: 'precache' })); }));
   await ctx.setOffline(true);

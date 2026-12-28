@@ -9,6 +9,7 @@ import { $, clearAll, installMesh, newBcId, partIndex, setPage, state, viewer } 
 import { buildResultView } from './sim.js';
 import { log, renderAll, renderMeshInfo, setMode } from './panels.js';
 import { cases, refCheck } from './compare.js';
+import { markSaved } from './autosave.js';
 
 // ---------- 檔名對話框 ----------
 function askName(title, def, ext, hint = '') {
@@ -45,7 +46,7 @@ export async function saveNamed({ title, def, ext, mime, desc, hint, makeBlob })
 // ---------- 專案：儲存／開啟 ----------
 export const projName = () => $('projName').value.trim() || '未命名專案';
 
-function currentSettings() {
+export function currentSettings() {
   return {
     unitSys: $('unitSys').value, hardening: $('hardening').value, loadPath: $('loadPath').value, meshMethod: $('meshMethod').value, meshPick: 2, meshSize: $('meshSize').value, anaType: $('anaType').value, nlgeom: $('nlgeom').checked, impact: { h: $('dropH').value, dir: $('dropDir').value, mu: $('dropMu').value, time: $('impTime').value, plastic: $('impPlastic').checked, ax: $('dropAx').value, ay: $('dropAy').value, ground: $('dropGround').value, gk: $('groundK').value, gt: $('groundT').value, gz: $('groundZ').value, rate: $('impRate').checked, ms: $('impMs').value, ams: $('impAms').checked, cfc: $('impCfc').value, nl: $('impNl').checked, gc: $('impGc').checked }, dyn: { zeta: $('dynZeta').value, fmin: $('hFmin').value, fmax: $('hFmax').value, prof: $('trProf').value, td: $('trTd').value, time: $('trTime').value, steps: $('trSteps').value, nModes: $('nModes').value }, tetMod: $('tetMod').checked, autoMesh: $('autoMesh').checked,
     refs: refCheck.get(), sensor: state.sensor && partIndex(state.sensor.partId) >= 0 ? { part: partIndex(state.sensor.partId), point: state.sensor.point } : null, loadFactor: $('loadFactor').value, nlTemp: $('nlTemp').value, nSteps: $('nSteps').value, tol: $('tol').value, bands: $('bands').value,
@@ -78,6 +79,14 @@ async function analysisPayload() {
   });
 }
 
+/** 專案內容（儲存與自動暫存共用）；P 在呼叫當下同步建立 */
+export async function buildProject(name) {
+  const P = serializeProject(state, name, currentSettings());
+  const A = await analysisPayload();
+  if (A) P.analysis = A;
+  return P;
+}
+
 export async function saveProject() {
   if (!state.parts.length && state.page !== 'ins') return alert('目前沒有模型可儲存');
   let size = 0, withRes = false;
@@ -87,9 +96,8 @@ export async function saveProject() {
       ? '包含 STEP 幾何、材料、邊界條件、零件結合、分析設定，以及網格與模擬結果（開啟後可直接查看）'
       : '包含 STEP 幾何、材料、邊界條件、零件結合與分析設定（目前沒有模擬結果）') + (cases.length ? `，以及 ${cases.length} 個工況。` : '。'),
     makeBlob: async (n) => {
-      const P = serializeProject(state, n, currentSettings());
-      const A = await analysisPayload();
-      if (A) { P.analysis = A; withRes = !!(state.results && !state.results.stale) || cases.length > 0; }
+      const P = await buildProject(n);
+      if (P.analysis) { withRes = !!(state.results && !state.results.stale) || cases.length > 0; }
       const json = JSON.stringify(P);
       size = json.length;
       return new Blob([json], { type: 'application/json' });
@@ -97,6 +105,7 @@ export async function saveProject() {
   });
   if (!name) return;
   $('projName').value = name;
+  markSaved();
   log(`已儲存專案：${safeFileName(name)}${PROJECT_EXT}（${size > 1048576 ? `${(size / 1048576).toFixed(1)} MB` : `${(size / 1024).toFixed(0)} KB`}${withRes ? `，含${[state.results && !state.results.stale ? '模擬結果' : '', cases.length ? `${cases.length} 個工況` : ''].filter(Boolean).join('與')}` : ''}）`);
 }
 
@@ -207,6 +216,7 @@ export async function openProject(file) {
   renderMeshInfo();
   log(`已開啟專案：${file.name}（${ordered.length} 個零件、${state.bcs.length} 個邊界條件${resPage ? '，含模擬結果' : ''}）`);
   if (resPage) log('已還原網格與模擬結果，可直接查看；修改設定後重新執行時會重新產生網格');
+  markSaved();
 }
 
 export function initProjectUi() {

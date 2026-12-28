@@ -352,3 +352,8 @@ body.noadv .adv-tools { display: none !important; }
 /* 左欄進階設定（預設收合） */
 details.adv > summary { cursor: pointer; font-size: 12px; color: var(--text-dim); padding: 4px 0; }
 details.adv > .grid2 { margin-top: 6px; }
+
+/* 還原上次工作的提示 */
+#restoreBar { position: fixed; right: 14px; bottom: 14px; z-index: 40; display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 28px);
+  background: var(--panel); border: 1px solid #2f6fed; border-radius: 8px; padding: 10px 14px; box-shadow: 0 6px 24px rgba(0,0,0,.35); font-size: 13px; }
+#restoreBar span { display: block; font-size: 11px; color: var(--text-dim); }

@@ -19,6 +19,7 @@ import { cases, refCheck, initCompare } from './app/compare.js';
 import { initTools } from './app/tools.js';
 import { initProjectUi } from './app/project-ui.js';
 import { initPdf } from './app/pdf.js';
+import { initAutosave } from './app/autosave.js';
 import { renderMaterial, renderBcs, refineKey, ballContact, ballZone, renderMeshInfo, renderResults, fatigueOf, renderAll, setMode, log, initPanels } from './app/panels.js';
 import { runThermal, bcPayload, runInsertion, autoInsert, buildResultView, initSim } from './app/sim.js';
 
@@ -1568,6 +1569,7 @@ $('btnTheme').onclick = () => {
 themeBtn();
 $('btnPanel').onclick = () => document.body.classList.toggle('panel-closed');
 initHelp();
+initAutosave();
 initCableUi();
 initGuide();
 initMeasure();
