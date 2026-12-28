@@ -55,6 +55,8 @@ async function respond(r) {
 self.addEventListener('fetch', (e) => {
   const r = e.request;
   if (r.method !== 'GET') return;
+  // PDF 手冊交給瀏覽器直接開：加上隔離標頭可能讓內建 PDF 檢視器擋下（離線時才走快取）
+  if (new URL(r.url).pathname.endsWith('.pdf') && navigator.onLine) return;
   if (r.cache === 'only-if-cached' && r.mode !== 'same-origin') return;
   if (new URL(r.url).origin !== self.location.origin) return; // 只處理同源
   e.respondWith(respond(r));

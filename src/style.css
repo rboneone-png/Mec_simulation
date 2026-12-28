@@ -23,7 +23,8 @@ body { display: flex; flex-direction: column; overflow: hidden; }
   padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .brand { font-weight: 700; font-size: 15px; letter-spacing: .3px; }
 .brand span { font-weight: 400; color: var(--text-dim); margin-left: 8px; font-size: 12px; }
-.top-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.topbar { flex-wrap: wrap; row-gap: 6px; }
+.top-actions { display: flex; gap: 6px; flex-wrap: wrap; flex: 1 1 560px; justify-content: flex-end; }
 
 .layout { flex: 1; display: flex; min-height: 0; }
 .panel { width: var(--panel-w); min-width: 280px; max-width: 60vw; overflow-y: auto; background: var(--panel); }
@@ -180,7 +181,8 @@ body:not(.cp-on) .cp-show, body:not(.ph-on) .ph-show { display: none !important;
 
 /* ---------- 分頁：插入力計算 ---------- */
 .page-tabs { margin-left: 8px; }
-.page-tabs button { padding: 5px 14px; }
+.page-tabs button { padding: 5px 14px; white-space: nowrap; }
+.page-tabs, .brand { flex: none; }
 body.page-ins .fea-only { display: none !important; }
 .ins-kind { display: flex; width: 100%; }
 .ins-kind button { flex: 1; }
