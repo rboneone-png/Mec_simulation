@@ -842,7 +842,7 @@ export function autoMeshSize() {
   const s = b.getSize(new THREE.Vector3());
   const m = $('meshMethod').value;
   if (isInsert()) return s.length() / 22; // 插入模擬：TET10 求解較重，預設稍粗
-  return m === 'hex8' ? s.length() / 60 : s.length() / 30;
+  return m === 'hex8' ? s.length() / 60 : s.length() / 30; // 「自動」同 HEX20
 }
 
 let progressT0 = 0;
@@ -913,15 +913,18 @@ export async function meshPayload(quiet = false, opts = {}) {
   const autoOpts = isThermal() && !opts.separate ? { thickness: false, small: false } : {};
   const autoZones = autoOn ? autoSizing(state.parts.map((p) => ({ positions: p.basePositions, faceOfTri: p.faceOfTri, bbox: p.bbox })), size0, autoOpts) : [];
   // 薄壁件（無需曲率加密）：維持六面體，元素尺寸取壁厚（HEX20 厚度方向 1 層即可準確承受彎曲，元素數遠少於四面體）
-  const hexPick = $('meshMethod').value !== 'tet';
-  const thinHex = autoZones.length && hexPick && !separate && !refine.length && !autoZones.curved && Number.isFinite(autoZones.tMin);
-  let method = separate || refine.length || (autoZones.length && !thinHex) ? 'tet' : $('meshMethod').value;
+  // 只有「自動」會依特徵改換元素種類；指定六面體／四面體時照使用者的選擇（插入模擬與局部加密除外）
+  const pick = $('meshMethod').value, auto = pick === 'auto';
+  const thinHex = auto && autoZones.length && !separate && !refine.length && !autoZones.curved && Number.isFinite(autoZones.tMin);
+  let method = separate || refine.length || (auto && autoZones.length && !thinHex) ? 'tet' : auto ? 'hex20' : pick;
   // 薄壁＋線彈性：自動改用實體殼 HEX8I（自由度約 HEX20 的 30%，彎曲同樣準確）
-  if (thinHex && method === 'hex20' && linearOK()) method = 'hex8i';
+  if (thinHex && linearOK()) method = 'hex8i';
   if (method === 'hex8i' && !linearOK()) { method = 'hex20'; log2('實體殼 HEX8I 只支援線彈性：本分析改用 HEX20', 'w'); }
-  if (thinHex) log2(`偵測到薄壁（最薄約 ${fmt(autoZones.tMin, 3)} mm）：使用 ${{ hex8: 'HEX8', hex8i: 'HEX8I 實體殼', hex20: 'HEX20' }[method] || method}，元素尺寸 ${fmt(Math.min(size0, 0.95 * autoZones.tMin), 3)} mm（厚度方向 1 層）`, 'w');
-  if (refine.length && !separate && $('meshMethod').value !== 'tet') log2('有局部加密：改用 TET10 四面體網格', 'w');
-  else if (autoZones.length && !thinHex && !separate && $('meshMethod').value !== 'tet') log2(`偵測到需要加密的特徵（${[...new Set(autoZones.flatMap((z) => z.label.split('、')))].join('、')}）：改用 TET10 四面體網格並自動加密（可取消勾選「依產品特徵自動調整網格密度」）`, 'w');
+  if (thinHex) log2(`偵測到薄壁（最薄約 ${fmt(autoZones.tMin, 3)} mm）：使用 ${{ hex8i: 'HEX8I 實體殼', hex20: 'HEX20' }[method]}，元素尺寸 ${fmt(Math.min(size0, 0.95 * autoZones.tMin), 3)} mm（厚度方向 1 層）`, 'w');
+  const features = () => [...new Set(autoZones.flatMap((z) => z.label.split('、')))].join('、');
+  if (refine.length && !separate && pick.startsWith('hex')) log2('有局部加密：六面體不支援，改用 TET10 四面體網格', 'w');
+  else if (auto && method === 'tet' && !separate && autoZones.length) log2(`偵測到需要加密的特徵（${features()}）：改用 TET10 四面體網格並自動加密（要固定用六面體，請在「網格方法」指定）`, 'w');
+  else if (method.startsWith('hex') && !auto && autoZones.length) log2(`依你的選擇使用六面體。偵測到 ${features()}，六面體不會局部加密，這些位置的應力可能偏低，建議做網格收斂檢查`, 'w');
   const size = thinHex ? Math.min(size0, 0.95 * autoZones.tMin) : size0;
   let parts = state.parts.map((p) => ({ name: p.name, bbox: p.bbox, positions: p.basePositions, faceOfTri: p.faceOfTri }));
   if (separate) {
