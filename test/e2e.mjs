@@ -351,6 +351,27 @@ try {
   if (process.env.SHOTS) await pg.screenshot({ path: path.join(process.env.SHOTS, 'sensor.png') });
   await pg.click('#btnSensorClear');
 
+  // 網格方法：指定六面體時不因模型特徵改成四面體（「自動」才會改）
+  await pg.goto(URL0);
+  await pg.waitForFunction(() => window.mecsim, null, { timeout: 60000 });
+  await pg.waitForTimeout(1500);
+  await pg.click('#pageTabs [data-page=fea]');
+  await pg.setInputFiles('#fileStep', 'test/data/pinhub.step');
+  await pg.waitForFunction(() => window.mecsim.state.parts.length === 2, null, { timeout: 90000 });
+  await pg.waitForTimeout(500);
+  await pg.check('#autoMesh', { force: true });
+  await pg.fill('#meshSize', '8');
+  const types = [];
+  for (const m of ['auto', 'hex20']) {
+    await pg.selectOption('#meshMethod', m);
+    await pg.evaluate(() => { window.mecsim.state.mesh = null; });
+    await pg.click('#btnMesh');
+    await pg.waitForFunction(() => window.mecsim.state.mesh && document.querySelector('#progress').hidden, null, { timeout: 200000 });
+    types.push(await pg.evaluate(() => window.mecsim.state.mesh.type));
+  }
+  ok(types.join() === 'tet10,hex20', '網格方法照使用者選擇', `自動 → ${types[0]}、六面體 → ${types[1]}`);
+  await pg.fill('#meshSize', '');
+
   // 離線使用：快取完成後斷網重新開啟
   await pg.evaluate(() => new Promise((res) => { navigator.serviceWorker.addEventListener('message', (e) => e.data?.type === 'precached' && res(e.data)); navigator.serviceWorker.ready.then((r) => r.active.postMessage({ type: 'precache' })); }));
   await ctx.setOffline(true);
