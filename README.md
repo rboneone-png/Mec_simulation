@@ -1,5 +1,7 @@
 # MecSim 結構分析
 
+操作手冊（PDF，含畫面截圖）：[public/MecSim-manual.pdf](public/MecSim-manual.pdf)。版面改動後以 `npm run build && node scripts/make-manual.mjs` 重新產生。
+
 瀏覽器端的 3D 結構有限元素分析：匯入 STEP 組合件 → 設定材料與邊界條件 → 產生網格 → 線性或彈塑性求解 → 3D 檢視結果。全部在瀏覽器執行，不需後端。
 
 ## 快速開始
