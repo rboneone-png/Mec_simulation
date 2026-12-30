@@ -1,4 +1,5 @@
 // 求解器驗證：node test/fea.test.mjs
+import { stepBudget } from '../src/fea/step-budget.js';
 import { insertionHolds } from '../src/insert-holds.js';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -872,6 +873,22 @@ console.log(`${ok3 ? '✔' : '✘'} 超過極限負載時提前終止（完成 $
     && c.fixed[0] === 0 && c.warnings.some((w) => w.includes('不生效'));
   if (!okHold) failed++;
   console.log(`${okHold ? '✔' : '✘'}   插入拘束規則`);
+}
+// ---------- 結果記憶體上限 ----------
+{
+  console.log('\n[記憶體] 超過預算時只保留部分步的場量；摘要保留全部；專案打包不重複儲存');
+  const b = stepBudget(1000, 44000 * 12), steps = [], warn = [];
+  for (let i = 0; i < 100; i++) {
+    steps.push({ u: new Float32Array(3000).fill(i), vm: new Float32Array(1000), pe: new Float32Array(1000), sig: new Float32Array(6000), maxVM: i === 37 ? 999 : i, insert: { force: i === 61 ? 500 : 1 } });
+    b.add(steps);
+  }
+  b.finish(steps, warn);
+  const uniqU = new Set(steps.map((s) => s.u));
+  const packed = await packData({ steps }), back = await unpackData(packed);
+  const ok = uniqU.size === 12 && !steps[37].approx && !steps[61].approx && !steps[99].approx && steps.every((s) => s.u && s.sig) && warn.length === 1
+    && new Set(back.steps.map((s) => s.u)).size === 12 && back.steps[50].u[0] === steps[50].u[0];
+  if (!ok) failed++;
+  console.log(`${ok ? '✔' : '✘'}   保留 ${uniqU.size}/100 步`);
 }
 } // core
 

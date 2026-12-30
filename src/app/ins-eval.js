@@ -1,4 +1,5 @@
 // 插拔力評估面板：公差／摩擦範圍、規格判定、多端子合計、實測曲線比對與摩擦係數反推
+import { lowMemory } from '../mem.js';
 import { combineCurve, cycleSummary, judge, parseCurve, parseGroups, peak } from '../insert-eval.js';
 import { drawXY, fmt } from '../plots.js';
 import { $, showProgress, state } from '../main.js';
@@ -42,7 +43,8 @@ export async function runRange() {
   const lo = { mu: val('evMuLo') ?? +I.mu, offset: val('evOffLo') ?? +I.offset }, hi = { mu: val('evMuHi') ?? +I.mu, offset: val('evOffHi') ?? +I.offset };
   if (lo.mu === hi.mu && lo.offset === hi.offset) return alert('請至少填一組不同的 μ 或干涉量偏差（下限／上限）');
   // 多核心：下限／上限在獨立 Worker 同時計算，名目值在主 Worker（畫面與熱耦合資料維持名目值）
-  const parallel = (navigator.hardwareConcurrency || 1) >= 4;
+  // 平行計算每個工況各佔一份記憶體：低記憶體裝置或大網格改為逐一計算
+  const parallel = (navigator.hardwareConcurrency || 1) >= 4 && !lowMemory() && !(state.mesh?.nodes.length > 1.8e5);
   const cases = [['下限', lo], ['上限', hi]];
   const job = (c) => ({ mu: c.mu, offset: c.offset, cycles: 1 });
   let side = null;

@@ -1,4 +1,5 @@
 // 由 main.js 拆出；initTools() 需在 main.js 原位置呼叫（綁定事件、建立狀態）
+import { lowMemory } from '../mem.js';
 import * as THREE from 'three';
 import { MATERIALS } from '../materials.js';
 import { drawCurve, drawXY, fmt } from '../plots.js';
@@ -343,7 +344,7 @@ export function initTools() {
     $('btnSweep').disabled = true; $('btnSweepStop').hidden = false;
     log(`參數掃描：${P.label}，${fmt(a)} → ${fmt(b)}（${n} 點）`);
     // 結構分析：多個 Worker 平行計算各點（每個 Worker 自有網格，互不干擾）
-    const nPar = Math.max(1, Math.min(n, (navigator.hardwareConcurrency || 2) - 1, 4));
+    const nPar = Math.max(1, Math.min(n, (navigator.hardwareConcurrency || 2) - 1, lowMemory() || state.mesh?.nodes.length > 1.8e5 ? 1 : 4));
     if (!isThermal() && !isInsert() && nPar > 1 && state.bcs.some((x) => (x.type === 'fixed' || x.type === 'disp') && x.faces.size)) {
       try { await parallelSweep(P, a, b, n, nPar, orig, rows); }
       catch (e) { log(`平行掃描失敗：${e.message}`, 'e'); console.error(e); }

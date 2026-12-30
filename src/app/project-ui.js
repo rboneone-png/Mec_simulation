@@ -80,9 +80,9 @@ async function analysisPayload() {
 }
 
 /** 專案內容（儲存與自動暫存共用）；P 在呼叫當下同步建立 */
-export async function buildProject(name) {
+export async function buildProject(name, { results = true } = {}) {
   const P = serializeProject(state, name, currentSettings());
-  const A = await analysisPayload();
+  const A = results ? await analysisPayload() : null;
   if (A) P.analysis = A;
   return P;
 }
