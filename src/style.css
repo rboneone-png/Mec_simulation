@@ -370,3 +370,9 @@ details.adv > .grid2 { margin-top: 6px; }
 .item .solo { background: none; border: 0; color: var(--text-dim); cursor: pointer; padding: 0 2px; }
 /* 右下角「還原」提示出現時，選面工具列往上讓開 */
 body:has(#restoreBar) #pickBar { bottom: 100px; }
+
+/* 模擬中即時預覽 */
+#liveBox { position: absolute; right: 10px; top: 60px; z-index: 19; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 12px; max-width: 240px; }
+#liveBox[hidden] { display: none; }
+#liveBox svg { display: block; width: 220px; height: 70px; margin-top: 4px; }
+#liveBox svg[hidden] { display: none; }
