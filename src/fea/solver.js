@@ -963,9 +963,13 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       // 插入力：推動面節點的內力沿插入方向的合力；接觸統計
       const fint = assemble(u, false);
       let F = 0;
-      for (const n of drive.push) for (let d = 0; d < 3; d++) F += fint[3 * n + d] * dirU[d];
+      const R = [0, 0, 0], isPush = new Set(drive.push);
+      for (const n of drive.push) for (let d = 0; d < 3; d++) { F += fint[3 * n + d] * dirU[d]; R[d] += fint[3 * n + d]; }
+      for (let n = 0; n < nNode; n++) if (drive.body[n] && !isPush.has(n)) for (let d = 0; d < 3; d++) if (fixed[3 * n + d]) R[d] += fint[3 * n + d];
+      const along = R[0] * dirU[0] + R[1] * dirU[1] + R[2] * dirU[2];
+      const side = Math.hypot(...R.map((v, d) => v - along * dirU[d]));
       const sm = nts ? nts.summary(nNode) : null;
-      ins = { force: F, stroke: Math.hypot(...[0, 1, 2].map((d) => (drive.d1[d] - drive.d0[d]) * posAt(lam))), cp: sm?.cp, nAct: sm?.nAct || 0, nSlip: sm?.nSlip || 0, Fn: sm?.Fn || 0 };
+      ins = { force: F, side, stroke: Math.hypot(...[0, 1, 2].map((d) => (drive.d1[d] - drive.d0[d]) * posAt(lam))), cp: sm?.cp, nAct: sm?.nAct || 0, nSlip: sm?.nSlip || 0, Fn: sm?.Fn || 0 };
     }
     if (nts) nts.commit();
     for (let d = 0; d < nDof; d++) lastInc[d] = u[d] - uSave[d];
@@ -1021,7 +1025,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
         ...(rigid ? { rigid } : {}),
         ...(reactions ? { reactions } : {}),
         ...(twist ? { twist } : {}),
-        ...(ins ? { insert: { force: ins.force, stroke: ins.stroke, nAct: ins.nAct, nSlip: ins.nSlip, Fn: ins.Fn }, cp: ins.cp } : {}),
+        ...(ins ? { insert: { force: ins.force, side: ins.side, stroke: ins.stroke, nAct: ins.nAct, nSlip: ins.nSlip, Fn: ins.Fn }, cp: ins.cp } : {}),
       });
       drive?.onRecord?.(k, u);
       k++;

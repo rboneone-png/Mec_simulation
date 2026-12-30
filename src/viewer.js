@@ -262,8 +262,17 @@ export class Viewer {
     const vis = this.resultGroup?.visible
       ? this.resultGroup.children.filter((m) => m.visible)
       : [...this.meshes.values()].map((m) => m.mesh).filter((m) => m.visible);
-    const hit = this.raycaster.intersectObjects(vis, false)[0];
-    if (!hit) return null;
+    const all = this.raycaster.intersectObjects(vis, false);
+    if (!all.length) return null;
+    // 穿透選面：依深度列出不同的面（貼合的接觸面會是相鄰兩層）
+    let hit = all[0], depth = 0;
+    const want = this.resultGroup?.visible || !this.layerKey ? 0 : (this.layer || 0) + (e.altKey ? 1 : 0);
+    if (want) {
+      const seen = new Set(), faces = all.filter((h) => { const k = this.layerKey(h.object.userData.partId, h.faceIndex); return !seen.has(k) && seen.add(k); });
+      depth = Math.min(want, faces.length - 1);
+      hit = faces[depth];
+    }
+    this.hoverMesh.material.depthTest = !depth; // 後層的面要透過前面零件看得到
     return { partId: hit.object.userData.partId, tri: hit.faceIndex, point: hit.point, result: !!hit.object.userData.result, face: hit.face };
   }
 

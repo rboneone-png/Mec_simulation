@@ -14,6 +14,7 @@ import { elecPower } from '../fea/thermal.js';
 import { drawStressStrain, drawCurve, fmt } from '../plots.js';
 import { renderCases } from './compare.js';
 import { renderTplGuide, isStaticStruct, renderGoalParams, renderSweepParams } from './tools.js';
+import { renderPickBar } from './pick.js';
 import { $, BC_LABEL, MECH_LOADS, MESH_NAME, RV, SIG_TYPES, THERMAL_BC, autoMeshSize, ballMass, buildMatOptions, curStep, faceInfo, faceSoup, fmtU, hasResults, invalidateResults, isInsert, isThermal, partById, partIndex, principalOf, recordHistory, removePart, renderContacts, renderProbes, renderThContacts, repaint, state, toUnit, torqueFrame, uName } from '../main.js';
 import { renderInsSetup } from './sim.js';
 
@@ -34,10 +35,17 @@ function renderParts() {
       <span class="name"></span>
       ${p.material.cat ? `<span class="tag ${p.material.cat}">${CATEGORIES[p.material.cat]}</span>` : ''}
       <span class="meta">${p.material.name}${ne !== undefined ? `・${ne.toLocaleString()} 元素` : ''}</span>
+      <button class="solo" title="只看這個零件（再按一次全部顯示）">◎</button>
       <button class="x" title="移除零件">✕</button>`;
     el.querySelector('.name').textContent = p.name;
     el.querySelector('.name').title = p.name;
     el.querySelector('input').onclick = (e) => { e.stopPropagation(); p.visible = e.target.checked; repaint(); };
+    el.querySelector('.solo').onclick = (e) => {
+      e.stopPropagation();
+      const only = state.parts.every((x) => x.visible === (x === p));
+      for (const x of state.parts) x.visible = only || x === p;
+      renderAll();
+    };
     el.querySelector('.x').onclick = (e) => { e.stopPropagation(); removePart(p.id); };
     el.onclick = () => { state.selectedPartId = p.id; state.activeBcId = null; renderAll(); };
     list.appendChild(el);
@@ -93,6 +101,7 @@ export function renderMaterial() {
 
 export function bcDesc(bc) {
   if (bc.type === 'push') return '沿插入方向推動';
+  if (bc.type === 'guide') return '面內可滑動';
   if (bc.type === 'disp') { const d = bc.dirs || [true, true, true], v = bc.dvec || [0, 0, 0]; return ['X', 'Y', 'Z'].map((a, i) => (d[i] ? `U${a.toLowerCase()} ${fmt(v[i])}` : null)).filter(Boolean).join('・') + ' mm'; }
   if (bc.type === 'temp') return `${fmt(bc.T)} °C`;
   if (bc.type === 'heat') {
@@ -128,10 +137,11 @@ export function renderBcs() {
   for (const bc of state.bcs) {
     const el = document.createElement('div');
     el.className = 'item' + (bc.id === state.activeBcId ? ' sel' : '');
-    const unused = bc.type === 'refine' ? false : isThermal() ? !THERMAL_BC.has(bc.type) && !(bc.type === 'fixed' && $('thStress').checked) : THERMAL_BC.has(bc.type) || (isInsert() ? MECH_LOADS.has(bc.type) : bc.type === 'push');
+    const unused = bc.type === 'refine' ? false : isThermal() ? !THERMAL_BC.has(bc.type) && !(bc.type === 'fixed' && $('thStress').checked) : THERMAL_BC.has(bc.type) || (isInsert() ? MECH_LOADS.has(bc.type) : bc.type === 'push' || bc.type === 'guide');
+    const onMoving = isInsert() && bc.type === 'fixed' && [...bc.faces].some((k) => +k.split(':')[0] === state.ins3.partId);
     if (unused) el.style.opacity = 0.5;
     el.innerHTML = `<span class="tag ${bc.type}">${BC_LABEL[bc.type]}</span>
-      <span class="name"></span><span class="meta">${bc.type === 'gravity' ? '全部零件' : `${bc.faces.size} 面`}・${bcDesc(bc)}${unused ? `（${isThermal() ? '熱流模擬' : isInsert() ? '插入模擬' : '結構模擬'}不使用）` : ''}</span>
+      <span class="name"></span><span class="meta">${bc.type === 'gravity' ? '全部零件' : `${bc.faces.size} 面`}・${bcDesc(bc)}${unused ? `（${isThermal() ? '熱流模擬' : isInsert() ? '插入模擬' : '結構模擬'}不使用）` : ''}${onMoving ? '（插入件上的固定約束不生效，請改用「導向／對稱面」）' : ''}</span>
       <button class="x" title="刪除">✕</button>`;
     el.querySelector('.name').textContent = bc.name;
     el.onclick = () => { state.activeBcId = state.activeBcId === bc.id ? null : bc.id; setMode('model'); renderAll(); };
@@ -266,6 +276,8 @@ function renderBcEditor() {
       <label class="check full"><input type="checkbox" data-th="wb" ${bc.wb ? 'checked' : ''}> 線束（多條綁在一起，散熱較差）</label>
       <div class="full" style="font-size:11px;color:var(--text)">${info}</div>
       <div class="full" style="font-size:11px;color:var(--text-dim)">點選接線的端子面。電線以一維散熱代替（靜止空氣；勾「線束」時以等效外徑估算互相加熱；暫態分析含電線熱容量）；通電的焦耳熱仍請在同一面設「電流」。線束或強制風冷時請自行評估。</div></div>`;
+  } else if (bc.type === 'guide') {
+    html += `<div style="margin-top:8px;font-size:11px;color:var(--text-dim)">所選平面只能在面內滑動（自動擋住法線方向）。只支援與 X／Y／Z 軸垂直的平面。用在插入件時只限制側向，不影響插入方向。</div>`;
   } else if (bc.type === 'rad') {
     html += `<div class="grid2" style="margin-top:8px"><label>放射率 ε（0–1）<input type="number" step="0.01" min="0" max="1" data-th="eps" value="${bc.eps}"></label><label>環境溫度 T∞ [°C]<input type="number" step="any" data-th="Tinf" value="${bc.Tinf}"></label>
       <label class="check full"><input type="checkbox" data-th="allExt" ${bc.allExt ? 'checked' : ''}> 套用到所有外表面（不需選面，已設固定溫度／熱流入的面除外）</label>
@@ -716,6 +728,7 @@ function renderInsertResults(r, s) {
   const p = state.parts[I.moving];
   const head = `<tr><td colspan="4"><div class="ins-kpi">
     <div>最大${K}力<b>${fmt(I.Fmax)} N</b>${fmt(I.Fmax / 9.80665)} kgf・行程 ${fmt(r.steps[iMax].insert.stroke)} mm</div>
+    ${s.insert.side > 0.01 * Math.max(1, I.Fmax) ? `<div>側向力<b>${fmt(s.insert.side)} N</b>插入件所受的橫向合力</div>` : ''}
     <div>目前${K}力<b>${fmt(s.insert.force)} N</b>行程 ${fmt(s.insert.stroke)} / ${fmt(I.stroke)} mm</div>
     <div>接觸法向力合計<b>${fmt(s.insert.Fn)} N</b>摩擦力估算 μ·ΣFn ≈ ${fmt(I.mu * s.insert.Fn)} N</div>
     <div>接觸節點<b>${s.insert.nAct}</b>其中滑動 ${s.insert.nSlip}</div>
@@ -728,6 +741,7 @@ function renderInsertResults(r, s) {
 }
 
 export function renderAll() {
+  renderPickBar();
   const plasticUI = $('anaType').value === 'plastic';
   document.body.classList.toggle('plastic', plasticUI);
   document.body.classList.toggle('nlsteps', plasticUI || $('nlgeom').checked || state.parts.some((p) => p.material.hyper));
@@ -752,7 +766,7 @@ export function renderAll() {
   renderMeasure();
   renderInsEval();
   // 進階區塊：有啟用其中設定時（例如開啟舊專案）自動展開
-  for (const d of document.querySelectorAll('details.adv')) if (d.querySelector('input[type=checkbox]:checked') || (d.querySelector('#ins3Cycles') && (+$('ins3Offset').value || +$('ins3Cycles').value > 1))) d.open = true;
+  for (const d of document.querySelectorAll('details.adv')) if (d.querySelector('input[type=checkbox]:checked') || (d.querySelector('#ins3Cycles') && (+$('ins3Offset').value || +$('ins3Ecc').value || +$('ins3Cycles').value > 1))) d.open = true;
   document.body.classList.toggle('box-on', $('boxOn').checked);
   const du = DERATINGS[$('derSel').value]?.unit;
   $('derNWrap').hidden = !du;
