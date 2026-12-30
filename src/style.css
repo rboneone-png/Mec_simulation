@@ -376,3 +376,10 @@ body:has(#restoreBar) #pickBar { bottom: 100px; }
 #liveBox[hidden] { display: none; }
 #liveBox svg { display: block; width: 220px; height: 70px; margin-top: 4px; }
 #liveBox svg[hidden] { display: none; }
+
+/* 自訂色階範圍 */
+.legend-range { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; font-size: 11px; color: var(--text-dim); }
+.legend-range label { display: flex; align-items: center; gap: 4px; margin: 0; }
+.legend-range input { width: 80px; padding: 2px 4px; font-size: 11px; }
+.legend-range button { background: transparent; color: inherit; border: 1px solid var(--line); border-radius: 5px; padding: 2px; cursor: pointer; font: inherit; }
+.legend-range button:disabled { opacity: .4; cursor: default; }

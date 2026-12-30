@@ -427,6 +427,16 @@ try {
   // 回到結構分頁（分頁會被記住，後續測試以結構示範件為準）
   await pg.click('#pageTabs [data-page=fea]');
 
+  // 自訂色階
+  await pg.fill('#meshSize', '10');
+  await run();
+  await pg.fill('#legMax', '123');
+  await pg.locator('#legMax').dispatchEvent('change');
+  const custom = await pg.evaluate(() => ({ range: window.mecsim.state.range, top: document.querySelector('#legendTicks div').textContent }));
+  await pg.click('#legAuto');
+  const autoR = await pg.evaluate(() => window.mecsim.state.range);
+  ok(custom.range[1] === 123 && custom.top === '123' && autoR[1] !== 123, '自訂色階範圍與恢復自動', `${custom.top} → ${autoR[1].toPrecision(3)}`);
+
   // 離線使用：快取完成後斷網重新開啟
   await pg.evaluate(() => new Promise((res) => { navigator.serviceWorker.addEventListener('message', (e) => e.data?.type === 'precached' && res(e.data)); navigator.serviceWorker.ready.then((r) => r.active.postMessage({ type: 'precache' })); }));
   await ctx.setOffline(true);

@@ -73,7 +73,7 @@ async function analysisPayload() {
   return packData({
     mesh, results: valid ? stripRes(R) : null, cases: caseList, insertData: state.insertData || null,
     ui: {
-      step: state.step, resultType: state.resultType, deformScale: state.deformScale, animType: $('animType').value,
+      step: state.step, resultType: state.resultType, scales: state.scales, deformScale: state.deformScale, animType: $('animType').value,
       secOn: $('secOn').checked, secAxis: state.secAxis, secPos: $('secPos').value, secFlip: $('secFlip').checked,
     },
   });
@@ -131,6 +131,7 @@ async function restoreAnalysis(pk) {
   if (U.resultType) { state.resultType = U.resultType; $('resType').value = U.resultType; }
   if (U.deformScale) { state.deformScale = U.deformScale; $('deformScale').value = U.deformScale; }
   if (U.animType) $('animType').value = U.animType;
+  state.scales = { ...(U.scales || {}) };
   if (U.secAxis !== undefined) { state.secAxis = U.secAxis; for (const b of $('secAxis').querySelectorAll('button')) b.classList.toggle('on', +b.dataset.axis === state.secAxis); }
   if (U.secPos !== undefined) $('secPos').value = U.secPos;
   $('secOn').checked = !!U.secOn;

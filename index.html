@@ -474,6 +474,11 @@
       <div id="legend" class="legend" hidden>
         <div class="legend-title" id="legendTitle"></div>
         <div class="legend-body"><div class="legend-bar" id="legendBar"></div><div class="legend-ticks" id="legendTicks"></div></div>
+        <div class="legend-range" title="自訂色階範圍（空白＝自動）；超出上限以最高色、低於下限以最低色顯示">
+          <label>上限<input id="legMax" type="number" step="any" /></label>
+          <label>下限<input id="legMin" type="number" step="any" /></label>
+          <button type="button" id="legAuto">自動</button>
+        </div>
       </div>
       <div class="statusbar" id="status">就緒</div>
       <div class="busy" id="busy" hidden><div class="spinner"></div><span id="busyTxt">處理中…</span></div>

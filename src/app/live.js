@@ -1,5 +1,5 @@
 // 模擬中的即時預覽：依求解器傳回的中間狀態顯示變形與應力／溫度（不更動 state.results，結束後重繪還原）
-import { $, isInsert, repaint, state, viewer } from '../main.js';
+import { $, isInsert, repaint, scaleKey, state, viewer } from '../main.js';
 import { Viewer } from '../viewer.js';
 
 let box = null, on = false, last = null, range = null, pts = [], copies = null;
@@ -30,7 +30,9 @@ function draw(f) {
   // 色階只擴大不縮小，避免閃爍
   range = range ? [Math.min(range[0], lo), Math.max(range[1], hi)] : [lo, hi];
   if (!temp) range[0] = 0;
-  const span = range[1] - range[0] || 1;
+  // 使用者自訂的色階同樣套用在預覽
+  const user = state.scales[scaleKey(temp ? 'temp' : 'vm')];
+  const bottom = user?.lo ?? range[0], span = (user?.hi ?? range[1]) - bottom || 1;
   viewer.clearOverlay();
   viewer.showResult(true);
   viewer.setClip(null);
@@ -50,7 +52,7 @@ function draw(f) {
       let n = rm.vertexNode[v];
       if (map) n = map.get(n) ?? n;
       if (n < 0 || n >= nNode) continue;
-      uv.setX(v, Viewer.texU((val[n] - range[0]) / span));
+      uv.setX(v, Viewer.texU(Math.max(0, (val[n] - bottom) / span)));
       if (u) pos.setXYZ(v, P[3 * v] + u[3 * n], P[3 * v + 1] + u[3 * n + 1], P[3 * v + 2] + u[3 * n + 2]);
       else pos.setXYZ(v, P[3 * v], P[3 * v + 1], P[3 * v + 2]);
     }
