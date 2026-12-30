@@ -427,7 +427,13 @@ try {
   // 回到結構分頁（分頁會被記住，後續測試以結構示範件為準）
   await pg.click('#pageTabs [data-page=fea]');
 
-  // 自訂色階
+  // 自訂色階（重新載入結構示範件）
+  await pg.goto(URL0);
+  await pg.waitForFunction(() => window.mecsim, null, { timeout: 60000 });
+  await pg.waitForTimeout(1500);
+  await pg.click('#pageTabs [data-page=fea]');
+  await pg.click('#btnDemo');
+  await pg.waitForFunction(() => window.mecsim.state.parts.length >= 3, null, { timeout: 90000 });
   await pg.fill('#meshSize', '10');
   await run();
   await pg.fill('#legMax', '123');
