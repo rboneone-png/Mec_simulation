@@ -368,3 +368,5 @@ details.adv > .grid2 { margin-top: 6px; }
 #pickBar button:disabled { opacity: .4; cursor: default; }
 #pickBar em { font-style: normal; display: inline-block; min-width: 4.5em; text-align: center; }
 .item .solo { background: none; border: 0; color: var(--text-dim); cursor: pointer; padding: 0 2px; }
+/* 右下角「還原」提示出現時，選面工具列往上讓開 */
+body:has(#restoreBar) #pickBar { bottom: 100px; }
