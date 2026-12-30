@@ -10,7 +10,7 @@ const val = (id) => ($(id).value === '' ? null : +$(id).value);
 export const groups = () => parseGroups($('evGroups').value, val('evPins'));
 
 /** 目前模型／插入設定的識別（變更後舊的評估結果不再採用） */
-export const evalKey = () => JSON.stringify([state.parts.map((p) => [p.name, +p.volume.toFixed(2), p.material.E, p.material.sy]), state.ins3.partId && state.parts.findIndex((p) => p.id === state.ins3.partId), state.ins3.dir, +state.ins3.stroke, state.ins3.start]);
+export const evalKey = () => JSON.stringify([state.parts.map((p) => [p.name, +p.volume.toFixed(2), p.material.E, p.material.sy]), state.ins3.partId && state.parts.findIndex((p) => p.id === state.ins3.partId), state.ins3.dir, +state.ins3.stroke, state.ins3.start, +state.ins3.ecc || 0, state.ins3.ecc ? state.ins3.eccAxis : '']);
 
 /** 由求解結果取出評估用摘要 */
 export function summarize(r, mode, mu, offset, label) {

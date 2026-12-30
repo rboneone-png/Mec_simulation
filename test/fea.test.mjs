@@ -1,4 +1,5 @@
 // 求解器驗證：node test/fea.test.mjs
+import { insertionHolds } from '../src/insert-holds.js';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { voxelMesh } from '../src/fea/mesh-voxel.js';
@@ -855,6 +856,23 @@ const ok3 = r3.warnings.some((w) => w.includes('無法收斂'));
 if (!ok3) failed++;
 console.log(`${ok3 ? '✔' : '✘'} 超過極限負載時提前終止（完成 ${r3.steps.length}/4 步）`);
 
+// ---------- 插入模擬拘束（固定／導向／對稱面） ----------
+{
+  console.log('\n[插入拘束] 導向面在插入件只限側向、對稱面不取代插入方向固定、插入件上的固定約束提示');
+  // 4 個節點：0、1 屬插入件，2、3 屬被插入件；面代號即節點清單
+  const work = { nodes: new Float64Array([0, 0, 1, 1, 0, 1, 0, 0, 0, 1, 0, 0]) };
+  const stub = (w, bcs) => { const fixed = new Uint8Array(12); for (const b of bcs) for (const f of b.faces) for (const n of f.nodes) b.dirs.forEach((on, d) => { if (on) fixed[3 * n + d] = 1; }); return { fixed, warnings: [] }; };
+  const ctx = { mv: 0, dir: [0, 0, -1], body: [1, 1, 0, 0], h: 1, pull: false };
+  const all = [true, true, true], mvFace = { part: 0, nodes: [0] }, hubFace = { part: 1, nodes: [2] };
+  const a = insertionHolds(stub, work, [{ type: 'fixed', faces: [hubFace], dirs: all }, { type: 'fixed', guide: true, faces: [mvFace], dirs: [true, false, true] }], ctx);
+  const b = insertionHolds(stub, work, [{ type: 'fixed', guide: true, faces: [hubFace], dirs: [true, false, false] }], ctx);
+  const c = insertionHolds(stub, work, [{ type: 'fixed', faces: [mvFace, hubFace], dirs: all }], ctx);
+  const okHold = a.fixed[0] === 1 && a.fixed[2] === 0 && a.fixed[6] === 1 && !a.warnings.length
+    && b.fixed[8] === 1 && b.warnings.some((w) => w.includes('自動固定'))
+    && c.fixed[0] === 0 && c.warnings.some((w) => w.includes('不生效'));
+  if (!okHold) failed++;
+  console.log(`${okHold ? '✔' : '✘'}   插入拘束規則`);
+}
 } // core
 
 if (inGroup('contact')) {

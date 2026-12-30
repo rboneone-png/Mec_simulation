@@ -27,9 +27,9 @@ export function wireParams(b) {
 function insertKey() {
   const I = state.ins3;
   return JSON.stringify([
-    I.mode, partIndex(I.partId), I.dir, +I.stroke, +I.steps, I.start, +I.mu, +I.offset || 0, +I.cycles || 1,
+    I.mode, partIndex(I.partId), I.dir, +I.stroke, +I.steps, I.start, +I.mu, +I.offset || 0, +I.cycles || 1, +I.ecc || 0, I.ecc ? I.eccAxis : '',
     state.parts.map((p) => [p.material.E, p.material.nu, p.material.sy, p.material.su, p.material.eu]),
-    state.bcs.filter((b) => (b.type === 'fixed' || b.type === 'push') && b.faces.size).map((b) => [b.type, [...b.faces].map((k) => { const [pid, f] = k.split(':').map(Number); return `${partIndex(pid)}:${f}`; }).sort()]),
+    state.bcs.filter((b) => (b.type === 'fixed' || b.type === 'push' || b.type === 'guide') && b.faces.size).map((b) => [b.type, [...b.faces].map((k) => { const [pid, f] = k.split(':').map(Number); return `${partIndex(pid)}:${f}`; }).sort()]),
   ]);
 }
 const meshSum = () => state.mesh.nodes.reduce((a, v) => a + Math.abs(v), 0);
@@ -367,12 +367,29 @@ export const bcPayload = (b) => ({
 });
 
 /** 目前設定的插入求解資料（over 覆寫 mu、offset、cycles） */
+/** 導向／對稱面 → 只限制法線方向的固定約束；僅支援與 X／Y／Z 垂直的平面 */
+function guidePayloads() {
+  const out = [], bad = [];
+  for (const b of state.bcs.filter((x) => x.type === 'guide')) for (const k of b.faces) {
+    const [pid, fid] = k.split(':').map(Number);
+    const soup = faceSoup(partById(pid), fid), n = faceInfo(soup).normal.toArray();
+    const ax = n.findIndex((v) => Math.abs(v) > 0.99);
+    // 曲面各三角形法向不一致
+    let flat = ax >= 0;
+    for (let i = 0; flat && i < soup.length; i += 9) flat = Math.abs(faceInfo(soup.subarray(i, i + 9)).normal.toArray()[ax]) > 0.99;
+    if (!flat) { bad.push(`${partById(pid).name} 面 #${fid + 1}`); continue; }
+    out.push({ ...bcPayload({ ...b, type: 'fixed', faces: new Set([k]), dirs: [0, 1, 2].map((d) => d === ax) }), guide: true });
+  }
+  if (bad.length) log(`導向／對稱面只支援與 X／Y／Z 軸垂直的平面，已略過：${bad.join('、')}`, 'w');
+  return out;
+}
+
 function insertPayload(over = {}) {
   const I = state.ins3;
-  const bcs = state.bcs.filter((b) => b.faces.size && (b.type === 'fixed' || b.type === 'push')).map(bcPayload);
+  const bcs = state.bcs.filter((b) => b.faces.size && (b.type === 'fixed' || b.type === 'push')).map(bcPayload).concat(guidePayloads());
   const plastic = $('anaType').value === 'plastic';
   const setup = { materials: state.parts.map((p) => ({ ...p.material, name: p.name })), plastic, tol: +$('tol').value, tetMod: $('tetMod').checked, bbar: $('tetMod').checked, nlgeom: $('nlgeom').checked };
-  const insertion = { mode: I.mode, moving: partIndex(I.partId), dir: I.dir, stroke: +I.stroke, steps: Math.max(4, +I.steps | 0), start: I.start, mu: +I.mu, offset: +I.offset || 0, cycles: +I.cycles || 1, ...over };
+  const insertion = { mode: I.mode, moving: partIndex(I.partId), dir: I.dir, stroke: +I.stroke, steps: Math.max(4, +I.steps | 0), start: I.start, mu: +I.mu, offset: +I.offset || 0, cycles: +I.cycles || 1, ecc: +I.ecc || 0, eccAxis: I.eccAxis, ...over };
   return { bcs, setup, insertion };
 }
 
@@ -494,6 +511,8 @@ export function renderInsSetup() {
   if (document.activeElement !== $('ins3Stroke')) $('ins3Stroke').value = I.stroke ?? '';
   $('ins3Steps').value = I.steps;
   if (document.activeElement !== $('ins3Offset')) $('ins3Offset').value = I.offset || '';
+  if (document.activeElement !== $('ins3Ecc')) $('ins3Ecc').value = I.ecc || '';
+  $('ins3EccAxis').value = I.eccAxis || '+X';
   if (document.activeElement !== $('ins3Cycles')) $('ins3Cycles').value = I.cycles || 1;
   $('ins3Start').value = I.start;
   if (document.activeElement !== $('ins3Mu')) $('ins3Mu').value = I.mu;
@@ -530,5 +549,7 @@ export function initSim() {
   $('ins3Mu').onchange = () => { state.ins3.mu = Math.max(0, +$('ins3Mu').value || 0); insChanged(); };
   $('ins3MuPreset').onchange = (e) => { if (e.target.value) { state.ins3.mu = +e.target.value; e.target.value = ''; insChanged(); } };
   $('ins3Offset').onchange = () => { state.ins3.offset = +$('ins3Offset').value || 0; insChanged(); };
+  $('ins3Ecc').onchange = () => { state.ins3.ecc = Math.max(0, +$('ins3Ecc').value || 0); insChanged(); };
+  $('ins3EccAxis').onchange = () => { state.ins3.eccAxis = $('ins3EccAxis').value; insChanged(); };
   $('ins3Cycles').onchange = () => { state.ins3.cycles = Math.min(10, Math.max(1, Math.round(+$('ins3Cycles').value || 1))); insChanged(); };
 }

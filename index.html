@@ -105,7 +105,9 @@
           </select></label>
           <label>摩擦係數 μ<input id="ins3Mu" type="number" step="0.01" min="0" max="2" value="0.2" /></label>
           <label>參考值<select id="ins3MuPreset"></select></label>
-          <details class="adv full"><summary>進階：公差偏差・多次插拔</summary><div class="grid2">
+          <details class="adv full"><summary>進階：偏心・公差偏差・多次插拔</summary><div class="grid2">
+          <label title="插入件相對 CAD 位置沿側向偏移，模擬對位誤差；推動面維持此偏移量前進">側向偏心 [mm]<input id="ins3Ecc" type="number" step="any" min="0" placeholder="0" /></label>
+          <label>偏心方向<select id="ins3EccAxis"><option>+X</option><option>-X</option><option>+Y</option><option>-Y</option><option>+Z</option><option>-Z</option></select></label>
           <label title="公差分析用：接觸面額外增加（正）或減少（負）的單邊干涉量">干涉量偏差（單邊）[mm]<input id="ins3Offset" type="number" step="0.01" placeholder="0" /></label>
           <label class="ins-only-row" title="耐久：插到底再退回起點，重複數次（僅插入模式）。計算時間約為 2×次數倍">插拔次數<input id="ins3Cycles" type="number" step="1" min="1" max="10" value="1" /></label>
           </div></details>
@@ -174,6 +176,7 @@
           <button class="btn sm fea-sim-only ball-btn" data-add="ballhit" title="球擊分析的撞擊位置：選取產品表面（鋼球從面外側撞進來）">＋ 球擊位置</button>
           <button class="btn sm fea-sim-only" data-add="disp" title="指定面的位移（例如壓下 0.5 mm），由此推算所需的力（反作用力）">＋ 強制位移</button>
           <button class="btn sm ins3d-only" data-add="push">＋ 推動面</button>
+          <button class="btn sm ins3d-only" data-add="guide" title="所選平面只能在面內滑動（擋住法線方向）。用於對稱面、導軌、夾持側面；插入件與被插件都可用">＋ 導向／對稱面</button>
         </div>
         <div id="bcList" class="list"></div>
         <div id="bcEditor" class="bc-editor" hidden></div>

@@ -215,6 +215,7 @@ body.ins-pull .ins-only-row { display: none !important; }
 body:not(.sim-insert) .ins3d-only, body.sim-insert .fea-sim-only { display: none !important; }
 .dir-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .dir-row .seg button { padding: 3px 8px; }
+.tag.guide { background: color-mix(in srgb, #5ec8e5 25%, transparent); color: #8fdcf0; }
 .tag.push { background: color-mix(in srgb, #2fbf71 25%, transparent); color: #7fe0a8; }
 .ins-kpi { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 8px 0; }
 .ins-kpi div { background: var(--panel-2); border-radius: 6px; padding: 6px 8px; font-size: 11px; color: var(--text-dim); }
@@ -357,3 +358,15 @@ details.adv > .grid2 { margin-top: 6px; }
 #restoreBar { position: fixed; right: 14px; bottom: 14px; z-index: 40; display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 28px);
   background: var(--panel); border: 1px solid #2f6fed; border-radius: 8px; padding: 10px 14px; box-shadow: 0 6px 24px rgba(0,0,0,.35); font-size: 13px; }
 #restoreBar span { display: block; font-size: 11px; color: var(--text-dim); }
+
+/* 選面工具列 */
+#pickBar { position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 20; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px; width: max-content; max-width: calc(100% - 20px);
+  background: var(--panel); border: 1px solid #ffd400; border-radius: 8px; padding: 6px 10px; font-size: 12px; }
+#pickBar[hidden] { display: none; }
+#pickBar button { background: transparent; color: inherit; border: 1px solid var(--line); border-radius: 5px; padding: 3px 8px; cursor: pointer; font: inherit; }
+#pickBar button.on { background: #2f6fed; border-color: #2f6fed; color: #fff; }
+#pickBar button:disabled { opacity: .4; cursor: default; }
+#pickBar em { font-style: normal; display: inline-block; min-width: 4.5em; text-align: center; }
+.item .solo { background: none; border: 0; color: var(--text-dim); cursor: pointer; padding: 0 2px; }
+/* 右下角「還原」提示出現時，選面工具列往上讓開 */
+body:has(#restoreBar) #pickBar { bottom: 100px; }

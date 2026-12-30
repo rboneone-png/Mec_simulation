@@ -5,6 +5,7 @@ import { tetwildMesh } from './fea/mesh-tetwild.js';
 import { hexMesh } from './fea/mesh-hex.js';
 import { bodyForces } from './fea/bodyload.js';
 import { buildLoads } from './fea/bc.js';
+import { insertionHolds } from './insert-holds.js';
 import { solveStatic } from './fea/solver.js';
 import { explicitImpactAsync } from './fea/explicit.js';
 import { getPool, poolReason } from './fea/explicit-pool.js';
@@ -155,19 +156,9 @@ function solveInsertion(data, progress) {
   for (let e = 0; e < mesh.elemPart.length; e++) if (mesh.elemPart[e] === mv) for (let k = 0; k < nen; k++) body[mesh.elems[e * nen + k]] = 1;
   const warnings = [];
   const work = { type: mesh.type, nodes: X, elems: mesh.elems, elemPart: mesh.elemPart, mapFace: mesh.mapFace };
-  // 固定約束：只套用在非移動件；推動面另外處理
-  const fixedBcs = data.bcs.filter((b) => b.type === 'fixed' && b.faces.some((f) => f.part !== mv)).map((b) => ({ ...b, faces: b.faces.filter((f) => f.part !== mv) }));
-  const { fixed, warnings: w1 } = buildLoads(work, fixedBcs);
-  warnings.push(...w1);
+  const { fixed, warnings: hw } = insertionHolds(buildLoads, work, data.bcs, { mv, dir, body, h, pull });
+  warnings.push(...hw);
   const dot = (n) => X[3 * n] * dir[0] + X[3 * n + 1] * dir[1] + X[3 * n + 2] * dir[2];
-  if (!fixed.some((v) => v)) {
-    // 自動固定：其他零件在插入方向最前端的節點
-    let mx = -Infinity;
-    for (let n = 0; n < nNode; n++) if (!body[n]) mx = Math.max(mx, dot(n));
-    let cnt = 0;
-    for (let n = 0; n < nNode; n++) if (!body[n] && dot(n) >= mx - 0.05 * h) { fixed[3 * n] = fixed[3 * n + 1] = fixed[3 * n + 2] = 1; cnt++; }
-    warnings.push(`未設定固定約束：已自動固定被插入件在${pull ? '拔出' : '插入'}方向最前端的 ${cnt} 個節點`);
-  }
   // 推動面：使用者指定的「推動面」，否則取移動件在插入方向最後端的節點
   const push = new Set();
   for (const b of data.bcs.filter((b) => b.type === 'push')) for (const f of b.faces) if (f.part === mv) mesh.mapFace(f, (nw) => { for (const [n] of nw) push.add(n); });
@@ -183,6 +174,15 @@ function solveInsertion(data, progress) {
   const S = I.stroke;
   const d0 = !pull && I.start === 'final' ? dir.map((v) => -v * S) : [0, 0, 0];
   const d1 = d0.map((v, i) => v + dir[i] * S);
+  // 側向偏心：去掉沿插入方向的分量後，整個移動件平移
+  if (I.ecc > 0) {
+    const e = [0, 0, 0];
+    e['XYZ'.indexOf(I.eccAxis?.[1] || 'X')] = (I.eccAxis?.[0] === '-' ? -1 : 1) * I.ecc;
+    const along = e[0] * dir[0] + e[1] * dir[1] + e[2] * dir[2];
+    const lat = e.map((v, i) => v - along * dir[i]);
+    if (Math.hypot(...lat) < 0.5 * I.ecc) warnings.push('偏心方向幾乎與插入方向平行：請改選垂直於插入方向的軸');
+    for (let i = 0; i < 3; i++) { d0[i] += lat[i]; d1[i] += lat[i]; }
+  }
   const nts = createNTS(mesh, { moving: mv, h, E: data.setup.materials.map((m) => m.E), mu: I.mu, offset: I.offset || 0, tetMod: !!data.setup.tetMod });
   const F = new Float64Array(nNode * 3);
   // 多次插拔（僅插入模式）：每趟「插到底 → 退回起點」

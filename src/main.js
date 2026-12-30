@@ -20,15 +20,16 @@ import { initTools } from './app/tools.js';
 import { initProjectUi } from './app/project-ui.js';
 import { initPdf } from './app/pdf.js';
 import { initAutosave } from './app/autosave.js';
+import { initPick, pickConsumed, pickHover } from './app/pick.js';
 import { renderMaterial, renderBcs, refineKey, ballContact, ballZone, renderMeshInfo, renderResults, fatigueOf, renderAll, setMode, log, initPanels } from './app/panels.js';
 import { runThermal, bcPayload, runInsertion, autoInsert, buildResultView, initSim } from './app/sim.js';
 
 export const $ = (id) => document.getElementById(id);
 export const MECH_LOADS = new Set(['force', 'pressure', 'disp', 'torque', 'gravity', 'centrif', 'bearing', 'bolt']);
 export const BODY_BC = new Set(['gravity', 'centrif']);
-export const BC_LABEL = { fixed: '固定約束', force: '力', pressure: '壓力', disp: '強制位移', ballhit: '球擊位置', refine: '局部加密', vheat: '體積發熱', torque: '扭矩', gravity: '重力／加速度', centrif: '離心力', bearing: '軸承負載', bolt: '螺栓預緊力', push: '推動面', temp: '固定溫度', heat: '熱流入', conv: '對流', rad: '熱輻射', volt: '電位', curr: '電流', wire: '虛擬接線' };
+export const BC_LABEL = { fixed: '固定約束', force: '力', pressure: '壓力', disp: '強制位移', ballhit: '球擊位置', refine: '局部加密', vheat: '體積發熱', torque: '扭矩', gravity: '重力／加速度', centrif: '離心力', bearing: '軸承負載', bolt: '螺栓預緊力', push: '推動面', guide: '導向／對稱面', temp: '固定溫度', heat: '熱流入', conv: '對流', rad: '熱輻射', volt: '電位', curr: '電流', wire: '虛擬接線' };
 export const THERMAL_BC = new Set(['temp', 'heat', 'vheat', 'conv', 'rad', 'volt', 'curr', 'wire']);
-const BC_COLOR = { wire: new THREE.Color('#d98c4a'), fixed: new THREE.Color('#2f7bff'), force: new THREE.Color('#ff5a4f'), pressure: new THREE.Color('#ff8a3d'), push: new THREE.Color('#2fbf71'), disp: new THREE.Color('#00c2a8'), torque: new THREE.Color('#d05cff'), vheat: new THREE.Color('#ff6f3c'), refine: new THREE.Color('#a9e34b'), ballhit: new THREE.Color('#e8e8ee'), gravity: new THREE.Color('#9aa5b1'), centrif: new THREE.Color('#ff7eb6'), bearing: new THREE.Color('#ffb020'), bolt: new THREE.Color('#8fd14f'), temp: new THREE.Color('#e0457b'), heat: new THREE.Color('#ff9f1c'), conv: new THREE.Color('#22b8cf'), rad: new THREE.Color('#b07cff'), volt: new THREE.Color('#ffd43b'), curr: new THREE.Color('#ff6b6b') };
+const BC_COLOR = { wire: new THREE.Color('#d98c4a'), fixed: new THREE.Color('#2f7bff'), force: new THREE.Color('#ff5a4f'), pressure: new THREE.Color('#ff8a3d'), push: new THREE.Color('#2fbf71'), guide: new THREE.Color('#5ec8e5'), disp: new THREE.Color('#00c2a8'), torque: new THREE.Color('#d05cff'), vheat: new THREE.Color('#ff6f3c'), refine: new THREE.Color('#a9e34b'), ballhit: new THREE.Color('#e8e8ee'), gravity: new THREE.Color('#9aa5b1'), centrif: new THREE.Color('#ff7eb6'), bearing: new THREE.Color('#ffb020'), bolt: new THREE.Color('#8fd14f'), temp: new THREE.Color('#e0457b'), heat: new THREE.Color('#ff9f1c'), conv: new THREE.Color('#22b8cf'), rad: new THREE.Color('#b07cff'), volt: new THREE.Color('#ffd43b'), curr: new THREE.Color('#ff6b6b') };
 export const MESH_NAME = { cable: '多芯導線剖面網格（TET10）', hex20: 'HEX20 貼體六面體（二次）', hex8: 'HEX8 貼體六面體', hex8i: 'HEX8I 實體殼（非協調）', tet: 'TET10 四面體', voxel: 'HEX8 體素', tet10: 'TET10 四面體' };
 const RES_LABEL = { vm: 'von Mises 應力 [MPa]', umag: '總位移 [mm]', ux: '位移 Ux [mm]', uy: '位移 Uy [mm]', uz: '位移 Uz [mm]', pe: '等效塑性應變 PEEQ', dmg: '破裂指標（≥ 1 可能破裂）', dens: '拓撲最佳化密度', cp: '接觸壓力 [MPa]', cpmax: '接觸壓力歷程最大值 [MPa]', temp: '溫度 [°C]', hflux: '熱通量 [W/m²]', volt: '電位 [V]', jden: '電流密度 [A/mm²]', life: '疲勞壽命 log₁₀(N)', fsf: '疲勞安全係數', s1: '最大主應力 σ1 [MPa]', s2: '中間主應力 σ2 [MPa]', s3: '最小主應力 σ3 [MPa]', tmax: '最大剪應力 τmax [MPa]', sx: '應力 σx [MPa]', sy: '應力 σy [MPa]', sz: '應力 σz [MPa]', txy: '剪應力 τxy [MPa]', tyz: '剪應力 τyz [MPa]', txz: '剪應力 τxz [MPa]' };
 export const SIG_TYPES = ['s1', 's2', 's3', 'tmax', 'sx', 'sy', 'sz', 'txy', 'tyz', 'txz'];
@@ -83,7 +84,7 @@ export const state = {
   deformScale: 1,
   page: 'fea',
   // 插入模擬設定
-  ins3: { mode: 'insert', partId: null, dir: [0, 0, -1], stroke: null, steps: 30, start: 'final', mu: 0.2, offset: 0, cycles: 1 },
+  ins3: { mode: 'insert', partId: null, dir: [0, 0, -1], stroke: null, steps: 30, start: 'final', mu: 0.2, offset: 0, cycles: 1, ecc: 0, eccAxis: '+X' },
 };
 export const isInsert = () => state.page === 'ins3d';
 export const isThermal = () => state.page === 'thermal';
@@ -801,6 +802,7 @@ viewer.onPick = (hit) => {
     return;
   }
   if (!hit || hit.result) return;
+  if (pickConsumed(hit)) return;
   const bc = state.bcs.find((b) => b.id === state.activeBcId);
   const part = partById(hit.partId);
   const fid = part.faceOfTri[hit.tri];
@@ -817,6 +819,7 @@ viewer.onPick = (hit) => {
 };
 
 viewer.onHover = (hit) => {
+  pickHover(hit);
   if (!hit) { viewer.setHover(null); $('status').textContent = '就緒'; return; }
   const part = partById(hit.partId);
   const p = hit.point;
@@ -1570,6 +1573,7 @@ themeBtn();
 $('btnPanel').onclick = () => document.body.classList.toggle('panel-closed');
 initHelp();
 initAutosave();
+initPick(() => { state.activeBcId = null; state.sensorPick = false; state.tPick = false; renderAll(); });
 initCableUi();
 initGuide();
 initMeasure();

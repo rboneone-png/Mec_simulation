@@ -394,6 +394,33 @@ try {
   const vmAfter = await pg.locator('#statsTable').textContent();
   ok(warned && /MPa/.test(vmBefore) && vmBefore === vmAfter, '關閉前提醒與自動暫存還原', `提醒 ${warned}`);
 
+  // 穿透選面與偏心插入欄位
+  await pg.goto(URL0);
+  await pg.waitForFunction(() => window.mecsim, null, { timeout: 60000 });
+  await pg.waitForTimeout(1500);
+  await pg.click('#pageTabs [data-page=ins3d]');
+  await pg.click('#btnDemo');
+  await pg.waitForFunction(() => window.mecsim.state.parts.length === 2 && window.mecsim.state.bcs.some((b) => b.type === 'fixed'), null, { timeout: 90000 });
+  await pg.waitForTimeout(800);
+  await pg.click('[data-add=guide]');
+  const cv = await pg.locator('.viewport canvas').first().boundingBox();
+  const at = [cv.x + cv.width / 2, cv.y + cv.height / 2];
+  const picked = () => pg.evaluate(() => [...window.mecsim.state.bcs.at(-1).faces].join());
+  await pg.mouse.click(...at);
+  const front = await picked();
+  await pg.mouse.click(...at);
+  await pg.click('#pickBar [data-p=back]');
+  await pg.mouse.click(...at);
+  const behind = await picked();
+  await pg.click('#pickBar [data-p=hide]');
+  await pg.mouse.click(...at);
+  const hid = await pg.evaluate(() => window.mecsim.state.parts.filter((p) => !p.visible).length);
+  await pg.click('#pickBar [data-p=done]');
+  const restored = await pg.evaluate(() => window.mecsim.state.parts.every((p) => p.visible));
+  ok(front && behind && front !== behind && hid === 1 && restored, '穿透選面與暫時隱藏', `${front} → ${behind}`);
+  // 回到結構分頁（分頁會被記住，後續測試以結構示範件為準）
+  await pg.click('#pageTabs [data-page=fea]');
+
   // 離線使用：快取完成後斷網重新開啟
   await pg.evaluate(() => new Promise((res) => { navigator.serviceWorker.addEventListener('message', (e) => e.data?.type === 'precached' && res(e.data)); navigator.serviceWorker.ready.then((r) => r.active.postMessage({ type: 'precache' })); }));
   await ctx.setOffline(true);
