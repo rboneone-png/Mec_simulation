@@ -4,6 +4,8 @@ import { ELEMENTS, precomputeGeometry } from './elements.js';
 import { updateJ2, elasticD, hardeningTable, vonMises, neoHookean, orthoD, kinematicH } from './plasticity.js';
 import { subspaceEigen } from './eigen.js';
 import { skylineFactor } from './skyline.js';
+import { stepBudget } from './step-budget.js';
+import { lowMemory } from '../mem.js';
 
 /** 依節點相鄰關係建立 3×3 區塊 CSR */
 export function buildCSR(nNode, elems, nen, act, springs, extra) {
@@ -213,7 +215,7 @@ export function makePreconditioner(A, free) {
  * 線性問題 1 次迭代即收斂；非線性時每個負載步分解一次，Newton 迭代間的切線變化只需少量迭代
  * profile 超過上限（大型實心件）或非正定時改用 IC(0)
  */
-export function makeFastPrec(A, free, maxEntries = 2.5e7, maxFlops = 2e10) {
+export function makeFastPrec(A, free, maxEntries = lowMemory() ? 1e7 : 2.5e7, maxFlops = 2e10) {
   let n = 0;
   for (let i = 0; i < free.length; i++) n += free[i];
   if (n > 600 && n < 400000) {
@@ -800,6 +802,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   if (cache?.u && !nonlinear && !uPre) u.set(cache.u);
   if (drive) for (let n = 0; n < nNode; n++) if (drive.body[n]) for (let d = 0; d < 3; d++) u[3 * n + d] = drive.d0[d];
   const steps = [];
+  const budget = stepBudget(nNode, setup.resultBudget);
   let lamDone = 0, totalNewton = 0, totalCG = 0, lastRes = 0;
   const perSeg = nSteps / nSeg;
   const lamTarget = (k) => {
@@ -1027,6 +1030,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
         ...(twist ? { twist } : {}),
         ...(ins ? { insert: { force: ins.force, side: ins.side, stroke: ins.stroke, nAct: ins.nAct, nSlip: ins.nSlip, Fn: ins.Fn }, cp: ins.cp } : {}),
       });
+      budget.add(steps, !!drive?.cycles && k === (2 * drive.cycles - 1) * (nSteps / (2 * drive.cycles)));
       drive?.onRecord?.(k, u);
       if (nSteps > 1) progress({ stage: `負載步 ${k}/${nSteps}`, frac: 0.08 + (0.85 * k) / nSteps, frame: steps[steps.length - 1] });
       k++;
@@ -1035,6 +1039,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
     }
   }
   if (!steps.length) throw new Error('第一個負載步即無法收斂，請降低負載或檢查邊界條件');
+  budget.finish(steps, warnings);
 
   let contact = null;
   if (nSpr) {

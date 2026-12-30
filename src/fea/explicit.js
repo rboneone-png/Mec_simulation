@@ -1,3 +1,4 @@
+import { stepBudget } from './step-budget.js';
 // 顯式動力學（中央差分法、HRZ 集中質量）：落下衝擊與球擊
 //   落下：產品以 v0 = √(2gh) 撞擊剛性地面（運動學接觸，無穿透）
 //   球擊：剛性鋼球（質量 m、半徑 R）以速度 v 撞擊產品表面（罰函數接觸）
@@ -366,6 +367,7 @@ function* explicitRun(mesh, setup, progress) {
   let peakF = 0, tPeakF = 0, peakVM = 0, tPeakVM = 0, impulse = 0, maxPen = 0, tContactEnd = null, contactStarted = false;
   let comVprev = null;
   const comVel = () => { const s = [0, 0, 0]; for (let n = 0; n < nNode; n++) if (used[n]) for (let k = 0; k < 3; k++) s[k] += mass[n] * v[3 * n + k]; return s.map((x) => x / totalMass); };
+  const budget = stepBudget(nNode, setup.resultBudget);
   const record = (t, F) => {
     const o = nodeOut(u);
     // 顯示用：扣除剛體平移（質量加權平均位移），只看變形
@@ -386,6 +388,7 @@ function* explicitRun(mesh, setup, progress) {
     cpInt.fill(0);
     if (st.maxVM > peakVM) { peakVM = st.maxVM; tPeakVM = t; }
     steps.push(st);
+    budget.add(steps);
   };
   const a = new Float64Array(nDof), fc = new Float64Array(nDof);
   // 接觸壓力：節點接觸力（黏合介面除外）÷ 分擔面積，以 CP_W 步平均抑制罰函數的振盪

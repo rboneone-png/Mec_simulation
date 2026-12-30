@@ -20,6 +20,7 @@ import { solveThermal, buildThermalLoads, interfaceConductance, solveElectric, j
 
 let mesh = null;
 
+const uniq = (a) => [...new Set(a)];
 const post = (msg, transfer) => self.postMessage(msg, transfer || []);
 
 self.onmessage = async (e) => {
@@ -65,12 +66,12 @@ self.onmessage = async (e) => {
         if (!mesh.separate || data.insert.u.length !== mesh.nodes.length) throw new Error('插入模擬的網格已不符，請重新執行插入模擬');
       } else if (mesh.separate) throw new Error('熱流模擬需要一般（共用介面）網格，請重新產生網格');
       const r = solveThermalJob(data, progress);
-      post({ id, type: 'done', result: r }, [...r.steps.flatMap((s) => [s.T.buffer, s.q.buffer, ...(s.u ? [s.u.buffer, s.vm.buffer, s.pe.buffer] : [])]), ...(r.electric ? [r.electric.phi.buffer, r.electric.J.buffer] : [])]);
+      post({ id, type: 'done', result: r }, uniq([...r.steps.flatMap((s) => [s.T.buffer, s.q.buffer, ...(s.u ? [s.u.buffer, s.vm.buffer, s.pe.buffer] : [])]), ...(r.electric ? [r.electric.phi.buffer, r.electric.J.buffer] : [])]));
     } else if (cmd === 'insert') {
       if (!mesh) throw new Error('請先產生網格');
       if (!mesh.separate) throw new Error('插入模擬需要「各零件獨立網格」，請重新產生網格');
       const r = solveInsertion(data, progress);
-      post({ id, type: 'done', result: r }, r.steps.flatMap((s) => [s.u.buffer, s.vm.buffer, s.pe.buffer, ...(s.cp ? [s.cp.buffer] : [])]));
+      post({ id, type: 'done', result: r }, uniq(r.steps.flatMap((s) => [s.u.buffer, s.vm.buffer, s.pe.buffer, ...(s.cp ? [s.cp.buffer] : [])])));
     } else if (cmd === 'impact') {
       if (!mesh) throw new Error('請先產生網格');
       if (mesh.separate) throw new Error('衝擊分析需要一般（共用介面）網格，請重新產生網格');
@@ -133,7 +134,7 @@ self.onmessage = async (e) => {
       }
       r.warnings = [...w1, ...r.warnings];
       r.totalLoad = total;
-      const transfer = r.steps.flatMap((s) => [s.u.buffer, s.vm.buffer, s.pe.buffer]);
+      const transfer = uniq(r.steps.flatMap((s) => [s.u.buffer, s.vm.buffer, s.pe.buffer]));
       post({ id, type: 'done', result: r }, transfer);
     }
   } catch (err) {

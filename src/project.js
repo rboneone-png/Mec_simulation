@@ -58,9 +58,11 @@ async function deflate(bytes, mode) {
 export async function packData(obj) {
   const bufs = [];
   let off = 0;
+  const seen = new Map(); // 多步共用的陣列只存一份
   const walk = (v) => {
     if (v === null || typeof v !== 'object') return typeof v === 'number' && !Number.isFinite(v) ? { __n: String(v) } : v;
     if (ArrayBuffer.isView(v)) {
+      if (seen.has(v)) return seen.get(v);
       const a = v instanceof Float64Array ? Float32Array.from(v) : v;
       const name = a.constructor.name;
       const pad = (a.BYTES_PER_ELEMENT - (off % a.BYTES_PER_ELEMENT)) % a.BYTES_PER_ELEMENT;
@@ -69,6 +71,7 @@ export async function packData(obj) {
       bufs.push(b);
       const ref = { __ta: name, o: off, n: a.length };
       off += b.length;
+      seen.set(v, ref);
       return ref;
     }
     if (v instanceof Map) return { __map: [...v].map(([k, x]) => [walk(k), walk(x)]) };
@@ -92,10 +95,15 @@ export async function unpackData(pk) {
     if (!d) throw new Error('此瀏覽器不支援解壓縮，無法讀取分析結果');
     all = d;
   }
+  const made = new Map();
   const walk = (v) => {
     if (v === null || typeof v !== 'object') return v;
     if (Array.isArray(v)) return v.map(walk);
-    if (v.__ta) { const C = TA[v.__ta]; return new C(all.buffer.slice(all.byteOffset + v.o, all.byteOffset + v.o + v.n * C.BYTES_PER_ELEMENT)); }
+    if (v.__ta) {
+      const C = TA[v.__ta], key = `${v.__ta}:${v.o}:${v.n}`;
+      if (!made.has(key)) made.set(key, new C(all.buffer.slice(all.byteOffset + v.o, all.byteOffset + v.o + v.n * C.BYTES_PER_ELEMENT)));
+      return made.get(key);
+    }
     if (v.__n) return Number(v.__n);
     if (v.__map) return new Map(v.__map.map(([k, x]) => [walk(k), walk(x)]));
     const o = {};

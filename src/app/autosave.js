@@ -1,5 +1,6 @@
 // 防止誤關網頁：關閉前提醒，並把工作自動暫存在瀏覽器（IndexedDB），下次開啟可還原
 // initAutosave() 需在其他模組初始化之後呼叫
+import { arrayBytes, lowMemory } from '../mem.js';
 import { $, state, withBusy } from '../main.js';
 import { buildProject, currentSettings, openProject, projName } from './project-ui.js';
 import { log } from './panels.js';
@@ -39,7 +40,7 @@ function signature() {
 const busy = () => !$('progress').hidden;
 let stored = ''; // 已寫入暫存的指紋
 let saved = ''; // 已由使用者存檔（或剛開啟）的指紋
-let writing = false, warned = false;
+let writing = false, warned = false, told = false;
 
 export function markSaved() { try { saved = signature(); } catch { saved = ''; } }
 
@@ -51,7 +52,10 @@ async function flush() {
     const sig = signature();
     if (sig && sig !== stored) {
       const name = projName();
-      const P = await buildProject(name);
+      // 結果很大時不寫入暫存（序列化會再耗用數倍記憶體）
+      const big = arrayBytes([state.results?.steps, cases.map((c) => c.R?.steps), state.mesh?.nodes]) > (lowMemory() ? 60e6 : 150e6);
+      const P = await buildProject(name, { results: !big });
+      if (big && !told) { told = true; log('模擬結果很大，自動暫存只保留模型與設定：要保留結果請按「💾 儲存」', 'w'); }
       await store('readwrite', (s) => s.put({ json: JSON.stringify(P), name, time: Date.now(), parts: state.parts.length, results: !!P.analysis }, KEY));
       stored = sig;
     }
