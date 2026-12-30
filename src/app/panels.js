@@ -731,6 +731,7 @@ function renderInsertResults(r, s) {
     ${s.insert.side > 0.01 * Math.max(1, I.Fmax) ? `<div>側向力<b>${fmt(s.insert.side)} N</b>插入件所受的橫向合力</div>` : ''}
     <div>目前${K}力<b>${fmt(s.insert.force)} N</b>行程 ${fmt(s.insert.stroke)} / ${fmt(I.stroke)} mm</div>
     <div>接觸法向力合計<b>${fmt(s.insert.Fn)} N</b>摩擦力估算 μ·ΣFn ≈ ${fmt(I.mu * s.insert.Fn)} N</div>
+    ${s.insert.maxPen != null ? `<div>最大穿透量<b>${fmt(s.insert.maxPen * 1000)} µm</b>${state.ins3.pen === 'al' ? '無貫穿' : '標準接觸'}</div>` : ''}
     <div>接觸節點<b>${s.insert.nAct}</b>其中滑動 ${s.insert.nSlip}</div>
   </div></td></tr>`;
   const cyc = I.cycles > 1 ? cycleSummary(r.steps, I.half) : null;

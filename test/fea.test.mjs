@@ -1182,10 +1182,18 @@ if (inGroup('insert')) {
     for (let n = 0; n < nNode; n++) if (body[n] && (mode === 'insert' ? X[3 * n + 2] > zr - 0.05 : X[3 * n + 2] > 15.95)) push.push(n);
     const S = mode === 'insert' ? 11 : 11;
     const d0 = mode === 'insert' ? [0, 0, S] : [0, 0, 0], d1 = mode === 'insert' ? [0, 0, 0] : [0, 0, S];
-    const nts = createNTS(mesh, { moving: mv, h: 2.5, E: mats.map((m) => m.E), mu: 0.15, offset: o.offset });
-    return solveStatic(mesh, { materials: o.plastic ? mats.map((m) => (m.name === 'pom' ? { ...m, sy: 30, su: 33 } : m)) : mats, plastic: !!o.plastic, steps: o.cycles ? 16 * o.cycles : 8, loadFactor: 1, tol: 1e-6, fixed, F: new Float64Array(nNode * 3), h: 2.5, maxContactPairs: o.maxPairs, mt: o.mt, direct: o.direct, drive: { push: Int32Array.from(push), body, d0, d1, cycles: o.cycles }, nts });
+    const nts = createNTS(mesh, { moving: mv, h: 2.5, E: mats.map((m) => m.E), mu: 0.15, offset: o.offset, al: o.al });
+    return solveStatic(mesh, { materials: o.plastic ? mats.map((m) => (m.name === 'pom' ? { ...m, sy: 30, su: 33 } : m)) : mats, plastic: !!o.plastic, steps: o.cycles ? 16 * o.cycles : 8, loadFactor: 1, tol: 1e-6, fixed, F: new Float64Array(nNode * 3), h: 2.5, maxContactPairs: o.maxPairs, penTol: o.penTol, mt: o.mt, direct: o.direct, drive: { push: Int32Array.from(push), body, d0, d1, cycles: o.cycles }, nts });
   };
   const ins = run('insert');
+  {
+    // 無貫穿（增廣拉格朗日）：穿透大幅下降、插入力與標準接近
+    const al = run('insert', { al: true });
+    const P = (r) => Math.max(...r.steps.map((x) => x.insert.maxPen)), F = (r) => Math.max(...r.steps.map((x) => x.insert.force));
+    const okAl = al.steps.length === ins.steps.length && P(al) < 0.2 * P(ins) && P(al) < 3 * 0.001 * 2.5 && F(al) > F(ins) && F(al) / F(ins) < 1.35; // 標準接觸的穿透使插入力偏低
+    if (!okAl) failed++;
+    console.log(`${okAl ? '✔' : '✘'}   無貫穿：最大穿透 ${(P(ins) * 1000).toFixed(2)} → ${(P(al) * 1000).toFixed(2)} µm，最大力 ${F(ins).toFixed(0)} → ${F(al).toFixed(0)} N`);
+  }
   {
     // 多執行緒線性求解（區塊 Jacobi-IC）：插入力與單執行緒一致
     const ws = [1, 2, 3].map(() => new ThreadWorker(new URL('./mt-node-worker.mjs', import.meta.url)));
@@ -1313,7 +1321,7 @@ if (inGroup('cycle')) {
     for (let n = 0; n < nNode; n++) if (body[n] && (mode === 'insert' ? X[3 * n + 2] > zr - 0.05 : X[3 * n + 2] > 15.95)) push.push(n);
     const S = mode === 'insert' ? 11 : 11;
     const d0 = mode === 'insert' ? [0, 0, S] : [0, 0, 0], d1 = mode === 'insert' ? [0, 0, 0] : [0, 0, S];
-    const nts = createNTS(mesh, { moving: mv, h: 2.5, E: mats.map((m) => m.E), mu: 0.15, offset: o.offset });
+    const nts = createNTS(mesh, { moving: mv, h: 2.5, E: mats.map((m) => m.E), mu: 0.15, offset: o.offset, al: o.al });
     return solveStatic(mesh, { materials: o.plastic ? mats.map((m) => (m.name === 'pom' ? { ...m, sy: 30, su: 33 } : m)) : mats, plastic: !!o.plastic, steps: o.cycles ? 10 * o.cycles : 8, loadFactor: 1, tol: 1e-6, fixed, F: new Float64Array(nNode * 3), h: 2.5, drive: { push: Int32Array.from(push), body, d0, d1, cycles: o.cycles }, nts });
   };
   // 第 2 次插入時，同一深度（行程 40%）的正向力比第 1 次小；插到底相近
