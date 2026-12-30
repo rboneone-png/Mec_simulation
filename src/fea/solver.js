@@ -62,16 +62,18 @@ export function buildCSR(nNode, elems, nen, act, springs, extra) {
 }
 
 /** 移除全為零的區塊（點對面接觸的候選配對多半沒有接觸）：矩陣乘法與前置條件快約一倍 */
-function compactCSR(A) {
+function compactCSR(A, out = null) {
   const { rowPtr, col, val } = A;
   const n = rowPtr.length - 1;
-  const rp = new Int32Array(n + 1), c = new Int32Array(col.length), v = new Float64Array(val.length);
+  const rp = out ? out.rowPtr : new Int32Array(n + 1), c = out ? out.col : new Int32Array(col.length), v = out ? out.val : new Float64Array(val.length);
   let m = 0;
+  rp[0] = 0;
   for (let r = 0; r < n; r++) {
     for (let k = rowPtr[r]; k < rowPtr[r + 1]; k++) {
       let nz = col[k] === r;
       for (let t = 9 * k; !nz && t < 9 * k + 9; t++) nz = val[t] !== 0;
       if (!nz) continue;
+      if (out && m >= out.cap) return null; // 超出共享陣列容量
       c[m] = col[k];
       for (let t = 0; t < 9; t++) v[9 * m + t] = val[9 * k + t];
       m++;
@@ -215,14 +217,20 @@ export function makePreconditioner(A, free) {
  * 線性問題 1 次迭代即收斂；非線性時每個負載步分解一次，Newton 迭代間的切線變化只需少量迭代
  * profile 超過上限（大型實心件）或非正定時改用 IC(0)
  */
-export function makeFastPrec(A, free, maxEntries = lowMemory() ? 1e7 : 2.5e7, maxFlops = 2e10) {
+export function makeFastPrec(A, free, maxEntries, maxFlops) {
+  return makeDirectPrec(A, free, maxEntries, maxFlops) || makePreconditioner(A, free);
+}
+
+/** 只嘗試直接法；矩陣過大或非正定回傳 null */
+function makeDirectPrec(A, free, maxEntries = lowMemory() ? 1e7 : 2.5e7, maxFlops = 2e10) {
   let n = 0;
   for (let i = 0; i < free.length; i++) n += free[i];
-  if (n > 600 && n < 400000) {
-    const sky = skylineFactor(A, free, maxEntries, maxFlops);
-    if (sky) { const f = (r, z) => sky.solve(r, z); f.direct = true; return f; }
-  }
-  return makePreconditioner(A, free);
+  if (n <= 600 || n >= 400000) return null;
+  const sky = skylineFactor(A, free, maxEntries, maxFlops);
+  if (!sky) return null;
+  const f = (r, z) => sky.solve(r, z);
+  f.direct = true;
+  return f;
 }
 
 export function pcg(A, b, x, free, tol, maxIter, onIter, precIn) {
@@ -825,6 +833,9 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   // 其餘情形先用 IC(0)-PCG；600 次迭代內未收斂（細長、薄壁件條件數差）才改用直接法
   const autoDirect = setup.direct === undefined && !drive && !nts && !uPre && !plastic; // 彈塑性與強制位移維持原本的迭代法（需精確求解）
   const lastInc = new Float64Array(nDof); // 上一收斂步的位移增量（預測用）
+  // 多執行緒求解（插入模擬）：MT 為前置條件的代號（分解在各執行緒內）
+  const MT = () => {};
+  let mt = setup.mt || null, mtFresh = false, mtSolves = 0;
   let lastDLam = 0;
   while (k <= nSteps) {
     const tgt = lamTarget(k), sgn = Math.sign(tgt - lamDone) || 1;
@@ -899,18 +910,29 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       // 接觸狀態改變（開／閉、黏／滑）時矩陣變化大：重建前置條件，避免 PCG 迭代次數暴增
       // 快取的分解：矩陣只小幅改變，沿用舊分解當前置條件（收斂太慢才重新分解）
       let reused = false;
-      const As = nts ? compactCSR(A) : A; // 求解用矩陣
+      // 多執行緒求解時，壓縮後的矩陣直接寫入共享記憶體
+      const mtA = mt && nts?.nonsymmetric ? compactCSR(A, mt.arena) : null;
+      const As = mtA || (nts ? compactCSR(A) : A); // 求解用矩陣
       if (cache?.prec && !nonlinear && cache.maxReuse >= 8) { prec = cache.prec; reused = true; }
       else if (it === 0 || !prec || (contactNL && sprChanges > 0)) {
         const t1 = Date.now();
-        prec = preferDirect ? makeFastPrec(As, free) : makePreconditioner(As, free);
+        // 矩陣太大無法直接法時，改由多執行緒求解（各自分解）
+        if (mtA) { prec = (preferDirect && makeDirectPrec(As, free)) || MT; mtFresh = true; }
+        else prec = preferDirect ? makeFastPrec(As, free) : makePreconditioner(As, free);
         if (cache) cache.tFactor = Date.now() - t1;
       }
       const tSolve = Date.now();
       // 點對面接觸：Newton 收斂受接觸狀態變化主導，線性解不需太精確（收斂仍以真實殘差判斷；約快 40%）
       const linGoal = nts ? Math.max(cgTol, 0.01) : cgTol;
-      let res = (nts?.nonsymmetric ? bicgstab : pcg)(As, r, du, free, linGoal, reused ? cache.maxReuse : autoDirect && !preferDirect ? Math.min(600, cgMax) : cgMax, (ci, cr) =>
-        progress({ stage: plastic ? `負載步 ${k}/${nSteps}・Newton ${it + 1}` : contactNL ? `接觸迭代 ${it + 1}` : '求解線性系統', frac: 0.08 + (0.85 * (k - 0.5)) / nSteps, iter: ci, residual: cr }), prec);
+      const onCG = (ci, cr) => progress({ stage: plastic ? `負載步 ${k}/${nSteps}・Newton ${it + 1}` : contactNL ? `接觸迭代 ${it + 1}` : '求解線性系統', frac: 0.08 + (0.85 * (k - 0.5)) / nSteps, iter: ci, residual: cr });
+      let res = null;
+      if (prec === MT) {
+        if (mtA) { res = mt.solve(As, r, du, free, linGoal, cgMax, onCG, mtFresh); mtFresh = false; }
+        // 失敗或未收斂（或本次矩陣放不進共享陣列）：改回單執行緒
+        if (!res || !(res.residual <= Math.max(linGoal, 0.05))) { if (mtA) mt = null; prec = makePreconditioner(As, free); res = null; du.fill(0); }
+        else mtSolves++;
+      }
+      res ||= (nts?.nonsymmetric ? bicgstab : pcg)(As, r, du, free, linGoal, reused ? cache.maxReuse : autoDirect && !preferDirect ? Math.min(600, cgMax) : cgMax, onCG, prec);
       totalCG += res.iterations;
       if (reused && !(res.residual <= cgTol)) {
         // 舊分解已不適用：重新分解接續求解
@@ -1050,6 +1072,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   }
   if (!steps.length) throw new Error('第一個負載步即無法收斂，請降低負載或檢查邊界條件');
   budget.finish(steps, warnings);
+  const threads = mtSolves ? setup.mt.threads : 1;
   if (subdivided) warnings.push('接觸範圍大：為節省記憶體已自動把負載步分成更小的增量計算（步數與曲線不變，計算時間較長；加大元素尺寸可加快）');
 
   let contact = null;
@@ -1297,8 +1320,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
     ...(plastic ? { plasticWork } : {}),
     stats: {
       type: mesh.type, elements: nA, nodes: used.reduce((s, v) => s + v, 0), dofs: free.reduce((s, v) => s + v, 0),
-      newton: totalNewton, cg: totalCG, residual: lastRes, seconds: (Date.now() - t0) / 1000, plastic,
-    },
+      newton: totalNewton, cg: totalCG, residual: lastRes, seconds: (Date.now() - t0) / 1000, plastic, threads },
   };
   }
 }

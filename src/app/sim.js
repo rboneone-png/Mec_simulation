@@ -389,9 +389,13 @@ function insertPayload(over = {}) {
   const bcs = state.bcs.filter((b) => b.faces.size && (b.type === 'fixed' || b.type === 'push')).map(bcPayload).concat(guidePayloads());
   const plastic = $('anaType').value === 'plastic';
   const setup = { materials: state.parts.map((p) => ({ ...p.material, name: p.name })), plastic, tol: +$('tol').value, tetMod: $('tetMod').checked, bbar: $('tetMod').checked, nlgeom: $('nlgeom').checked };
-  const insertion = { mode: I.mode, moving: partIndex(I.partId), dir: I.dir, stroke: +I.stroke, steps: Math.max(4, +I.steps | 0), start: I.start, mu: +I.mu, offset: +I.offset || 0, cycles: +I.cycles || 1, ecc: +I.ecc || 0, eccAxis: I.eccAxis, ...over };
+  const insertion = { mt: !parallelCases, mode: I.mode, moving: partIndex(I.partId), dir: I.dir, stroke: +I.stroke, steps: Math.max(4, +I.steps | 0), start: I.start, mu: +I.mu, offset: +I.offset || 0, cycles: +I.cycles || 1, ecc: +I.ecc || 0, eccAxis: I.eccAxis, ...over };
   return { bcs, setup, insertion };
 }
+
+/** 多個工況同時計算時，每個工況只用單執行緒 */
+let parallelCases = false;
+export const setParallelCases = (v) => { parallelCases = v; };
 
 /** 在獨立 Worker 上求解一組插入工況（各自重建相同網格），供範圍分析平行計算 */
 const pools = new Set();
@@ -461,7 +465,7 @@ export async function runInsertion() {
     $('secPos').value = 500;
     $('secOn').checked = true;
     for (const w of r.warnings) log(w, 'w');
-    log(`完成：${r.stats.seconds.toFixed(1)} s，最大${I.mode === 'pull' ? '拔出' : '插入'}力 ${fmt(r.insertion.Fmax)} N（行程 ${fmt(r.steps[iMax].insert.stroke)} mm），最大 σvm ${fmt(Math.max(...r.steps.map((x) => x.maxVM)))} MPa`);
+    log(`完成：${r.stats.seconds.toFixed(1)} s${r.stats.threads > 1 ? `（${r.stats.threads} 執行緒）` : ''}，最大${I.mode === 'pull' ? '拔出' : '插入'}力 ${fmt(r.insertion.Fmax)} N（行程 ${fmt(r.steps[iMax].insert.stroke)} mm），最大 σvm ${fmt(Math.max(...r.steps.map((x) => x.maxVM)))} MPa`);
     setMode('result');
     return true;
   } catch (e) {
