@@ -5,6 +5,7 @@ import { tetwildMesh } from './fea/mesh-tetwild.js';
 import { hexMesh } from './fea/mesh-hex.js';
 import { bodyForces } from './fea/bodyload.js';
 import { buildLoads } from './fea/bc.js';
+import { getMtPool } from './fea/mt-pool.js';
 import { livePoster } from './live-post.js';
 import { insertionHolds } from './insert-holds.js';
 import { solveStatic } from './fea/solver.js';
@@ -70,7 +71,12 @@ self.onmessage = async (e) => {
     } else if (cmd === 'insert') {
       if (!mesh) throw new Error('請先產生網格');
       if (!mesh.separate) throw new Error('插入模擬需要「各零件獨立網格」，請重新產生網格');
-      const r = solveInsertion(data, progress);
+      // 多核心：大模型時線性求解分給多個執行緒（範圍分析平行工況時不啟用）
+      const nNode = mesh.nodes.length / 3;
+      const pool = data.insertion.mt !== false && nNode > 10000 ? await getMtPool() : null;
+      const mt = pool ? await pool.begin(nNode) : null;
+      let r;
+      try { r = solveInsertion({ ...data, setup: { ...data.setup, mt } }, progress); } finally { mt?.end(); }
       post({ id, type: 'done', result: r }, uniq(r.steps.flatMap((s) => [s.u.buffer, s.vm.buffer, s.pe.buffer, ...(s.cp ? [s.cp.buffer] : [])])));
     } else if (cmd === 'impact') {
       if (!mesh) throw new Error('請先產生網格');

@@ -1,4 +1,6 @@
 // 求解器驗證：node test/fea.test.mjs
+import { Worker as ThreadWorker } from 'node:worker_threads';
+import { createMtPool } from '../src/fea/mt-solve.js';
 import { stepBudget } from '../src/fea/step-budget.js';
 import { insertionHolds } from '../src/insert-holds.js';
 import fs from 'node:fs';
@@ -1150,9 +1152,44 @@ if (inGroup('insert')) {
     const S = mode === 'insert' ? 11 : 11;
     const d0 = mode === 'insert' ? [0, 0, S] : [0, 0, 0], d1 = mode === 'insert' ? [0, 0, 0] : [0, 0, S];
     const nts = createNTS(mesh, { moving: mv, h: 2.5, E: mats.map((m) => m.E), mu: 0.15, offset: o.offset });
-    return solveStatic(mesh, { materials: o.plastic ? mats.map((m) => (m.name === 'pom' ? { ...m, sy: 30, su: 33 } : m)) : mats, plastic: !!o.plastic, steps: o.cycles ? 16 * o.cycles : 8, loadFactor: 1, tol: 1e-6, fixed, F: new Float64Array(nNode * 3), h: 2.5, maxContactPairs: o.maxPairs, drive: { push: Int32Array.from(push), body, d0, d1, cycles: o.cycles }, nts });
+    return solveStatic(mesh, { materials: o.plastic ? mats.map((m) => (m.name === 'pom' ? { ...m, sy: 30, su: 33 } : m)) : mats, plastic: !!o.plastic, steps: o.cycles ? 16 * o.cycles : 8, loadFactor: 1, tol: 1e-6, fixed, F: new Float64Array(nNode * 3), h: 2.5, maxContactPairs: o.maxPairs, mt: o.mt, direct: o.direct, drive: { push: Int32Array.from(push), body, d0, d1, cycles: o.cycles }, nts });
   };
   const ins = run('insert');
+  {
+    // 多執行緒線性求解（區塊 Jacobi-IC）：插入力與單執行緒一致
+    const ws = [1, 2, 3].map(() => new ThreadWorker(new URL('./mt-node-worker.mjs', import.meta.url)));
+    const pool = createMtPool(ws, (w) => new Promise((ok) => w.once('message', ok)));
+    const mt = await pool.begin(mesh.nodes.length / 3);
+    const one = run('insert', { direct: false }), four = run('insert', { direct: false, mt });
+    // 分解後沿用前置條件求解、矩陣非零分布改變時（分割範圍不可跟著變）
+    mt.end();
+    let okReuse;
+    {
+      const nn = 300, rowPtr = new Int32Array(nn + 1), col = [], val = [];
+      const build = (extra) => {
+        col.length = val.length = 0;
+        for (let r = 0; r < nn; r++) {
+          const cs = [r - 1, r, r + 1].filter((c) => c >= 0 && c < nn);
+          if (extra && r < 40) for (let c = r + 2; c < r + 30; c++) cs.push(c);
+          for (const c of cs) { col.push(c); for (let t = 0; t < 9; t++) val.push(t % 4 === 0 ? (c === r ? 4 : Math.abs(c - r) === 1 ? -1 : 0) : 0); }
+          rowPtr[r + 1] = col.length;
+        }
+      };
+      const ses = await pool.begin(nn), A = ses.arena, b = new Float64Array(3 * nn).fill(1), x = new Float64Array(3 * nn), free = new Uint8Array(3 * nn).fill(1);
+      const load = () => { A.rowPtr.set(rowPtr); A.col.set(col); A.val.set(val); return { rowPtr: A.rowPtr, col: A.col, val: A.val }; };
+      build(false); const r1 = ses.solve(load(), b, x, free, 1e-8, 2000, null, true);
+      build(true); const r2 = ses.solve(load(), b, x, free, 1e-8, 2000, null, false);
+      okReuse = r1.residual <= 1e-8 && r2.residual <= 1e-8;
+      ses.end();
+    }
+    if (!okReuse) failed++;
+    console.log(`${okReuse ? '✔' : '✘'}   多執行緒求解：矩陣改變後沿用前置條件仍收斂`);
+    await Promise.all(ws.map((w) => w.terminate()));
+    const dF = Math.max(...one.steps.map((x, i) => Math.abs(x.insert.force - four.steps[i].insert.force)));
+    const okMt = four.stats.threads === 4 && four.steps.length === one.steps.length && dF < 0.02 * Math.max(...one.steps.map((x) => x.insert.force));
+    if (!okMt) failed++;
+    console.log(`${okMt ? '✔' : '✘'}   多執行緒求解：${four.stats.threads} 執行緒，各步插入力最大差 ${dF.toFixed(1)} N`);
+  }
   {
     // 接觸配對超量時自動細分增量：步數不變、插入力一致
     const sub = run('insert', { maxPairs: 2000 });

@@ -4,7 +4,7 @@ import { combineCurve, cycleSummary, judge, parseCurve, parseGroups, peak } from
 import { drawXY, fmt } from '../plots.js';
 import { $, showProgress, state } from '../main.js';
 import { log, renderAll } from './panels.js';
-import { cancelPools, insertInPool, insertJob, runInsertion } from './sim.js';
+import { cancelPools, insertInPool, insertJob, runInsertion, setParallelCases } from './sim.js';
 
 export const EVAL_IDS = ['evMuLo', 'evMuHi', 'evOffLo', 'evOffHi', 'evIns', 'evPull', 'evFn', 'evContacts', 'evPins', 'evGroups', 'evUnit', 'evWhole'];
 const val = (id) => ($(id).value === '' ? null : +$(id).value);
@@ -49,11 +49,13 @@ export async function runRange() {
   const job = (c) => ({ mu: c.mu, offset: c.offset, cycles: 1 });
   let side = null;
   if (parallel) {
+    setParallelCases(true);
     const pending = Promise.all(cases.map(([, c]) => insertInPool(job(c)))).then((v) => ({ v }), (e) => ({ e }));
-    if (!(await runInsertion())) { cancelPools(); return; }
+    if (!(await runInsertion())) { cancelPools(); setParallelCases(false); return; }
     showProgress(true);
     $('progress').querySelector('.txt').textContent = '範圍分析：等待下限與上限工況完成…';
     const done = await pending;
+    setParallelCases(false);
     showProgress(false);
     if (done.e?.message === '已取消') return;
     if (done.e) log(`平行計算失敗（${done.e.message}），改為逐一計算`, 'w');
