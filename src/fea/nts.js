@@ -185,7 +185,7 @@ export function createNTS(mesh, opts) {
   }
 
   /** 負載步開始：記錄起始位移，於目前構形建立候選面；回傳需加入稀疏矩陣的節點對 */
-  function beginStep(u, reach) {
+  function beginStep(u, reach, maxPairs = Infinity) {
     uStart.set(u);
     frozen = false; faceLock = false;
     best.fill(-1);
@@ -216,9 +216,10 @@ export function createNTS(mesh, opts) {
             a.push(f);
           }
     }
-    const ptr = [0], list = [];
-    const pairs = new Set();
-    const pairKey = (a, b) => a * 4194304 + b;
+    // 節點配對以「每個從屬節點一次」的標記去重（Set 超過約 1,600 萬筆會丟出例外）
+    const ptr = [0], list = [], pa = [], pb = [];
+    const mark = new Int32Array(X.length / 3).fill(-1);
+    const far = (reach + 0.25 * h) ** 2;
     for (let s = 0; s < nS; s++) {
       const n = S[s], sx = X[3 * n] + u[3 * n], sy = X[3 * n + 1] + u[3 * n + 1], sz = X[3 * n + 2] + u[3 * n + 2];
       if (sx < lo[0] || sy < lo[1] || sz < lo[2] || sx > hi[0] || sy > hi[1] || sz > hi[2]) { ptr.push(list.length); continue; }
@@ -229,14 +230,17 @@ export function createNTS(mesh, opts) {
           if (sMove[s] === fMove[f]) continue;
           const b = bb.subarray(6 * f, 6 * f + 6);
           if (sx < b[0] || sy < b[1] || sz < b[2] || sx > b[3] || sy > b[4] || sz > b[5]) continue;
+          // 法向大致相反才可能接觸（組裝時要求 ≥ 0.25，這裡放寬）；實際距離超出可及範圍者不列入
+          if (sN[3 * n] * fNrm[3 * f] + sN[3 * n + 1] * fNrm[3 * f + 1] + sN[3 * n + 2] * fNrm[3 * f + 2] > 0) continue;
+          if (project(f, sx, sy, sz, u, resB).dist2 > far) continue;
           list.push(f);
-          for (let k = 0; k < nfn; k++) { const m = FN[f * nfn + k]; pairs.add(n < m ? pairKey(n, m) : pairKey(m, n)); }
+          for (let k = 0; k < nfn; k++) { const m = FN[f * nfn + k]; if (mark[m] !== s) { mark[m] = s; pa.push(n); pb.push(m); } }
         }
       ptr.push(list.length);
+      // 接觸範圍太大（記憶體會不足）：請呼叫端縮小增量後重試
+      if (pa.length > maxPairs) return { over: true };
     }
     cand = Int32Array.from(list); candPtr = Int32Array.from(ptr);
-    const pa = [], pb = [];
-    for (const k of pairs) { const a = Math.floor(k / 4194304); pa.push(a); pb.push(k - a * 4194304); }
     return { a: Int32Array.from(pa), b: Int32Array.from(pb), candidates: list.length };
   }
 
