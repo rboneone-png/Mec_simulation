@@ -85,6 +85,7 @@ export const state = {
   deformScale: 1,
   page: 'fea',
   // 插入模擬設定
+  scales: {}, // 自訂色階範圍
   ins3: { mode: 'insert', partId: null, dir: [0, 0, -1], stroke: null, steps: 30, start: 'final', mu: 0.2, offset: 0, cycles: 1, ecc: 0, eccAxis: '+X' },
 };
 export const isInsert = () => state.page === 'ins3d';
@@ -128,6 +129,8 @@ class FeaClient {
 export const fea = new FeaClient();
 /** 平行計算用的獨立 Worker（不影響主畫面的網格） */
 export class PoolClient extends FeaClient {
+  // 同時有多個工作者在算：各自只用單執行緒，避免搶核心與多佔記憶體
+  call(cmd, data, onProgress) { return super.call(cmd, cmd === 'solve' ? { ...data, mt: false } : data, onProgress); }
   reset(err) { this.w?.terminate(); this.w = null; for (const p of this.pending.values()) p.reject(err); this.pending.clear(); }
 }
 
@@ -188,7 +191,7 @@ function addFile(name, bytes, parts) {
 
 export function clearAll() {
   fea.reset(new Error('已清除'));
-  Object.assign(state, { files: [], parts: [], bcs: [], activeBcId: null, selectedPartId: null, results: null, contacts: {}, contactMu: {}, thContacts: {}, sensor: null, sensorPick: false, insertData: null, insEval: { key: null, hist: {}, range: {} }, allow: null, ageCmp: null, tPoints: [], tPick: false, hScale: 1 });
+  Object.assign(state, { files: [], parts: [], bcs: [], activeBcId: null, selectedPartId: null, results: null, contacts: {}, contactMu: {}, thContacts: {}, sensor: null, sensorPick: false, insertData: null, insEval: { key: null, hist: {}, range: {} }, allow: null, ageCmp: null, tPoints: [], tPick: false, hScale: 1, scales: {} });
   cases.length = 0;
   refCheck.set([]);
   viewer.setParts([]);
@@ -280,8 +283,18 @@ function valueAtSI(n) {
   return 0;
 }
 
+/** 使用者自訂色階以「結果類型＋顯示單位」分開記錄 */
+export const scaleKey = (t) => `${t}|${RES_KIND[t] ? uName(RES_KIND[t]) : ''}`;
 export function resultRange() {
   if (state.rangeOverride) return state.rangeOverride;
+  const [lo, hi] = autoRange();
+  state.autoRange = [lo, hi];
+  const u = state.scales[scaleKey(state.resultType)];
+  if (!u) return [lo, hi];
+  const a = u.lo ?? lo, b = u.hi ?? hi;
+  return b > a ? [a, b] : [a, a + Math.max(1e-12, Math.abs(a) * 1e-6)];
+}
+function autoRange() {
   const used = state.results.used;
   let lo = Infinity, hi = -Infinity;
   for (let n = 0; n < used.length; n++) {
@@ -352,7 +365,7 @@ export function repaint() {
 /** 數值 → 色帶貼圖 u 座標（逐像素上色，分段等值線清晰） */
 function texU(n, range) {
   if (n < 0 || !state.results.used[n]) return Viewer.texU(-1);
-  return Viewer.texU((valueAt(n) - range[0]) / (range[1] - range[0]));
+  return Viewer.texU(Math.max(0, (valueAt(n) - range[0]) / (range[1] - range[0]))); // 低於下限以最低色顯示
 }
 
 function updateResultColors(range) {
@@ -481,7 +494,7 @@ function buildSection(range) {
   const uv = new Float32Array(sec.pa.length * 2);
   for (let v = 0; v < sec.pa.length; v++) {
     const va = valueAt(sec.pa[v]), vb = valueAt(sec.pb[v]);
-    uv[2 * v] = Viewer.texU((va + sec.pt[v] * (vb - va) - range[0]) / (range[1] - range[0]));
+    uv[2 * v] = Viewer.texU(Math.max(0, (va + sec.pt[v] * (vb - va) - range[0]) / (range[1] - range[0])));
     uv[2 * v + 1] = 0.5;
   }
   state.section = sec;
@@ -751,6 +764,13 @@ function updateLegend(range) {
   const digits = span > 0 && top > 0 ? Math.min(10, Math.max(3, Math.ceil(Math.log10(top / span)) + 2)) : 3;
   for (let i = 0; i <= 10; i++) { const v = range[1] - (span * i) / 10; ticks.push(`<div>${digits > 3 ? String(+v.toPrecision(digits)) : fmt(v)}</div>`); }
   $('legendTicks').innerHTML = ticks.join('');
+  const u = state.scales[scaleKey(state.resultType)] || {};
+  [['legMax', u.hi, state.autoRange?.[1]], ['legMin', u.lo, state.autoRange?.[0]]].forEach(([id, v, auto]) => {
+    const el = $(id);
+    if (document.activeElement !== el) el.value = v ?? '';
+    el.placeholder = auto == null ? '' : String(+auto.toPrecision(3));
+  });
+  $('legAuto').disabled = u.lo == null && u.hi == null;
 }
 
 // panels：見 app/panels.js
@@ -1105,7 +1125,7 @@ export async function runSimulation() {
       else if (r.eigen.kind === 'transient') log(`完成：${r.stats.seconds.toFixed(1)} s，最大動態位移 ${fmt(Math.abs(r.eigen.peak), 4)} mm（t = ${fmt(r.eigen.tPeak * 1000, 4)} ms），動態放大 ${fmt(r.eigen.peak / r.eigen.resp.static, 3)} 倍`);
       else log(r.eigen.kind === 'modal' ? `完成：${r.stats.seconds.toFixed(1)} s，自然頻率 ${r.steps.map((x) => `${fmt(x.freq, 4)}`).join('、')} Hz` : `完成：${r.stats.seconds.toFixed(1)} s，挫屈負載倍數 ${r.steps.map((x) => fmt(x.factor, 4)).join('、')}（第 1 模態臨界負載 = ${fmt(r.steps[0].factor, 4)} × 目前負載）`);
     } else
-    log(`完成：${r.stats.seconds.toFixed(1)} s，最大 σvm ${fmt(last.maxVM)} MPa，最大位移 ${fmt(last.maxU)} mm${plastic ? `，最大 PEEQ ${last.maxPE.toExponential(2)}` : ''}`);
+    log(`完成：${r.stats.seconds.toFixed(1)} s${r.stats.threads > 1 ? `（${r.stats.threads} 執行緒）` : ''}，最大 σvm ${fmt(last.maxVM)} MPa，最大位移 ${fmt(last.maxU)} mm${plastic ? `，最大 PEEQ ${last.maxPE.toExponential(2)}` : ''}`);
     setMode('result');
   } catch (e) {
     if (e.message !== '已取消') { log(`錯誤：${e.message}`, 'e'); console.error(e); }
@@ -1525,6 +1545,15 @@ $('animType').onchange = () => { if (state.anim.playing) setPlaying(true); };
 $('animSpeedVal').textContent = '1×';
 
 // ---------- 顯示選項 ----------
+const setScale = () => {
+  const num = (id) => ($(id).value.trim() === '' || !Number.isFinite(+$(id).value) ? null : +$(id).value);
+  const lo = num('legMin'), hi = num('legMax'), k = scaleKey(state.resultType);
+  if (lo === null && hi === null) delete state.scales[k]; else state.scales[k] = { lo, hi };
+  repaint();
+};
+$('legMax').onchange = setScale;
+$('legMin').onchange = setScale;
+$('legAuto').onclick = () => { delete state.scales[scaleKey(state.resultType)]; $('legMax').value = $('legMin').value = ''; repaint(); };
 $('bands').onchange = () => { viewer.setColormap(colormap, +$('bands').value); repaint(); };
 $('showMinMax').onchange = repaint;
 $('secOn').onchange = repaint;

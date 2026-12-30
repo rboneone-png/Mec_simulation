@@ -870,7 +870,12 @@ console.log(`${ok3 ? '✔' : '✘'} 超過極限負載時提前終止（完成 $
   const a = insertionHolds(stub, work, [{ type: 'fixed', faces: [hubFace], dirs: all }, { type: 'fixed', guide: true, faces: [mvFace], dirs: [true, false, true] }], ctx);
   const b = insertionHolds(stub, work, [{ type: 'fixed', guide: true, faces: [hubFace], dirs: [true, false, false] }], ctx);
   const c = insertionHolds(stub, work, [{ type: 'fixed', faces: [mvFace, hubFace], dirs: all }], ctx);
-  const okHold = a.fixed[0] === 1 && a.fixed[2] === 0 && a.fixed[6] === 1 && !a.warnings.length
+  // 兩個互不相連的被插入件，只固定其中一個：另一個要自動固定並指名
+  const two = { nodes: new Float64Array([0, 0, 2, 0, 0, 0, 5, 0, 0]), elems: new Int32Array([0, 1, 2]), elemPart: new Uint8Array([0, 1, 2]) };
+  const e = insertionHolds((w, bcs) => { const fixed = new Uint8Array(9); for (const b of bcs) for (const f of b.faces) for (const n of f.nodes) fixed.fill(1, 3 * n, 3 * n + 3); return { fixed, warnings: [] }; },
+    two, [{ type: 'fixed', faces: [{ part: 1, nodes: [1] }], dirs: all }], { ...ctx, body: [1, 0, 0], names: ['pin', 'hub', 'cage'] });
+  const okTwo = e.fixed[6] === 1 && e.fixed[0] === 0 && e.warnings.length >= 1 && e.warnings[0].includes('cage');
+  const okHold = okTwo && a.fixed[0] === 1 && a.fixed[2] === 0 && a.fixed[6] === 1 && !a.warnings.length
     && b.fixed[8] === 1 && b.warnings.some((w) => w.includes('自動固定'))
     && c.fixed[0] === 0 && c.warnings.some((w) => w.includes('不生效'));
   if (!okHold) failed++;
@@ -891,6 +896,32 @@ console.log(`${ok3 ? '✔' : '✘'} 超過極限負載時提前終止（完成 $
     && new Set(back.steps.map((s) => s.u)).size === 12 && back.steps[50].u[0] === steps[50].u[0];
   if (!ok) failed++;
   console.log(`${ok ? '✔' : '✘'}   保留 ${uniqU.size}/100 步`);
+}
+// ---------- 多執行緒靜力求解（線彈性、彈塑性） ----------
+{
+  console.log('\n[多執行緒靜力] 懸臂樑：4 執行緒與單執行緒結果一致');
+  const nx = 40, ny = 6, nz = 6, L = 100, B = 10, H = 10;
+  const id = (i, j, k) => i + (nx + 1) * (j + (ny + 1) * k);
+  const nodes = new Float64Array(3 * (nx + 1) * (ny + 1) * (nz + 1)), elems = [];
+  for (let k = 0; k <= nz; k++) for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) nodes.set([(i * L) / nx, (j * B) / ny, (k * H) / nz], 3 * id(i, j, k));
+  for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) elems.push(id(i, j, k), id(i + 1, j, k), id(i + 1, j + 1, k), id(i, j + 1, k), id(i, j, k + 1), id(i + 1, j, k + 1), id(i + 1, j + 1, k + 1), id(i, j + 1, k + 1));
+  const mesh = { type: 'hex8', nodes, elems: Int32Array.from(elems), elemPart: new Uint8Array(elems.length / 8) };
+  const n = nodes.length / 3, fixed = new Uint8Array(3 * n), F = new Float64Array(3 * n);
+  for (let k = 0; k <= nz; k++) for (let j = 0; j <= ny; j++) { for (let d = 0; d < 3; d++) fixed[3 * id(0, j, k) + d] = 1; F[3 * id(nx, j, k) + 2] = -2000 / ((ny + 1) * (nz + 1)); }
+  const ws = [1, 2, 3].map(() => new ThreadWorker(new URL('./mt-node-worker.mjs', import.meta.url)));
+  const pool = createMtPool(ws, (w) => new Promise((ok) => w.once('message', ok)));
+  for (const plastic of [false, true]) {
+    const setup = { materials: [{ name: 'm', E: 200000, nu: 0.3, sy: 100, su: 200, eu: 0.1, ef: 0.2 }], plastic, steps: 4, loadFactor: 1, tol: 1e-8, direct: false, fixed, F, h: 2.5 };
+    const one = solveStatic(mesh, setup);
+    const mt = await pool.begin(n, 30);
+    const four = solveStatic(mesh, { ...setup, mt });
+    mt.end();
+    const a = one.steps.at(-1), b = four.steps.at(-1);
+    const okS = four.stats.threads === 4 && Math.abs(b.maxU / a.maxU - 1) < 1e-3 && Math.abs(b.maxVM / a.maxVM - 1) < 1e-3;
+    if (!okS) failed++;
+    console.log(`${okS ? '✔' : '✘'}   ${plastic ? '彈塑性' : '線彈性'}：${four.stats.threads} 執行緒，最大位移 ${b.maxU.toFixed(4)}（單執行緒 ${a.maxU.toFixed(4)}）`);
+  }
+  await Promise.all(ws.map((w) => w.terminate()));
 }
 } // core
 

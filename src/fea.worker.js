@@ -131,7 +131,12 @@ self.onmessage = async (e) => {
         for (let d = 0; d < 3; d++) total[d] += body.total[d];
       }
       if (!data.setup.eigen && !F.some((v) => v) && !uPre.some((v) => v)) w1.push('沒有任何負載或強制位移，結果將為零');
-      const r = solveStatic(work, { ...data.setup, fixed, F, springs: split.springs, uPre, reactionGroups: groups.length ? groups : null, torques, h: mesh.info?.size || 1 }, progress);
+      // 多核心：大模型時線性求解分給多個執行緒（模態等特徵值分析使用直接法，不適用）
+      const nNode = work.nodes.length / 3;
+      const pool = data.mt !== false && !data.setup.eigen && nNode > 10000 ? await getMtPool() : null;
+      const mt = pool ? await pool.begin(nNode, { hex20: 66, hex8: 30 }[work.type] || 36) : null;
+      let r;
+      try { r = solveStatic(work, { ...data.setup, mt, fixed, F, springs: split.springs, uPre, reactionGroups: groups.length ? groups : null, torques, h: mesh.info?.size || 1 }, progress); } finally { mt?.end(); }
       if (body) r.body = { total: body.total, mass: body.mass };
       if (bolts.length) r.bolts = bolts;
       if (torques.length) r.torques = torques.map(({ name, T, axis, center, kind, J }) => ({ name, T, axis, center, kind, J }));
@@ -164,7 +169,7 @@ function solveInsertion(data, progress) {
   for (let e = 0; e < mesh.elemPart.length; e++) if (mesh.elemPart[e] === mv) for (let k = 0; k < nen; k++) body[mesh.elems[e * nen + k]] = 1;
   const warnings = [];
   const work = { type: mesh.type, nodes: X, elems: mesh.elems, elemPart: mesh.elemPart, mapFace: mesh.mapFace };
-  const { fixed, warnings: hw } = insertionHolds(buildLoads, work, data.bcs, { mv, dir, body, h, pull });
+  const { fixed, warnings: hw } = insertionHolds(buildLoads, work, data.bcs, { mv, dir, body, h, pull, names: data.setup.materials.map((m) => m.name) });
   warnings.push(...hw);
   const dot = (n) => X[3 * n] * dir[0] + X[3 * n + 1] * dir[1] + X[3 * n + 2] * dir[2];
   // 推動面：使用者指定的「推動面」，否則取移動件在插入方向最後端的節點

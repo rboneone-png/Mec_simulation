@@ -8,7 +8,7 @@ import { stepBudget } from './step-budget.js';
 import { lowMemory } from '../mem.js';
 
 /** 依節點相鄰關係建立 3×3 區塊 CSR */
-export function buildCSR(nNode, elems, nen, act, springs, extra) {
+export function buildCSR(nNode, elems, nen, act, springs, extra, out) {
   const nbr = Array.from({ length: nNode }, () => null);
   if (extra)
     for (let q = 0; q < extra.a.length; q++) {
@@ -31,7 +31,10 @@ export function buildCSR(nNode, elems, nen, act, springs, extra) {
   }
   const rowPtr = new Int32Array(nNode + 1);
   for (let n = 0; n < nNode; n++) rowPtr[n + 1] = rowPtr[n] + (nbr[n] ? nbr[n].size : 0);
-  const col = new Int32Array(rowPtr[nNode]);
+  // out：多執行緒的共享陣列（容量足夠時矩陣直接建在裡面）
+  const shared = out && rowPtr[nNode] <= out.cap;
+  if (shared) out.rowPtr.set(rowPtr);
+  const col = shared ? out.col.subarray(0, rowPtr[nNode]) : new Int32Array(rowPtr[nNode]);
   for (let n = 0; n < nNode; n++) {
     if (!nbr[n]) continue;
     const arr = Int32Array.from(nbr[n]).sort();
@@ -58,7 +61,8 @@ export function buildCSR(nNode, elems, nen, act, springs, extra) {
     const a = springs.a[q], b = springs.b[q];
     spBlk[4 * q] = find(a, a); spBlk[4 * q + 1] = find(a, b); spBlk[4 * q + 2] = find(b, a); spBlk[4 * q + 3] = find(b, b);
   }
-  return { rowPtr, col, val: new Float64Array(9 * col.length), blk, spBlk, find };
+  const val = shared ? out.val.subarray(0, 9 * col.length).fill(0) : new Float64Array(9 * col.length);
+  return { rowPtr: shared ? out.rowPtr : rowPtr, col, val, blk, spBlk, find, shared };
 }
 
 /** 移除全為零的區塊（點對面接觸的候選配對多半沒有接觸）：矩陣乘法與前置條件快約一倍 */
@@ -396,7 +400,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   let curLam = 1;
 
   progress({ stage: '建立稀疏矩陣', frac: 0.05 });
-  let A = cache?.A || buildCSR(nNode, elems, nen, act, springs);
+  let A = cache?.A || buildCSR(nNode, elems, nen, act, springs, undefined, setup.mt && !setup.nts && !cache ? setup.mt.arena : null);
   if (cache) cache.A = A;
 
   // --- 狀態 ---
@@ -913,11 +917,12 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       // 多執行緒求解時，壓縮後的矩陣直接寫入共享記憶體
       const mtA = mt && nts?.nonsymmetric ? compactCSR(A, mt.arena) : null;
       const As = mtA || (nts ? compactCSR(A) : A); // 求解用矩陣
+      const useMt = mt && (mtA || (!nts && A.shared));
       if (cache?.prec && !nonlinear && cache.maxReuse >= 8) { prec = cache.prec; reused = true; }
       else if (it === 0 || !prec || (contactNL && sprChanges > 0)) {
         const t1 = Date.now();
         // 矩陣太大無法直接法時，改由多執行緒求解（各自分解）
-        if (mtA) { prec = (preferDirect && makeDirectPrec(As, free)) || MT; mtFresh = true; }
+        if (useMt) { prec = (preferDirect && makeDirectPrec(As, free)) || MT; mtFresh = true; }
         else prec = preferDirect ? makeFastPrec(As, free) : makePreconditioner(As, free);
         if (cache) cache.tFactor = Date.now() - t1;
       }
@@ -927,9 +932,12 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       const onCG = (ci, cr) => progress({ stage: plastic ? `負載步 ${k}/${nSteps}・Newton ${it + 1}` : contactNL ? `接觸迭代 ${it + 1}` : '求解線性系統', frac: 0.08 + (0.85 * (k - 0.5)) / nSteps, iter: ci, residual: cr });
       let res = null;
       if (prec === MT) {
-        if (mtA) { res = mt.solve(As, r, du, free, linGoal, cgMax, onCG, mtFresh); mtFresh = false; }
+        // 接觸問題容許較寬的線性解；其他分析需達到原本的收斂容許值
+        const goal = nts ? Math.max(linGoal, 0.05) : linGoal * 1.5;
+        const maxIt = autoDirect && !preferDirect ? Math.min(900, cgMax) : cgMax;
+        if (useMt) { res = mt.solve(As, r, du, free, linGoal, maxIt, onCG, mtFresh, !nts?.nonsymmetric); mtFresh = false; }
         // 失敗或未收斂（或本次矩陣放不進共享陣列）：改回單執行緒
-        if (!res || !(res.residual <= Math.max(linGoal, 0.05))) { if (mtA) mt = null; prec = makePreconditioner(As, free); res = null; du.fill(0); }
+        if (!res || !(res.residual <= goal)) { if (useMt) mt = null; prec = makePreconditioner(As, free); res = null; du.fill(0); }
         else mtSolves++;
       }
       res ||= (nts?.nonsymmetric ? bicgstab : pcg)(As, r, du, free, linGoal, reused ? cache.maxReuse : autoDirect && !preferDirect ? Math.min(600, cgMax) : cgMax, onCG, prec);
