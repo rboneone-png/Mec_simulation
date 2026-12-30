@@ -870,7 +870,12 @@ console.log(`${ok3 ? '✔' : '✘'} 超過極限負載時提前終止（完成 $
   const a = insertionHolds(stub, work, [{ type: 'fixed', faces: [hubFace], dirs: all }, { type: 'fixed', guide: true, faces: [mvFace], dirs: [true, false, true] }], ctx);
   const b = insertionHolds(stub, work, [{ type: 'fixed', guide: true, faces: [hubFace], dirs: [true, false, false] }], ctx);
   const c = insertionHolds(stub, work, [{ type: 'fixed', faces: [mvFace, hubFace], dirs: all }], ctx);
-  const okHold = a.fixed[0] === 1 && a.fixed[2] === 0 && a.fixed[6] === 1 && !a.warnings.length
+  // 兩個互不相連的被插入件，只固定其中一個：另一個要自動固定並指名
+  const two = { nodes: new Float64Array([0, 0, 2, 0, 0, 0, 5, 0, 0]), elems: new Int32Array([0, 1, 2]), elemPart: new Uint8Array([0, 1, 2]) };
+  const e = insertionHolds((w, bcs) => { const fixed = new Uint8Array(9); for (const b of bcs) for (const f of b.faces) for (const n of f.nodes) fixed.fill(1, 3 * n, 3 * n + 3); return { fixed, warnings: [] }; },
+    two, [{ type: 'fixed', faces: [{ part: 1, nodes: [1] }], dirs: all }], { ...ctx, body: [1, 0, 0], names: ['pin', 'hub', 'cage'] });
+  const okTwo = e.fixed[6] === 1 && e.fixed[0] === 0 && e.warnings.length >= 1 && e.warnings[0].includes('cage');
+  const okHold = okTwo && a.fixed[0] === 1 && a.fixed[2] === 0 && a.fixed[6] === 1 && !a.warnings.length
     && b.fixed[8] === 1 && b.warnings.some((w) => w.includes('自動固定'))
     && c.fixed[0] === 0 && c.warnings.some((w) => w.includes('不生效'));
   if (!okHold) failed++;
