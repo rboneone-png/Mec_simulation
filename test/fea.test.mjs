@@ -1150,9 +1150,17 @@ if (inGroup('insert')) {
     const S = mode === 'insert' ? 11 : 11;
     const d0 = mode === 'insert' ? [0, 0, S] : [0, 0, 0], d1 = mode === 'insert' ? [0, 0, 0] : [0, 0, S];
     const nts = createNTS(mesh, { moving: mv, h: 2.5, E: mats.map((m) => m.E), mu: 0.15, offset: o.offset });
-    return solveStatic(mesh, { materials: o.plastic ? mats.map((m) => (m.name === 'pom' ? { ...m, sy: 30, su: 33 } : m)) : mats, plastic: !!o.plastic, steps: o.cycles ? 16 * o.cycles : 8, loadFactor: 1, tol: 1e-6, fixed, F: new Float64Array(nNode * 3), h: 2.5, drive: { push: Int32Array.from(push), body, d0, d1, cycles: o.cycles }, nts });
+    return solveStatic(mesh, { materials: o.plastic ? mats.map((m) => (m.name === 'pom' ? { ...m, sy: 30, su: 33 } : m)) : mats, plastic: !!o.plastic, steps: o.cycles ? 16 * o.cycles : 8, loadFactor: 1, tol: 1e-6, fixed, F: new Float64Array(nNode * 3), h: 2.5, maxContactPairs: o.maxPairs, drive: { push: Int32Array.from(push), body, d0, d1, cycles: o.cycles }, nts });
   };
   const ins = run('insert');
+  {
+    // 接觸配對超量時自動細分增量：步數不變、插入力一致
+    const sub = run('insert', { maxPairs: 2000 });
+    const F = (r) => Math.max(...r.steps.map((x) => x.insert.force));
+    const okSub = sub.steps.length === ins.steps.length && sub.warnings.some((w) => w.includes('更小的增量')) && Math.abs(F(sub) / F(ins) - 1) < 0.05;
+    if (!okSub) failed++;
+    console.log(`${okSub ? '✔' : '✘'}   接觸超量自動細分：${sub.steps.length} 步，最大力 ${F(sub).toFixed(0)} N（未細分 ${F(ins).toFixed(0)} N）`);
+  }
   const fi = ins.steps.map((s) => s.insert);
   console.log(`    插入：${fi.map((x) => `${x.stroke.toFixed(1)}mm→${x.force.toFixed(0)}N`).join('、')}（${ins.stats.seconds.toFixed(0)} s）`);
   const mid = fi[Math.floor(fi.length / 2)];

@@ -814,6 +814,8 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   const stepSize = (k) => Math.abs(lamTarget(k) - lamTarget(k - 1)) || loadFactor / nSteps;
   let dLam = stepSize(1), cuts = 0;
   let k = 1;
+  const maxPairs = setup.maxContactPairs || (lowMemory() ? 2e6 : 5e6);
+  let subdivided = false;
   const nlTol = 1e-4;
   const uSave = new Float64Array(nDof);
   let prec = null;
@@ -837,7 +839,15 @@ export function solveStatic(mesh, setup, progress = () => {}) {
     }
     if (nts) {
       const inc = drive ? travel(lamDone, lam) : 0;
-      const pr = nts.beginStep(uSave, inc + 0.5 * (setup.h || 1));
+      const h = setup.h || 1;
+      const pr = nts.beginStep(uSave, inc + 0.5 * h, inc > 0.25 * h ? maxPairs : Infinity);
+      if (pr.over) {
+        dLam = Math.abs(lam - lamDone) / 2;
+        u.set(uSave);
+        subdivided = true;
+        progress({ stage: `接觸範圍大：細分增量（負載步 ${k}/${nSteps}）`, frac: 0.08 + (0.85 * (k - 1)) / nSteps });
+        continue;
+      }
       A = buildCSR(nNode, elems, nen, act, springs, pr);
       prec = null;
     }
@@ -1040,6 +1050,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   }
   if (!steps.length) throw new Error('第一個負載步即無法收斂，請降低負載或檢查邊界條件');
   budget.finish(steps, warnings);
+  if (subdivided) warnings.push('接觸範圍大：為節省記憶體已自動把負載步分成更小的增量計算（步數與曲線不變，計算時間較長；加大元素尺寸可加快）');
 
   let contact = null;
   if (nSpr) {
