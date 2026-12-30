@@ -3,7 +3,7 @@
 import { makePreconditioner } from './solver.js';
 
 const B = 0, X = 1, R = 2, R0 = 3, P = 4, V = 5, S = 6, T = 7, PH = 8, SH = 9, NV = 10;
-const OP = { SPMV: 1, PREC: 2, DOT: 3, UP_P: 4, UP_S: 5, UP_XR: 6, FACT: 7, INIT: 8, EXIT: 9 };
+const OP = { SPMV: 1, PREC: 2, DOT: 3, UP_P: 4, UP_S: 5, UP_XR: 6, FACT: 7, INIT: 8, EXIT: 9, CG_XR: 10, CG_P: 11 };
 // ctl：[0] 指令世代、[1] 完成數、[2] 子執行緒錯誤、[3] 節點數
 const BLOCKS_PER_NODE = 36; // TET10 實測約 27，預留接觸配對
 
@@ -43,6 +43,8 @@ function makeKernel(sh, tid) {
     else if (op === OP.UP_P) { const p = vs[P], r = vs[R], v = vs[V]; for (let i = lo; i < hi; i++) p[i] = r[i] + al * (p[i] - om * v[i]); }
     else if (op === OP.UP_S) { const s = vs[S], r = vs[R], v = vs[V]; for (let i = lo; i < hi; i++) s[i] = r[i] - al * v[i]; }
     else if (op === OP.UP_XR) { const x = vs[X], r = vs[R], s = vs[S], t = vs[T], ph = vs[PH], s2 = vs[SH]; for (let i = lo; i < hi; i++) { x[i] += al * ph[i] + om * s2[i]; r[i] = s[i] - om * t[i]; } }
+    else if (op === OP.CG_XR) { const x = vs[X], r = vs[R], p = vs[P], v = vs[V]; for (let i = lo; i < hi; i++) { x[i] += al * p[i]; r[i] -= al * v[i]; } }
+    else if (op === OP.CG_P) { const p = vs[P], z = vs[PH]; for (let i = lo; i < hi; i++) p[i] = z[i] + al * p[i]; }
     else if (op === OP.INIT) { const x = vs[X], r = vs[R], rr = vs[R0], f = vs[B]; for (let i = lo; i < hi; i++) { x[i] = 0; r[i] = rr[i] = free[i] ? f[i] : 0; vs[V][i] = 0; vs[P][i] = 0; } }
   };
 }
@@ -70,9 +72,9 @@ export function createMtPool(workers, onReady) {
   const nt = workers.length + 1;
   return {
     threads: nt,
-    async begin(nNode, timeoutMs = 20000) {
+    async begin(nNode, perNode = BLOCKS_PER_NODE, timeoutMs = 20000) {
       const shared = (C, n) => new C(new SharedArrayBuffer(C.BYTES_PER_ELEMENT * n));
-      const cap = Math.ceil(nNode * BLOCKS_PER_NODE);
+      const cap = Math.ceil(nNode * perNode);
       let sh;
       try {
         sh = {
@@ -112,7 +114,7 @@ function makeSession(sh, nt, nNode, cap) {
     /** 供 compactCSR 直接寫入共享記憶體（不另外複製矩陣） */
     arena: { rowPtr: sh.rowPtr, col: sh.col, val: sh.val, cap },
     /** A 必須是寫在 arena 裡的矩陣；refactor：重新分解前置條件 */
-    solve(A, b, x, free, tol, maxIter, onIter, refactor) {
+    solve(A, b, x, free, tol, maxIter, onIter, refactor, symmetric = false) {
       if (dead) return null;
       try {
         const n = 3 * nNode;
@@ -130,7 +132,27 @@ function makeSession(sh, nt, nNode, cap) {
         call(OP.INIT);
         const bn = Math.sqrt(dot(B, B)) || 1;
         let rho = 1, alpha = 1, omega = 1, it = 0, rel = Math.sqrt(dot(R, R)) / bn;
-        while (it < maxIter && rel > tol) {
+        if (symmetric && rel > tol) {
+          // 對稱正定（無摩擦）：共軛梯度法，每次迭代只需一次矩陣乘法與一次前置條件
+          call(OP.PREC, R, PH);
+          let rz = dot(R, PH);
+          call(OP.CG_P, 0, 0, 0);
+          while (it < maxIter && rel > tol) {
+            call(OP.SPMV, P, V);
+            const pv = dot(P, V);
+            if (!(pv > 0)) break;
+            call(OP.CG_XR, 0, 0, rz / pv);
+            it++;
+            rel = Math.sqrt(dot(R, R)) / bn;
+            if (it % 10 === 0) onIter?.(it, rel);
+            if (rel <= tol) break;
+            call(OP.PREC, R, PH);
+            const rzN = dot(R, PH);
+            call(OP.CG_P, 0, 0, rzN / rz);
+            rz = rzN;
+          }
+        }
+        while (!symmetric && it < maxIter && rel > tol) {
           const rhoN = dot(R0, R);
           if (!Number.isFinite(rhoN) || rhoN === 0) break;
           const beta = (rhoN / rho) * (alpha / omega);

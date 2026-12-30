@@ -129,6 +129,8 @@ class FeaClient {
 export const fea = new FeaClient();
 /** 平行計算用的獨立 Worker（不影響主畫面的網格） */
 export class PoolClient extends FeaClient {
+  // 同時有多個工作者在算：各自只用單執行緒，避免搶核心與多佔記憶體
+  call(cmd, data, onProgress) { return super.call(cmd, cmd === 'solve' ? { ...data, mt: false } : data, onProgress); }
   reset(err) { this.w?.terminate(); this.w = null; for (const p of this.pending.values()) p.reject(err); this.pending.clear(); }
 }
 
@@ -1123,7 +1125,7 @@ export async function runSimulation() {
       else if (r.eigen.kind === 'transient') log(`完成：${r.stats.seconds.toFixed(1)} s，最大動態位移 ${fmt(Math.abs(r.eigen.peak), 4)} mm（t = ${fmt(r.eigen.tPeak * 1000, 4)} ms），動態放大 ${fmt(r.eigen.peak / r.eigen.resp.static, 3)} 倍`);
       else log(r.eigen.kind === 'modal' ? `完成：${r.stats.seconds.toFixed(1)} s，自然頻率 ${r.steps.map((x) => `${fmt(x.freq, 4)}`).join('、')} Hz` : `完成：${r.stats.seconds.toFixed(1)} s，挫屈負載倍數 ${r.steps.map((x) => fmt(x.factor, 4)).join('、')}（第 1 模態臨界負載 = ${fmt(r.steps[0].factor, 4)} × 目前負載）`);
     } else
-    log(`完成：${r.stats.seconds.toFixed(1)} s，最大 σvm ${fmt(last.maxVM)} MPa，最大位移 ${fmt(last.maxU)} mm${plastic ? `，最大 PEEQ ${last.maxPE.toExponential(2)}` : ''}`);
+    log(`完成：${r.stats.seconds.toFixed(1)} s${r.stats.threads > 1 ? `（${r.stats.threads} 執行緒）` : ''}，最大 σvm ${fmt(last.maxVM)} MPa，最大位移 ${fmt(last.maxU)} mm${plastic ? `，最大 PEEQ ${last.maxPE.toExponential(2)}` : ''}`);
     setMode('result');
   } catch (e) {
     if (e.message !== '已取消') { log(`錯誤：${e.message}`, 'e'); console.error(e); }
