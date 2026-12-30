@@ -418,6 +418,8 @@ try {
   await pg.click('#pickBar [data-p=done]');
   const restored = await pg.evaluate(() => window.mecsim.state.parts.every((p) => p.visible));
   ok(front && behind && front !== behind && hid === 1 && restored, '穿透選面與暫時隱藏', `${front} → ${behind}`);
+  // 回到結構分頁（分頁會被記住，後續測試以結構示範件為準）
+  await pg.click('#pageTabs [data-page=fea]');
 
   // 離線使用：快取完成後斷網重新開啟
   await pg.evaluate(() => new Promise((res) => { navigator.serviceWorker.addEventListener('message', (e) => e.data?.type === 'precached' && res(e.data)); navigator.serviceWorker.ready.then((r) => r.active.postMessage({ type: 'precache' })); }));
