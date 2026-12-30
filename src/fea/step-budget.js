@@ -6,7 +6,7 @@ const FIELDS = ['u', 'vm', 'pe', 'sig'];
 const BYTES_PER_NODE = 44; // u 12 + vm 4 + pe 4 + sig 24
 
 export function stepBudget(nNode, bytes) {
-  const max = Math.max(12, Math.floor((bytes || (deviceGB() <= 4 ? 250e6 : 600e6)) / (BYTES_PER_NODE * nNode)));
+  const max = Math.max(12, Math.floor((bytes || (deviceGB() <= 4 ? 200e6 : 400e6)) / (BYTES_PER_NODE * nNode)));
   const full = []; // 仍保有場量的步索引
   const pinned = new Set();
   let thinned = 0;
