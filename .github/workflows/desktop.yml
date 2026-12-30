@@ -1,0 +1,51 @@
+name: Windows portable app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm ci --include=dev
+        working-directory: desktop
+      - run: npm run dist
+        working-directory: desktop
+        timeout-minutes: 20
+      # 在真正的 Windows 上開啟打包後的程式，載入示範件並完成一次模擬
+      - name: Smoke test
+        shell: pwsh
+        working-directory: desktop
+        timeout-minutes: 8
+        run: |
+          $p = Start-Process -FilePath "out\win-unpacked\MecSim.exe" -ArgumentList "--smoke","--enable-logging" -PassThru -Wait -RedirectStandardOutput out\smoke.log -RedirectStandardError out\smoke.err
+          Get-Content out\smoke.log, out\smoke.err | Select-String smoke
+          exit $p.ExitCode
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MecSim-portable
+          path: desktop/out/MecSim-portable.exe
+      - name: Publish release
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view windows >/dev/null 2>&1 || gh release create windows --title "MecSim Windows 免安裝版" --notes "下載 MecSim-portable.exe 後直接執行（Windows 10／11 64 位元）。程式未簽章：出現 SmartScreen 提示時按「其他資訊」→「仍要執行」。"
+          gh release upload windows desktop/out/MecSim-portable.exe --clobber

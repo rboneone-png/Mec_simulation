@@ -1,2 +1,5 @@
 node_modules
 dist
+desktop/node_modules
+desktop/app
+desktop/out
