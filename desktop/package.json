@@ -1,0 +1,36 @@
+{
+  "name": "mecsim-desktop",
+  "productName": "MecSim",
+  "version": "1.0.0",
+  "description": "MecSim 應力應變模擬（Windows 免安裝版）",
+  "author": "MecSim",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "prepare-app": "node -e \"const fs=require('fs');fs.rmSync('app',{recursive:true,force:true});fs.cpSync('../dist','app',{recursive:true})\"",
+    "start": "electron .",
+    "dist": "npm run prepare-app && electron-builder --win portable --publish never"
+  },
+  "build": {
+    "appId": "io.github.rboneone.mecsim",
+    "productName": "MecSim",
+    "files": [
+      "main.cjs",
+      "app/**"
+    ],
+    "directories": {
+      "output": "out"
+    },
+    "win": {
+      "target": "portable",
+      "icon": "../public/icon-512.png"
+    },
+    "portable": {
+      "artifactName": "MecSim-portable.exe"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0"
+  }
+}

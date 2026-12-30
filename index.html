@@ -590,7 +590,7 @@
   </div>
   <script>
     // 服務工作者：跨來源隔離（多執行緒，註冊後重新載入一次）與離線快取
-    if ('serviceWorker' in navigator && window.isSecureContext) {
+    if ('serviceWorker' in navigator && window.isSecureContext && location.protocol !== 'app:') {
       navigator.serviceWorker.register('./coi-sw.js').then((reg) => {
         if (!self.crossOriginIsolated && !navigator.serviceWorker.controller && !sessionStorage.getItem('coi-reload')) {
           sessionStorage.setItem('coi-reload', '1');
