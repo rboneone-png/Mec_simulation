@@ -86,7 +86,7 @@ export const state = {
   page: 'fea',
   // 插入模擬設定
   scales: {}, // 自訂色階範圍
-  ins3: { mode: 'insert', partId: null, dir: [0, 0, -1], stroke: null, steps: 30, start: 'final', mu: 0.2, offset: 0, cycles: 1, ecc: 0, eccAxis: '+X' },
+  ins3: { mode: 'insert', partId: null, dir: [0, 0, -1], stroke: null, steps: 30, start: 'final', mu: 0.2, offset: 0, cycles: 1, ecc: 0, eccAxis: '+X', pen: '' },
 };
 export const isInsert = () => state.page === 'ins3d';
 export const isThermal = () => state.page === 'thermal';

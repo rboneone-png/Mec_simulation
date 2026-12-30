@@ -139,7 +139,9 @@ export function createNTS(mesh, opts) {
   const best = new Int32Array(nS).fill(-1);
   const bestXi = new Float64Array(nS * 2);
   let frozen = false, changes = 0, faceLock = false;
-  const out_ = { fn: new Float64Array(nS), slip: new Uint8Array(nS) };
+  const out_ = { fn: new Float64Array(nS), slip: new Uint8Array(nS), gap: new Float64Array(nS) };
+  // 無貫穿（增廣拉格朗日）：法向力乘子；al 關閉時恆為 0，即一般懲罰法
+  const lamN = new Float64Array(nS), lamC = new Float64Array(nS);
 
   /** 投影點到面（目前構形）：回傳 { xi, eta, g, n, dist2 } */
   const P = new Float64Array(2);
@@ -187,6 +189,7 @@ export function createNTS(mesh, opts) {
   /** 負載步開始：記錄起始位移，於目前構形建立候選面；回傳需加入稀疏矩陣的節點對 */
   function beginStep(u, reach, maxPairs = Infinity) {
     uStart.set(u);
+    lamN.set(lamC); // 重算本步時回到上一收斂狀態的乘子
     frozen = false; faceLock = false;
     best.fill(-1);
     // 面的包圍盒（目前構形），放大 reach
@@ -275,19 +278,20 @@ export function createNTS(mesh, opts) {
         const better = (resB.inside && !bin) || (resB.inside === bin && score < bd);
         if (better) { bf = f; bd = score; bin = resB.inside; res.xi = resB.xi; res.eta = resB.eta; res.g = resB.g - offset; res.n = resB.n; }
       }
-      let on = bf >= 0 && res.g < 0;
+      const kN = bf >= 0 ? (penalty * Emin(fPart[bf] === moving ? nodePart[n] : fPart[bf]) * area[n]) / h : 0;
+      let on = bf >= 0 && kN * res.g - lamN[s] < 0;
       if (update && !frozen) { if ((on ? 1 : 0) !== active[s]) changes++; active[s] = on ? 1 : 0; }
       else on = on && active[s] === 1;
       if (!on) { tTrial[3 * s] = tTrial[3 * s + 1] = tTrial[3 * s + 2] = 0; out_.fn[s] = 0; out_.slip[s] = 0; continue; }
       best[s] = bf; bestXi[2 * s] = res.xi; bestXi[2 * s + 1] = res.eta;
       const g = res.g, nv = res.n;
-      const kN = (penalty * Emin(fPart[bf] === moving ? nodePart[n] : fPart[bf]) * area[n]) / h;
       shape(kind, res.xi, res.eta, N, Nx, Ny);
       C[0] = 1; Cn[0] = n;
       for (let k = 0; k < nfn; k++) { C[k + 1] = -N[k]; Cn[k + 1] = FN[bf * nfn + k]; }
       // 法向力（正值為壓力）
-      const fn = -kN * g;
+      const fn = lamN[s] - kN * g;
       out_.fn[s] = fn;
+      out_.gap[s] = g;
       // 切向：步內相對位移增量（投影到切平面）+ 歷史切向力
       const dd = [0, 0, 0];
       for (let k = 0; k <= nfn; k++) { const q = 3 * Cn[k]; for (let d = 0; d < 3; d++) dd[d] += C[k] * (u[q + d] - uStart[q + d]); }
@@ -301,7 +305,7 @@ export function createNTS(mesh, opts) {
       if (trN > lim && trN > 0) { that = tr.map((v) => v / trN); t = that.map((v) => v * lim); kt = (kN * lim) / trN; out_.slip[s] = 1; }
       else out_.slip[s] = 0;
       tTrial[3 * s] = t[0]; tTrial[3 * s + 1] = t[1]; tTrial[3 * s + 2] = t[2];
-      const fv = [kN * g * nv[0] + t[0], kN * g * nv[1] + t[1], kN * g * nv[2] + t[2]];
+      const fv = [t[0] - fn * nv[0], t[1] - fn * nv[1], t[2] - fn * nv[2]];
       for (let k = 0; k <= nfn; k++) { const q = 3 * Cn[k]; fint[q] += C[k] * fv[0]; fint[q + 1] += C[k] * fv[1]; fint[q + 2] += C[k] * fv[2]; }
       if (!addK) continue;
       for (let i = 0; i < 3; i++)
@@ -315,7 +319,21 @@ export function createNTS(mesh, opts) {
     return changes;
   }
 
-  function commit() { [tHist, tTrial] = [tTrial, tHist]; tTrial.fill(0); activePrev.set(active); }
+  function commit() {
+    [tHist, tTrial] = [tTrial, tHist]; tTrial.fill(0); activePrev.set(active);
+    if (opts.al) for (let s = 0; s < nS; s++) lamC[s] = active[s] && out_.fn[s] > 0 ? out_.fn[s] : 0;
+  }
+  /** 目前接觸中節點的最大穿透量 */
+  function maxPenetration() {
+    let m = 0;
+    for (let s = 0; s < nS; s++) if (active[s] && out_.fn[s] > 0) m = Math.max(m, -out_.gap[s]);
+    return m;
+  }
+  /** 把目前的接觸力記為乘子，下一輪疊加新的懲罰力以消除剩餘穿透 */
+  function augment() {
+    for (let s = 0; s < nS; s++) lamN[s] = active[s] && out_.fn[s] > 0 ? out_.fn[s] : 0;
+    frozen = false;
+  }
   function freeze() { frozen = true; }
   function lockFaces() { faceLock = true; }
 
@@ -352,5 +370,5 @@ export function createNTS(mesh, opts) {
     return out;
   }
 
-  return { pairs, surfaceNodes: S, beginStep, assemble, commit, freeze, lockFaces, summary, nonsymmetric: mu > 0, get changes() { return changes; }, slaves: nS, faces: nF };
+  return { pairs, surfaceNodes: S, beginStep, assemble, commit, freeze, lockFaces, summary, maxPenetration, augment, al: !!opts.al, nonsymmetric: mu > 0, get changes() { return changes; }, slaves: nS, faces: nF };
 }

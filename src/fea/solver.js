@@ -828,6 +828,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   let k = 1;
   const maxPairs = setup.maxContactPairs || (lowMemory() ? 2e6 : 5e6);
   let subdivided = false;
+  const penTol = setup.penTol ?? 0.001 * (setup.h || 1); // 無貫穿的容許穿透量
   const nlTol = 1e-4;
   const uSave = new Float64Array(nDof);
   let prec = null;
@@ -886,18 +887,25 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       }
     }
     let converged = false, it = 0;
-    const maxIt = nonlinear ? (drive ? 25 : plastic ? 15 : 30) : 1;
-    let prevRn = Infinity;
+    let maxIt = nonlinear ? (drive ? 25 : plastic ? 15 : 30) : 1;
+    let prevRn = Infinity, augIt = 0, nAug = 0; // augIt：本輪（無貫穿增廣）起始迭代
     for (; it < maxIt; it++) {
       if (contactNL && it === 12) sprFrozen = true; // 迭代過多：凍結接觸狀態
-      if (nts && it === 4) nts.lockFaces();
-      if (nts && it === 8) nts.freeze();
+      if (nts && it - augIt === 4) nts.lockFaces();
+      if (nts && it - augIt === 8) nts.freeze();
       const fint = assemble(u, true, contactNL || !!nts);
       const r = new Float64Array(nDof);
       for (let d = 0; d < nDof; d++) r[d] = free[d] ? lam * Fe[d] - fint[d] : 0;
       const rn = norm(r) / (drive || uPre ? Math.max(normAll(fint), ref0) : Math.max(Math.abs(lam), 1e-3 * Math.abs(loadFactor)) * Fn);
       lastRes = rn;
-      if (it > 0 && rn < nlTol && sprChanges === 0 && ntsChanges === 0) { converged = true; break; }
+      if (it > 0 && rn < nlTol && sprChanges === 0 && ntsChanges === 0) {
+        // 無貫穿：穿透仍超過容許值時更新乘子再解
+        if (nts?.al && nAug < 20 && nts.maxPenetration() > penTol) {
+          nts.augment(); nAug++; augIt = it; maxIt += 8; prevRn = Infinity;
+          continue;
+        }
+        converged = true; break;
+      }
       // 發散判斷：殘差非有限、暴增，或多次迭代後仍無明顯下降
       if (!Number.isFinite(rn) || (plastic && ((it > 2 && rn > 10 * prevRn) || (it >= 8 && rn > 1e-2)))) break;
       prevRn = rn;
@@ -1012,7 +1020,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
       const along = R[0] * dirU[0] + R[1] * dirU[1] + R[2] * dirU[2];
       const side = Math.hypot(...R.map((v, d) => v - along * dirU[d]));
       const sm = nts ? nts.summary(nNode) : null;
-      ins = { force: F, side, stroke: Math.hypot(...[0, 1, 2].map((d) => (drive.d1[d] - drive.d0[d]) * posAt(lam))), cp: sm?.cp, nAct: sm?.nAct || 0, nSlip: sm?.nSlip || 0, Fn: sm?.Fn || 0 };
+      ins = { maxPen: nts ? nts.maxPenetration() : 0, force: F, side, stroke: Math.hypot(...[0, 1, 2].map((d) => (drive.d1[d] - drive.d0[d]) * posAt(lam))), cp: sm?.cp, nAct: sm?.nAct || 0, nSlip: sm?.nSlip || 0, Fn: sm?.Fn || 0 };
     }
     if (nts) nts.commit();
     for (let d = 0; d < nDof; d++) lastInc[d] = u[d] - uSave[d];
@@ -1068,7 +1076,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
         ...(rigid ? { rigid } : {}),
         ...(reactions ? { reactions } : {}),
         ...(twist ? { twist } : {}),
-        ...(ins ? { insert: { force: ins.force, side: ins.side, stroke: ins.stroke, nAct: ins.nAct, nSlip: ins.nSlip, Fn: ins.Fn }, cp: ins.cp } : {}),
+        ...(ins ? { insert: { force: ins.force, maxPen: ins.maxPen, side: ins.side, stroke: ins.stroke, nAct: ins.nAct, nSlip: ins.nSlip, Fn: ins.Fn }, cp: ins.cp } : {}),
       });
       budget.add(steps, !!drive?.cycles && k === (2 * drive.cycles - 1) * (nSteps / (2 * drive.cycles)));
       drive?.onRecord?.(k, u);
@@ -1080,6 +1088,11 @@ export function solveStatic(mesh, setup, progress = () => {}) {
   }
   if (!steps.length) throw new Error('第一個負載步即無法收斂，請降低負載或檢查邊界條件');
   budget.finish(steps, warnings);
+  if (nts) {
+    const pen = Math.max(0, ...steps.map((s) => s.insert?.maxPen || 0));
+    if (nts.al && pen > 3 * penTol) warnings.push(`無貫穿：部分步的殘留穿透 ${(pen * 1000).toPrecision(3)} µm 高於目標 ${(penTol * 1000).toPrecision(3)} µm，可增加步數`);
+    else if (!nts.al && pen > 0.02 * (setup.h || 1)) warnings.push(`接觸最大穿透 ${(pen * 1000).toPrecision(3)} µm（超過元素尺寸的 2%）：建議將「接觸穿透」改為「無貫穿」`);
+  }
   const threads = mtSolves ? setup.mt.threads : 1;
   if (subdivided) warnings.push('接觸範圍大：為節省記憶體已自動把負載步分成更小的增量計算（步數與曲線不變，計算時間較長；加大元素尺寸可加快）');
 

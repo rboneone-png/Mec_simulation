@@ -27,7 +27,7 @@ export function wireParams(b) {
 function insertKey() {
   const I = state.ins3;
   return JSON.stringify([
-    I.mode, partIndex(I.partId), I.dir, +I.stroke, +I.steps, I.start, +I.mu, +I.offset || 0, +I.cycles || 1, +I.ecc || 0, I.ecc ? I.eccAxis : '',
+    I.mode, partIndex(I.partId), I.dir, +I.stroke, +I.steps, I.start, +I.mu, +I.offset || 0, +I.cycles || 1, +I.ecc || 0, I.ecc ? I.eccAxis : '', I.pen || '',
     state.parts.map((p) => [p.material.E, p.material.nu, p.material.sy, p.material.su, p.material.eu]),
     state.bcs.filter((b) => (b.type === 'fixed' || b.type === 'push' || b.type === 'guide') && b.faces.size).map((b) => [b.type, [...b.faces].map((k) => { const [pid, f] = k.split(':').map(Number); return `${partIndex(pid)}:${f}`; }).sort()]),
   ]);
@@ -389,7 +389,7 @@ function insertPayload(over = {}) {
   const bcs = state.bcs.filter((b) => b.faces.size && (b.type === 'fixed' || b.type === 'push')).map(bcPayload).concat(guidePayloads());
   const plastic = $('anaType').value === 'plastic';
   const setup = { materials: state.parts.map((p) => ({ ...p.material, name: p.name })), plastic, tol: +$('tol').value, tetMod: $('tetMod').checked, bbar: $('tetMod').checked, nlgeom: $('nlgeom').checked };
-  const insertion = { mt: !parallelCases, mode: I.mode, moving: partIndex(I.partId), dir: I.dir, stroke: +I.stroke, steps: Math.max(4, +I.steps | 0), start: I.start, mu: +I.mu, offset: +I.offset || 0, cycles: +I.cycles || 1, ecc: +I.ecc || 0, eccAxis: I.eccAxis, ...over };
+  const insertion = { mt: !parallelCases, pen: I.pen, mode: I.mode, moving: partIndex(I.partId), dir: I.dir, stroke: +I.stroke, steps: Math.max(4, +I.steps | 0), start: I.start, mu: +I.mu, offset: +I.offset || 0, cycles: +I.cycles || 1, ecc: +I.ecc || 0, eccAxis: I.eccAxis, ...over };
   return { bcs, setup, insertion };
 }
 
@@ -521,6 +521,7 @@ export function renderInsSetup() {
   $('ins3EccAxis').value = I.eccAxis || '+X';
   if (document.activeElement !== $('ins3Cycles')) $('ins3Cycles').value = I.cycles || 1;
   $('ins3Start').value = I.start;
+  $('ins3Pen').value = I.pen || '';
   if (document.activeElement !== $('ins3Mu')) $('ins3Mu').value = I.mu;
 }
 
@@ -552,6 +553,7 @@ export function initSim() {
   $('ins3Stroke').onchange = () => { state.ins3.stroke = Math.max(0, +$('ins3Stroke').value || 0); insChanged(); };
   $('ins3Steps').onchange = () => { state.ins3.steps = Math.min(200, Math.max(4, +$('ins3Steps').value | 0)); insChanged(); };
   $('ins3Start').onchange = () => { state.ins3.start = $('ins3Start').value; autoInsert(); insChanged(); };
+  $('ins3Pen').onchange = () => { state.ins3.pen = $('ins3Pen').value; insChanged(); };
   $('ins3Mu').onchange = () => { state.ins3.mu = Math.max(0, +$('ins3Mu').value || 0); insChanged(); };
   $('ins3MuPreset').onchange = (e) => { if (e.target.value) { state.ins3.mu = +e.target.value; e.target.value = ''; insChanged(); } };
   $('ins3Offset').onchange = () => { state.ins3.offset = +$('ins3Offset').value || 0; insChanged(); };

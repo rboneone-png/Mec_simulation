@@ -105,6 +105,7 @@
           </select></label>
           <label>摩擦係數 μ<input id="ins3Mu" type="number" step="0.01" min="0" max="2" value="0.2" /></label>
           <label>參考值<select id="ins3MuPreset"></select></label>
+          <label class="full" title="無貫穿：收斂後持續修正接觸力，直到零件間穿透量小於元素尺寸的 0.1%（計算時間較長）">接觸穿透<select id="ins3Pen"><option value="">標準（允許微量穿透，較快）</option><option value="al">無貫穿（增廣拉格朗日，較慢）</option></select></label>
           <details class="adv full"><summary>進階：偏心・公差偏差・多次插拔</summary><div class="grid2">
           <label title="插入件相對 CAD 位置沿側向偏移，模擬對位誤差；推動面維持此偏移量前進">側向偏心 [mm]<input id="ins3Ecc" type="number" step="any" min="0" placeholder="0" /></label>
           <label>偏心方向<select id="ins3EccAxis"><option>+X</option><option>-X</option><option>+Y</option><option>-Y</option><option>+Z</option><option>-Z</option></select></label>
