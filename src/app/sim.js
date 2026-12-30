@@ -465,6 +465,8 @@ export async function runInsertion() {
     $('secPos').value = 500;
     $('secOn').checked = true;
     for (const w of r.warnings) log(w, 'w');
+    const auto = r.warnings.filter((w) => w.startsWith('⚠'));
+    if (auto.length) setTimeout(() => alert(auto.join('\n\n')), 200);
     log(`完成：${r.stats.seconds.toFixed(1)} s${r.stats.threads > 1 ? `（${r.stats.threads} 執行緒）` : ''}，最大${I.mode === 'pull' ? '拔出' : '插入'}力 ${fmt(r.insertion.Fmax)} N（行程 ${fmt(r.steps[iMax].insert.stroke)} mm），最大 σvm ${fmt(Math.max(...r.steps.map((x) => x.maxVM)))} MPa`);
     setMode('result');
     return true;

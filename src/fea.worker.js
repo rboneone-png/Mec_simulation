@@ -169,7 +169,7 @@ function solveInsertion(data, progress) {
   for (let e = 0; e < mesh.elemPart.length; e++) if (mesh.elemPart[e] === mv) for (let k = 0; k < nen; k++) body[mesh.elems[e * nen + k]] = 1;
   const warnings = [];
   const work = { type: mesh.type, nodes: X, elems: mesh.elems, elemPart: mesh.elemPart, mapFace: mesh.mapFace };
-  const { fixed, warnings: hw } = insertionHolds(buildLoads, work, data.bcs, { mv, dir, body, h, pull });
+  const { fixed, warnings: hw } = insertionHolds(buildLoads, work, data.bcs, { mv, dir, body, h, pull, names: data.setup.materials.map((m) => m.name) });
   warnings.push(...hw);
   const dot = (n) => X[3 * n] * dir[0] + X[3 * n + 1] * dir[1] + X[3 * n + 2] * dir[2];
   // 推動面：使用者指定的「推動面」，否則取移動件在插入方向最後端的節點
