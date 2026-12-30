@@ -196,7 +196,7 @@ function solveInsertion(data, progress) {
     if (Math.hypot(...lat) < 0.5 * I.ecc) warnings.push('偏心方向幾乎與插入方向平行：請改選垂直於插入方向的軸');
     for (let i = 0; i < 3; i++) { d0[i] += lat[i]; d1[i] += lat[i]; }
   }
-  const nts = createNTS(mesh, { moving: mv, h, E: data.setup.materials.map((m) => m.E), mu: I.mu, offset: I.offset || 0, tetMod: !!data.setup.tetMod });
+  const nts = createNTS(mesh, { moving: mv, h, E: data.setup.materials.map((m) => m.E), mu: I.mu, offset: I.offset || 0, al: I.pen === 'al', tetMod: !!data.setup.tetMod });
   const F = new Float64Array(nNode * 3);
   // 多次插拔（僅插入模式）：每趟「插到底 → 退回起點」
   const cycles = pull ? 1 : Math.min(10, Math.max(1, Math.round(I.cycles || 1)));
