@@ -20,6 +20,7 @@ import { initTools } from './app/tools.js';
 import { initProjectUi } from './app/project-ui.js';
 import { initPdf } from './app/pdf.js';
 import { initAutosave } from './app/autosave.js';
+import { liveEnd, liveStep } from './app/live.js';
 import { initPick, pickConsumed, pickHover } from './app/pick.js';
 import { renderMaterial, renderBcs, refineKey, ballContact, ballZone, renderMeshInfo, renderResults, fatigueOf, renderAll, setMode, log, initPanels } from './app/panels.js';
 import { runThermal, bcPayload, runInsertion, autoInsert, buildResultView, initSim } from './app/sim.js';
@@ -856,8 +857,10 @@ export function showProgress(on) {
   $('btnRun').disabled = on;
   $('btnMesh').disabled = on;
   $('btnCancel').hidden = !on;
+  if (!on) liveEnd();
 }
 export function onProgress(m) {
+  liveStep(m);
   $('progress').querySelector('.bar').style.width = `${Math.round((m.frac || 0) * 100)}%`;
   const sec = (Date.now() - progressT0) / 1000, f = m.frac || 0;
   // 已用時間；進度超過 10% 且耗時較久時，依目前速度推估剩餘時間

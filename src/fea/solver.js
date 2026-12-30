@@ -1028,6 +1028,7 @@ export function solveStatic(mesh, setup, progress = () => {}) {
         ...(ins ? { insert: { force: ins.force, side: ins.side, stroke: ins.stroke, nAct: ins.nAct, nSlip: ins.nSlip, Fn: ins.Fn }, cp: ins.cp } : {}),
       });
       drive?.onRecord?.(k, u);
+      if (nSteps > 1) progress({ stage: `負載步 ${k}/${nSteps}`, frac: 0.08 + (0.85 * k) / nSteps, frame: steps[steps.length - 1] });
       k++;
       dLam = stepSize(k);
       cuts = 0;

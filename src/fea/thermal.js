@@ -299,6 +299,7 @@ export function solveThermal(mesh, setup, progress = () => {}) {
       setQ(s * dt);
       Tc = advance(1 / dt, Tc, `時間步 ${s}/${nS}`, 0.1 + (0.8 * s) / nS);
       record(Tc, s * dt);
+      progress({ stage: `時間步 ${s}/${nS}`, frac: 0.1 + (0.8 * s) / nS, frame: steps[steps.length - 1] });
     }
   }
   progress({ stage: '完成', frac: 1 });

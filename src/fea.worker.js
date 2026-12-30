@@ -5,6 +5,7 @@ import { tetwildMesh } from './fea/mesh-tetwild.js';
 import { hexMesh } from './fea/mesh-hex.js';
 import { bodyForces } from './fea/bodyload.js';
 import { buildLoads } from './fea/bc.js';
+import { livePoster } from './live-post.js';
 import { insertionHolds } from './insert-holds.js';
 import { solveStatic } from './fea/solver.js';
 import { explicitImpactAsync } from './fea/explicit.js';
@@ -23,7 +24,7 @@ const post = (msg, transfer) => self.postMessage(msg, transfer || []);
 
 self.onmessage = async (e) => {
   const { id, cmd, data } = e.data;
-  const progress = (p) => post({ id, type: 'progress', ...p });
+  const progress = livePoster((p) => post({ id, type: 'progress', ...p }));
   try {
     if (cmd === 'mesh') {
       const t0 = Date.now();
@@ -227,7 +228,7 @@ function solveThermalJob(data, progress) {
     const ldm = buildLoads(sw.work, C.bcs);
     if (C.body?.length) { const bf = bodyForces(sw.work, mats.map((m) => m.rho || 0), C.body); for (let i = 0; i < ldm.F.length; i++) ldm.F[i] += bf.F[i]; }
     const rm = solveStatic(sw.work, { materials: mats, plastic: !!C.plastic, bbar: !!data.setup.bbar, steps: C.steps || 8, loadFactor: 1, tol: 1e-8, fixed: ldm.fixed, F: ldm.F, uPre: ldm.uPre, springs: sw.split.springs, h: mesh.info?.size || 1 },
-      (p) => progress({ ...p, stage: `結構分析（耦合）：${p.stage}`, frac: 0.02 + 0.3 * (p.frac || 0) }));
+      (p) => progress({ ...p, frame: undefined, stage: `結構分析（耦合）：${p.stage}`, frac: 0.02 + 0.3 * (p.frac || 0) }));
     mech = { r: rm, split: sw.split };
     coupInfo = { maxVM: rm.steps[rm.steps.length - 1].maxVM, warnings: [...ldm.warnings, ...rm.warnings] };
   }

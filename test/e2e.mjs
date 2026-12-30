@@ -418,6 +418,12 @@ try {
   await pg.click('#pickBar [data-p=done]');
   const restored = await pg.evaluate(() => window.mecsim.state.parts.every((p) => p.visible));
   ok(front && behind && front !== behind && hid === 1 && restored, '穿透選面與暫時隱藏', `${front} → ${behind}`);
+  // 模擬中即時預覽
+  await pg.click('#btnRun');
+  const live = await pg.waitForFunction(() => /行程/.test(document.querySelector('#liveBox')?.textContent || '') && document.querySelector('#liveBox [data-l=txt]').textContent, null, { timeout: 300000, polling: 100 }).then((h) => h.jsonValue());
+  await pg.click('#btnCancel');
+  await pg.waitForTimeout(1000);
+  ok(live && await pg.$eval('#liveBox', (e) => e.hidden), '模擬中即時預覽，取消後收起', live);
   // 回到結構分頁（分頁會被記住，後續測試以結構示範件為準）
   await pg.click('#pageTabs [data-page=fea]');
 

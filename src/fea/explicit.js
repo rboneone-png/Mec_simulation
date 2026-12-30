@@ -693,7 +693,7 @@ function* explicitRun(mesh, setup, progress) {
     // 濾波需涵蓋整個接觸過程：自動時間下接觸尚未結束就延長（最多 4 倍）
     if (cfc && !totalTime && step === nSteps && nSteps < nMax && contactStarted && tContactEnd === null) { nSteps = Math.min(nMax, Math.ceil(nSteps * 1.5)); Tend = nSteps * dt; }
     if (step % Math.max(1, Math.floor(nSteps / 600)) === 0 || step === nSteps) hist.push([t, Fcontact, ball ? ball.v.reduce((s, x, k) => s + x * ball.d[k], 0) : Fcontact / (physMass * G_ACC)]);
-    if (step % every === 0 || step === nSteps) { record(t, Fcontact); progress({ stage: `顯式積分 t = ${(t * 1000).toPrecision(3)} ms`, frac: 0.05 + (0.9 * step) / nSteps }); }
+    if (step % every === 0 || step === nSteps) { record(t, Fcontact); progress({ frame: steps[steps.length - 1], stage: `顯式積分 t = ${(t * 1000).toPrecision(3)} ms`, frac: 0.05 + (0.9 * step) / nSteps }); }
   }
   // 結果摘要
   const KE1 = (() => { let k = 0; for (let n = 0; n < nNode; n++) if (used[n]) k += 0.5 * mass[n] * (v[3 * n] ** 2 + v[3 * n + 1] ** 2 + v[3 * n + 2] ** 2); return k; })();
