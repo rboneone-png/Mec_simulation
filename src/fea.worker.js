@@ -213,7 +213,7 @@ function solveInsertion(data, progress) {
     drive: { push: Int32Array.from(push), body, d0, d1, ...(multi ? { cycles, onRecord } : {}) }, nts,
   }, progress);
   // 熱流耦合：插入完成時的接觸配對與變形位置（交給主程式保存，可隨專案存檔）
-  if (!pull && (!multi || full)) r.insertData = packPairs(full?.pairs || nts.pairs(), full?.u || Float64Array.from(r.steps[r.steps.length - 1].u), Math.max(0, ...r.steps.map((s) => s.insert?.force || 0)));
+  if (!pull && (!multi || full)) r.insertData = { ...packPairs(full?.pairs || nts.pairs(), full?.u || Float64Array.from(r.steps[r.steps.length - 1].u), Math.max(0, ...r.steps.map((s) => s.insert?.force || 0))), moving: mv };
   r.warnings = [...warnings, ...r.warnings];
   r.totalLoad = [0, 0, 0];
   const Fmax = Math.max(0, ...r.steps.map((s) => s.insert?.force || 0));
@@ -495,11 +495,11 @@ function solveThermalJob(data, progress) {
 /** 接觸配對打包為型別陣列（可傳遞與存檔） */
 function packPairs(pairs, u, Fmax) {
   const m = pairs[0]?.nodes.length || 0, n = pairs.length;
-  const d = { u, Fmax, m, slave: new Int32Array(n), nodes: new Int32Array(n * m), N: new Float64Array(n * m), fn: new Float64Array(n), area: new Float64Array(n), a: new Int32Array(n), b: new Int32Array(n) };
-  pairs.forEach((q, i) => { d.slave[i] = q.slave; d.nodes.set(q.nodes, i * m); d.N.set(q.N, i * m); d.fn[i] = q.fn; d.area[i] = q.area; d.a[i] = q.a; d.b[i] = q.b; });
+  const d = { u, Fmax, m, slave: new Int32Array(n), nodes: new Int32Array(n * m), N: new Float64Array(n * m), fn: new Float64Array(n), area: new Float64Array(n), a: new Int32Array(n), b: new Int32Array(n), bond: new Uint8Array(n) };
+  pairs.forEach((q, i) => { d.slave[i] = q.slave; d.nodes.set(q.nodes, i * m); d.N.set(q.N, i * m); d.fn[i] = q.fn; d.area[i] = q.area; d.a[i] = q.a; d.b[i] = q.b; d.bond[i] = q.bond ? 1 : 0; });
   return d;
 }
-const unpackPairs = (d) => Array.from(d.slave, (slave, i) => ({ slave, nodes: Array.from(d.nodes.subarray(i * d.m, (i + 1) * d.m)), N: Array.from(d.N.subarray(i * d.m, (i + 1) * d.m)), fn: d.fn[i], area: d.area[i], a: d.a[i], b: d.b[i] }));
+const unpackPairs = (d) => Array.from(d.slave, (slave, i) => ({ slave, nodes: Array.from(d.nodes.subarray(i * d.m, (i + 1) * d.m)), N: Array.from(d.N.subarray(i * d.m, (i + 1) * d.m)), fn: d.fn[i], area: d.area[i], a: d.a[i], b: d.b[i], bond: !!d.bond?.[i] }));
 
 /** 3-2-1 拘束：只消除 6 個剛體自由度，不限制熱膨脹 */
 function minimalSupport(X, fixed) {
