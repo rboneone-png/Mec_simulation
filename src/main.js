@@ -1612,4 +1612,7 @@ initGuide();
 initMeasure();
 initInsEval();
 
+// 啟動完成：收起啟動畫面（先放行滑鼠，再淡出）
+const splash = document.getElementById('splash');
+if (splash) { splash.style.pointerEvents = 'none'; splash.style.opacity = '0'; setTimeout(() => splash.remove(), 400); }
 window.mecsim = { state, setPage, renderAll, runSimulation, generateMesh, viewer, faceSoup, faceInfo, findFace };

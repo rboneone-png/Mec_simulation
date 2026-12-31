@@ -11,6 +11,34 @@
   <script>try { if (localStorage.getItem('mecsim-theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch { /* 無 localStorage */ }</script>
 </head>
 <body>
+  <!-- 啟動畫面：程式載入完成前顯示（樣式與腳本內嵌，HTML 一到就能顯示） -->
+  <div id="splash" role="status" aria-live="polite">
+    <style>
+      #splash { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; background: #14171c; color: #e8ecf2; font-family: system-ui, "Microsoft JhengHei", sans-serif; transition: opacity .35s; }
+      [data-theme="light"] #splash { background: #eef1f6; color: #1c222b; }
+      #splash .sp-mesh { width: 96px; height: 96px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+      #splash .sp-mesh i { border-radius: 4px; background: #2f6fed; animation: sp-pulse 1.4s ease-in-out infinite; }
+      @keyframes sp-pulse { 0%, 100% { transform: scale(.55); opacity: .35; background: #2f6fed; } 45% { transform: scale(1); opacity: 1; background: #2fd4a8; } }
+      #splash h1 { margin: 0; font-size: 26px; letter-spacing: 1px; }
+      #splash .sp-bar { width: 220px; height: 4px; border-radius: 2px; background: rgba(128,140,160,.3); overflow: hidden; }
+      #splash .sp-bar b { display: block; width: 40%; height: 100%; background: #2f6fed; animation: sp-slide 1.2s ease-in-out infinite; }
+      @keyframes sp-slide { from { transform: translateX(-100%); } to { transform: translateX(260%); } }
+      #splash p { margin: 0; font-size: 14px; opacity: .75; text-align: center; padding: 0 20px; }
+    </style>
+    <div class="sp-mesh" aria-hidden="true"><i style="animation-delay:0s"></i><i style="animation-delay:.12s"></i><i style="animation-delay:.24s"></i><i style="animation-delay:.12s"></i><i style="animation-delay:.24s"></i><i style="animation-delay:.36s"></i><i style="animation-delay:.24s"></i><i style="animation-delay:.36s"></i><i style="animation-delay:.48s"></i></div>
+    <h1>MecSim</h1>
+    <div class="sp-bar" aria-hidden="true"><b></b></div>
+    <p id="splashMsg">程式啟動中，請稍候…</p>
+    <script>
+      // 載入過久或失敗時告知使用者，不讓畫面一直停著
+      (() => {
+        const msg = (t) => { const e = document.getElementById('splashMsg'); if (e) e.textContent = t; };
+        setTimeout(() => msg('第一次開啟需下載元件，請再稍候…'), 8000);
+        setTimeout(() => msg('載入時間過長：請檢查網路後重新整理（Ctrl+F5）'), 60000);
+        addEventListener('error', (e) => { if (e.target?.tagName === 'SCRIPT') msg('程式載入失敗：請重新整理（Ctrl+F5）'); }, true);
+      })();
+    </script>
+  </div>
   <header class="topbar">
     <div class="brand">MecSim <span>結構分析・線性／彈塑性</span></div>
     <div class="seg page-tabs" id="pageTabs"><button data-page="fea" class="on">🧊 結構模擬</button><button data-page="ins3d">📌 插入模擬</button><button data-page="thermal">🔥 熱流模擬</button><button data-page="ins">🧮 解析估算</button></div>
