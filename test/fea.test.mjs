@@ -923,6 +923,37 @@ console.log(`${ok3 ? '✔' : '✘'} 超過極限負載時提前終止（完成 $
   }
   await Promise.all(ws.map((w) => w.terminate()));
 }
+// ---------- 插入模擬：不動零件之間的黏合／摩擦接觸 ----------
+{
+  console.log('\n[不動零件連接] 三個 10×10×10 方塊串聯：壓頭 → 中間塊 → 底座（底部固定）');
+  const n = 4, nodes = [], elems = [], elemPart = [];
+  for (const [part, z0] of [[0, 20], [1, 10], [2, 0]]) {
+    const base = nodes.length / 3, id = (i, j, k) => base + i + (n + 1) * (j + (n + 1) * k);
+    for (let k = 0; k <= n; k++) for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) nodes.push((i * 10) / n, (j * 10) / n, z0 + (k * 10) / n);
+    for (let k = 0; k < n; k++) for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { elems.push(id(i, j, k), id(i + 1, j, k), id(i + 1, j + 1, k), id(i, j + 1, k), id(i, j, k + 1), id(i + 1, j, k + 1), id(i + 1, j + 1, k + 1), id(i, j + 1, k + 1)); elemPart.push(part); }
+  }
+  const mesh = { type: 'hex8', nodes: Float64Array.from(nodes), elems: Int32Array.from(elems), elemPart: Uint8Array.from(elemPart) };
+  const nNode = nodes.length / 3, body = Uint8Array.from({ length: nNode }, (_, q) => (q < nNode / 3 ? 1 : 0));
+  const E = 1000, h = 2.5, mats = [0, 1, 2].map((i) => ({ name: `p${i}`, E, nu: 0, sy: 1e6, su: 1e6, eu: 0.1, ef: 0.2 }));
+  const push = [], bottom = [];
+  for (let q = 0; q < nNode; q++) { if (body[q] && nodes[3 * q + 2] > 29.9) push.push(q); if (nodes[3 * q + 2] < 0.1) bottom.push(q); }
+  const bc = (w) => { const fixed = new Uint8Array(3 * nNode); for (const q of bottom) fixed.fill(1, 3 * q, 3 * q + 3); return { fixed, warnings: [] }; };
+  const run = (type) => {
+    const links = type === 'none' ? [] : [{ a: 1, b: 2, type, mu: 0.3 }];
+    const nts = createNTS(mesh, { moving: 0, h, E: [E, E, E], mu: 0, links });
+    const holds = insertionHolds(bc, mesh, [{ type: 'fixed', faces: [{ part: 2 }], dirs: [true, true, true] }], { mv: 0, dir: [0, 0, -1], body, h, pull: false, ties: nts.tiePairs, slides: links.filter((l) => l.type === 'contact').map((l) => [l.a, l.b]) });
+    const r = solveStatic(mesh, { materials: mats, steps: 2, loadFactor: 1, tol: 1e-8, fixed: holds.fixed, soft: { nodes: holds.soft, k: 1e-5 * E * h }, F: new Float64Array(3 * nNode), h, drive: { push: Int32Array.from(push), body, d0: [0, 0, 0], d1: [0, 0, -0.01] }, nts });
+    const s = r.steps.at(-1);
+    return { F: s.insert.force, base: s.partMaxVM[2], tied: nts.tied[0]?.nodes || 0, auto: holds.warnings.some((w) => w.startsWith('⚠')) };
+  };
+  const none = run('none'), bond = run('bond'), cont = run('contact');
+  const ref = (E * 100 * 0.01) / 30; // 三段串聯剛性
+  check('黏合：三段串聯的壓入力 [N]', bond.F, ref, 0.04);
+  check('摩擦接觸：三段串聯的壓入力 [N]', cont.F, ref, 0.04);
+  const okLink = bond.tied > 0 && !bond.auto && !cont.auto && none.auto && none.base < 1e-6 && Math.abs(bond.base / (bond.F / 100) - 1) < 0.15 && Math.abs(cont.base / (cont.F / 100) - 1) < 0.15 && none.F > 1.3 * ref;
+  if (!okLink) failed++;
+  console.log(`${okLink ? '✔' : '✘'}   底座應力：不連接 ${none.base.toFixed(3)}、黏合 ${bond.base.toFixed(3)}、摩擦接觸 ${cont.base.toFixed(3)} MPa`);
+}
 } // core
 
 if (inGroup('contact')) {

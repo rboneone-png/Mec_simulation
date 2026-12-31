@@ -1,3 +1,4 @@
+import { linkPayload, renderLinks } from './ins-links.js';
 import { recordRun } from './ins-eval.js';
 import { wireChain } from '../wire.js';
 import { enclosureRise } from '../enclosure.js';
@@ -27,7 +28,7 @@ export function wireParams(b) {
 function insertKey() {
   const I = state.ins3;
   return JSON.stringify([
-    I.mode, partIndex(I.partId), I.dir, +I.stroke, +I.steps, I.start, +I.mu, +I.offset || 0, +I.cycles || 1, +I.ecc || 0, I.ecc ? I.eccAxis : '', I.pen || '',
+    I.mode, partIndex(I.partId), I.dir, +I.stroke, +I.steps, I.start, +I.mu, +I.offset || 0, +I.cycles || 1, +I.ecc || 0, I.ecc ? I.eccAxis : '', I.pen || '', linkPayload(),
     state.parts.map((p) => [p.material.E, p.material.nu, p.material.sy, p.material.su, p.material.eu]),
     state.bcs.filter((b) => (b.type === 'fixed' || b.type === 'push' || b.type === 'guide') && b.faces.size).map((b) => [b.type, [...b.faces].map((k) => { const [pid, f] = k.split(':').map(Number); return `${partIndex(pid)}:${f}`; }).sort()]),
   ]);
@@ -389,7 +390,7 @@ function insertPayload(over = {}) {
   const bcs = state.bcs.filter((b) => b.faces.size && (b.type === 'fixed' || b.type === 'push')).map(bcPayload).concat(guidePayloads());
   const plastic = $('anaType').value === 'plastic';
   const setup = { materials: state.parts.map((p) => ({ ...p.material, name: p.name })), plastic, tol: +$('tol').value, tetMod: $('tetMod').checked, bbar: $('tetMod').checked, nlgeom: $('nlgeom').checked };
-  const insertion = { mt: !parallelCases, pen: I.pen, mode: I.mode, moving: partIndex(I.partId), dir: I.dir, stroke: +I.stroke, steps: Math.max(4, +I.steps | 0), start: I.start, mu: +I.mu, offset: +I.offset || 0, cycles: +I.cycles || 1, ecc: +I.ecc || 0, eccAxis: I.eccAxis, ...over };
+  const insertion = { mt: !parallelCases, links: linkPayload(), pen: I.pen, mode: I.mode, moving: partIndex(I.partId), dir: I.dir, stroke: +I.stroke, steps: Math.max(4, +I.steps | 0), start: I.start, mu: +I.mu, offset: +I.offset || 0, cycles: +I.cycles || 1, ecc: +I.ecc || 0, eccAxis: I.eccAxis, ...over };
   return { bcs, setup, insertion };
 }
 
@@ -522,6 +523,7 @@ export function renderInsSetup() {
   if (document.activeElement !== $('ins3Cycles')) $('ins3Cycles').value = I.cycles || 1;
   $('ins3Start').value = I.start;
   $('ins3Pen').value = I.pen || '';
+  renderLinks(insChanged);
   if (document.activeElement !== $('ins3Mu')) $('ins3Mu').value = I.mu;
 }
 

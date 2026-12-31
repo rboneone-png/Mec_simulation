@@ -383,3 +383,10 @@ body:has(#restoreBar) #pickBar { bottom: 100px; }
 .legend-range input { width: 80px; padding: 2px 4px; font-size: 11px; }
 .legend-range button { background: transparent; color: inherit; border: 1px solid var(--line); border-radius: 5px; padding: 2px; cursor: pointer; font: inherit; }
 .legend-range button:disabled { opacity: .4; cursor: default; }
+
+/* 插入模擬：不動零件連接 */
+#ins3Links[hidden] { display: none; }
+.links-title { font-size: 12px; color: var(--text-dim); margin-bottom: 4px; }
+.link-row { display: grid; grid-template-columns: 1fr auto; gap: 4px; margin-bottom: 6px; font-size: 12px; }
+.link-row span { grid-column: 1 / -1; }
+.link-row input { width: 70px; }
