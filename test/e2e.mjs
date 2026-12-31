@@ -443,6 +443,12 @@ try {
   const autoR = await pg.evaluate(() => window.mecsim.state.range);
   ok(custom.range[1] === 123 && custom.top === '123' && autoR[1] !== 123, '自訂色階範圍與恢復自動', `${custom.top} → ${autoR[1].toPrecision(3)}`);
 
+  // 插入 → 熱流耦合的勾選框：熱流分頁不用展開「進階」就看得到
+  await pg.click('#pageTabs [data-page=thermal]');
+  ok(await pg.isVisible('#insOn'), '熱流分頁直接看得到插入模擬耦合選項');
+  await pg.click('#pageTabs [data-page=fea]');
+  ok(!await pg.isVisible('#insOn'), '結構分頁不顯示熱流耦合選項');
+
   // 離線使用：快取完成後斷網重新開啟
   await pg.evaluate(() => new Promise((res) => { navigator.serviceWorker.addEventListener('message', (e) => e.data?.type === 'precached' && res(e.data)); navigator.serviceWorker.ready.then((r) => r.active.postMessage({ type: 'precache' })); }));
   await ctx.setOffline(true);

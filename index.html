@@ -216,7 +216,14 @@
           <label class="thermal-only th-tr">初始溫度 [°C]<input id="thT0" type="number" step="any" value="25" /></label>
           <label class="thermal-only th-tr">總時間 [s]<input id="thTime" type="number" step="any" min="0" value="600" /></label>
           <label class="thermal-only th-tr">時間步數<input id="thSteps" type="number" step="1" min="1" max="500" value="30" /></label>
-          <details class="adv full thermal-only"><summary>進階：安裝環境・插入耦合・結構耦合</summary><div class="grid2">
+          <div class="full subhead thermal-only">插入模擬 → 熱流耦合</div>
+          <label class="check full thermal-only" title="先在「插入模擬」執行插入，再勾選：以插入完成時的接觸力與接觸面積決定兩零件間的導電與導熱"><input id="insOn" type="checkbox" /> 接續插入模擬結果（端子接觸導電／導熱）</label>
+          <label class="thermal-only ins-show">接觸電阻 [mΩ]<input id="insR" type="number" step="any" min="0" placeholder="空白 = 理論估計" /></label>
+          <label class="thermal-only ins-show">表面粗糙度 Ra [µm]<input id="insRa" type="number" step="any" min="0.05" value="1.6" /></label>
+          <label class="thermal-only ins-show" title="接觸力隨使用時間鬆弛（高溫端子）；空白 = 新品">使用時數 [h]<input id="insHours" type="number" step="any" min="0" placeholder="新品" /></label>
+          <label class="thermal-only ins-show" title="1000 小時後剩下的接觸力百分比，請依材料商在使用溫度下的應力鬆弛資料填寫">1000 h 接觸力保持率 [%]<input id="insRet" type="number" step="any" min="1" max="100" value="85" /></label>
+          <label class="thermal-only ins-show" title="氧化與微動磨耗使接觸電阻增加，依 √時間 推估；請由耐久試驗取得，0 = 不考慮">氧化：1000 h 電阻增加 [%]<input id="insOx" type="number" step="any" min="0" placeholder="0" /></label>
+          <details class="adv full thermal-only"><summary>進階：安裝環境・結構耦合</summary><div class="grid2">
           <div class="full subhead">安裝環境</div>
           <label class="check full thermal-only" title="產品裝在密閉盒內：發熱先加熱盒內空氣，再經盒壁傳出"><input id="boxOn" type="checkbox" /> 安裝於密閉外殼</label>
           <label class="thermal-only box-show">外殼寬 [mm]<input id="boxW" type="number" step="any" min="1" value="100" /></label>
@@ -224,13 +231,6 @@
           <label class="thermal-only box-show">外殼高 [mm]<input id="boxH" type="number" step="any" min="1" value="50" /></label>
           <label class="thermal-only box-show">壁厚 [mm]<input id="boxT" type="number" step="any" min="0" value="2" /></label>
           <label class="thermal-only box-show">壁熱傳導係數 [W/m·K]<input id="boxK" type="number" step="any" min="0.01" value="0.2" /></label>
-          <div class="full subhead">插入模擬 → 熱流耦合</div>
-          <label class="check full thermal-only" title="先在「插入模擬」執行插入，再勾選：以插入完成時的接觸力與接觸面積決定兩零件間的導電與導熱"><input id="insOn" type="checkbox" /> 接續插入模擬結果（端子接觸導電／導熱）</label>
-          <label class="thermal-only ins-show">接觸電阻 [mΩ]<input id="insR" type="number" step="any" min="0" placeholder="空白 = 理論估計" /></label>
-          <label class="thermal-only ins-show">表面粗糙度 Ra [µm]<input id="insRa" type="number" step="any" min="0.05" value="1.6" /></label>
-          <label class="thermal-only ins-show" title="接觸力隨使用時間鬆弛（高溫端子）；空白 = 新品">使用時數 [h]<input id="insHours" type="number" step="any" min="0" placeholder="新品" /></label>
-          <label class="thermal-only ins-show" title="1000 小時後剩下的接觸力百分比，請依材料商在使用溫度下的應力鬆弛資料填寫">1000 h 接觸力保持率 [%]<input id="insRet" type="number" step="any" min="1" max="100" value="85" /></label>
-          <label class="thermal-only ins-show" title="氧化與微動磨耗使接觸電阻增加，依 √時間 推估；請由耐久試驗取得，0 = 不考慮">氧化：1000 h 電阻增加 [%]<input id="insOx" type="number" step="any" min="0" placeholder="0" /></label>
           <div class="full subhead thermal-only" style="margin-top:4px">結構 → 熱流耦合（先依「結構模擬」的負載與零件結合做結構分析）</div>
           <label class="check full thermal-only" title="接觸壓力越大，接觸熱阻越小：h_c = 1.25·k_s·(m/σ)·(p/H_c)^0.95（Yovanovich），分離處以空氣間隙傳導"><input id="cpOn" type="checkbox" /> 接觸熱導依結構接觸壓力（例如螺栓鎖附、壓入配合）</label>
           <label class="thermal-only cp-show">表面粗糙度 Ra [µm]<input id="cpRa" type="number" step="any" min="0.05" value="1.6" /></label>

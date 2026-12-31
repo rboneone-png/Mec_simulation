@@ -376,9 +376,9 @@ export function createNTS(mesh, opts) {
     return { cp, nAct, nSlip, Fn };
   }
 
-  /** 目前接觸中的配對（熱流耦合用） */
+  /** 目前接觸中的配對與黏合面（熱流耦合用；黏合者 bond = true、沒有接觸力） */
   function pairs() {
-    const out = [];
+    const out = ties.map((t) => ({ slave: t.n, nodes: t.m, N: t.w, fn: 0, area: t.area, a: t.a, b: t.b, bond: true }));
     for (let s = 0; s < nS; s++) {
       if (!active[s] || !(out_.fn[s] > 0) || best[s] < 0) continue;
       shape(kind, bestXi[2 * s], bestXi[2 * s + 1], N, Nx, Ny);
@@ -408,7 +408,7 @@ export function createNTS(mesh, opts) {
       }
       if (best < 0) continue;
       shape(kind, xi, eta, N, Nx, Ny);
-      out.push({ n, m: Array.from(FN.subarray(best * nfn, best * nfn + nfn)), w: Array.from(N), k: (penalty * Math.min(opts.E[slavePart], opts.E[masterPart]) * area[n]) / h });
+      out.push({ n, a: slavePart, b: masterPart, area: area[n], m: Array.from(FN.subarray(best * nfn, best * nfn + nfn)), w: Array.from(N), k: (penalty * Math.min(opts.E[slavePart], opts.E[masterPart]) * area[n]) / h });
     }
     return out;
   }

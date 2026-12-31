@@ -706,7 +706,7 @@ function renderThermalResults(r, s, multi) {
   } else if (r.thermal.stress) html += `<tr><td colspan="4" style="color:var(--text-dim);font-size:11px">此時間步未計算熱應力（勾選「每個時間步都算」可全部計算）</td></tr>`;
   if (r.insertCoupling) {
     const c = r.insertCoupling;
-    html += `<tr><th colspan="4">插入模擬 → 熱流耦合</th></tr><tr><td colspan="4" style="font-size:12px">最大插入力 ${fmt(c.Fmax)} N・接觸正向力合計 ${fmt(c.F)} N・接觸面積約 ${fmt(c.area)} mm²<br>接觸熱導合計 ${fmt(c.Gthermal, 3)} W/K${c.hours ? `<br>使用 ${fmt(c.hours)} h 後：接觸力剩 <b>${fmt(c.retention * 100, 3)}%</b>（應力鬆弛估計）${c.oxide > 1 ? `；氧化／微動使接觸電阻 ×${fmt(c.oxide, 3)}` : ''}` : ''}${c.R !== null ? `<br>接觸電阻 <b>${fmt(c.R, 3)} mΩ</b>（${c.estimated ? '理論估計' : '輸入值'}）${c.P !== undefined ? `・接觸面發熱 ${fmt(c.P, 3)} W` : ''}` : ''}</td></tr>`;
+    html += `<tr><th colspan="4">插入模擬 → 熱流耦合</th></tr><tr><td colspan="4" style="font-size:12px">最大插入力 ${fmt(c.Fmax)} N${c.bonded ? `・黏合面 ${c.bonded} 個節點（視為焊接）` : ''}・接觸正向力合計 ${fmt(c.F)} N・接觸面積約 ${fmt(c.area)} mm²<br>接觸熱導合計 ${fmt(c.Gthermal, 3)} W/K${c.hours ? `<br>使用 ${fmt(c.hours)} h 後：接觸力剩 <b>${fmt(c.retention * 100, 3)}%</b>（應力鬆弛估計）${c.oxide > 1 ? `；氧化／微動使接觸電阻 ×${fmt(c.oxide, 3)}` : ''}` : ''}${c.R !== null ? `<br>接觸電阻 <b>${fmt(c.R, 3)} mΩ</b>（${c.estimated ? '理論估計' : '輸入值'}）${c.P !== undefined ? `・接觸面發熱 ${fmt(c.P, 3)} W` : ''}` : ''}</td></tr>`;
   }
   if (r.coupling) {
     const c = r.coupling;

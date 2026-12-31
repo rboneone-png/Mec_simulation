@@ -944,7 +944,7 @@ console.log(`${ok3 ? '✔' : '✘'} 超過極限負載時提前終止（完成 $
     const holds = insertionHolds(bc, mesh, [{ type: 'fixed', faces: [{ part: 2 }], dirs: [true, true, true] }], { mv: 0, dir: [0, 0, -1], body, h, pull: false, ties: nts.tiePairs, slides: links.filter((l) => l.type === 'contact').map((l) => [l.a, l.b]) });
     const r = solveStatic(mesh, { materials: mats, steps: 2, loadFactor: 1, tol: 1e-8, fixed: holds.fixed, soft: { nodes: holds.soft, k: 1e-5 * E * h }, F: new Float64Array(3 * nNode), h, drive: { push: Int32Array.from(push), body, d0: [0, 0, 0], d1: [0, 0, -0.01] }, nts });
     const s = r.steps.at(-1);
-    return { F: s.insert.force, base: s.partMaxVM[2], tied: nts.tied[0]?.nodes || 0, auto: holds.warnings.some((w) => w.startsWith('⚠')) };
+    return { pairs: nts.pairs(), F: s.insert.force, base: s.partMaxVM[2], tied: nts.tied[0]?.nodes || 0, auto: holds.warnings.some((w) => w.startsWith('⚠')) };
   };
   const none = run('none'), bond = run('bond'), cont = run('contact');
   const ref = (E * 100 * 0.01) / 30; // 三段串聯剛性
@@ -952,6 +952,18 @@ console.log(`${ok3 ? '✔' : '✘'} 超過極限負載時提前終止（完成 $
   check('摩擦接觸：三段串聯的壓入力 [N]', cont.F, ref, 0.04);
   const okLink = bond.tied > 0 && !bond.auto && !cont.auto && none.auto && none.base < 1e-6 && Math.abs(bond.base / (bond.F / 100) - 1) < 0.15 && Math.abs(cont.base / (cont.F / 100) - 1) < 0.15 && none.F > 1.3 * ref;
   if (!okLink) failed++;
+  // 熱流耦合：黏合面要帶進去（導熱、導電），且不改變插入介面的接觸電阻
+  {
+    const cm = [0, 1, 2].map(() => ({ re: 2e-8, k: 380, sy: 200 }));
+    const all = contactCoupling(bond.pairs, cm, { moving: 0 }), only = contactCoupling(bond.pairs.filter((q) => !q.bond), cm, { moving: 0 });
+    const part = (node) => Math.floor(node / (nNode / 3));
+    const crosses = (m, a, b) => Array.from(m.r).some((r, i) => part(r) === a && part(m.c[i]) === b && Math.abs(m.v[i]) > 0);
+    const rub = contactCoupling(cont.pairs, cm, { moving: 0, R: 0.5 });
+    const okCp = crosses(all.thermal, 1, 2) && crosses(all.electric, 1, 2) && !crosses(only.thermal, 1, 2) && all.info.R === only.info.R && all.info.bonded > 0
+      && Math.abs(rub.info.R - 0.5) < 1e-9 && crosses(rub.electric, 1, 2) && !rub.info.estimated;
+    if (!okCp) failed++;
+    console.log(`${okCp ? '✔' : '✘'}   熱流耦合：黏合面 ${all.info.bonded} 個節點可導熱導電；插入介面電阻 ${all.info.R.toPrecision(3)} mΩ 不受影響`);
+  }
   console.log(`${okLink ? '✔' : '✘'}   底座應力：不連接 ${none.base.toFixed(3)}、黏合 ${bond.base.toFixed(3)}、摩擦接觸 ${cont.base.toFixed(3)} MPa`);
 }
 } // core
