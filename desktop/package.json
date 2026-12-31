@@ -26,7 +26,8 @@
       "icon": "../public/icon-512.png"
     },
     "portable": {
-      "artifactName": "MecSim-portable.exe"
+      "artifactName": "MecSim-portable.exe",
+      "splashImage": "splash.bmp"
     }
   },
   "devDependencies": {

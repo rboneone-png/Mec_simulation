@@ -32,7 +32,7 @@ async function serve(req) {
 }
 
 function createWindow() {
-  const win = new BrowserWindow({ width: 1440, height: 900, show: !smoke, title: 'MecSim', webPreferences: { sandbox: true, contextIsolation: true, plugins: true } });
+  const win = new BrowserWindow({ width: 1440, height: 900, show: !smoke, title: 'MecSim', backgroundColor: '#14171c', webPreferences: { sandbox: true, contextIsolation: true, plugins: true } });
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('http')) { shell.openExternal(url); return { action: 'deny' }; }
     return { action: 'allow' };
