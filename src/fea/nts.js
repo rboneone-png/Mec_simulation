@@ -126,7 +126,11 @@ export function createNTS(mesh, opts) {
 
   const h = opts.h;
   const penalty = opts.penalty ?? 10;
-  const Emin = (p) => Math.min(opts.E[moving], opts.E[p]);
+  // 兩個不動零件之間的連接：黏合（bond）或摩擦接觸（contact）
+  const links = opts.links || [];
+  const key = (a, b) => (a < b ? a * 4096 + b : b * 4096 + a);
+  const slide = new Map(links.filter((l) => l.type === 'contact').map((l) => [key(l.a, l.b), Math.max(0, l.mu ?? opts.mu ?? 0.2)]));
+  const ties = []; // { n, m: 主面節點, w: 形狀函數值, k }
   const mu = opts.mu ?? 0.2;
   const offset = opts.offset || 0; // 單邊干涉量偏差 [mm]（正 = 較緊），用於公差範圍分析
 
@@ -230,7 +234,7 @@ export function createNTS(mesh, opts) {
       if (a)
         for (const f of a) {
           // 雙向：移動件節點 ↔ 其他零件的面；其他零件節點 ↔ 移動件的面
-          if (sMove[s] === fMove[f]) continue;
+          if (sMove[s] === fMove[f] && (sMove[s] || !slide.has(key(nodePart[n], fPart[f])))) continue;
           const b = bb.subarray(6 * f, 6 * f + 6);
           if (sx < b[0] || sy < b[1] || sz < b[2] || sx > b[3] || sy > b[4] || sz > b[5]) continue;
           // 法向大致相反才可能接觸（組裝時要求 ≥ 0.25，這裡放寬）；實際距離超出可及範圍者不列入
@@ -243,6 +247,7 @@ export function createNTS(mesh, opts) {
       // 接觸範圍太大（記憶體會不足）：請呼叫端縮小增量後重試
       if (pa.length > maxPairs) return { over: true };
     }
+    for (const t of ties) for (const m of t.m) { pa.push(t.n); pb.push(m); }
     cand = Int32Array.from(list); candPtr = Int32Array.from(ptr);
     return { a: Int32Array.from(pa), b: Int32Array.from(pb), candidates: list.length };
   }
@@ -276,9 +281,9 @@ export function createNTS(mesh, opts) {
         if (opp < 0.25) continue;
         const score = resB.dist2 - opp * 1e-6 * h * h;
         const better = (resB.inside && !bin) || (resB.inside === bin && score < bd);
-        if (better) { bf = f; bd = score; bin = resB.inside; res.xi = resB.xi; res.eta = resB.eta; res.g = resB.g - offset; res.n = resB.n; }
+        if (better) { bf = f; bd = score; bin = resB.inside; res.xi = resB.xi; res.eta = resB.eta; res.g = resB.g - (sMove[s] !== fMove[f] ? offset : 0); res.n = resB.n; }
       }
-      const kN = bf >= 0 ? (penalty * Emin(fPart[bf] === moving ? nodePart[n] : fPart[bf]) * area[n]) / h : 0;
+      const kN = bf >= 0 ? (penalty * Math.min(opts.E[nodePart[n]], opts.E[fPart[bf]]) * area[n]) / h : 0;
       let on = bf >= 0 && kN * res.g - lamN[s] < 0;
       if (update && !frozen) { if ((on ? 1 : 0) !== active[s]) changes++; active[s] = on ? 1 : 0; }
       else on = on && active[s] === 1;
@@ -300,7 +305,8 @@ export function createNTS(mesh, opts) {
       const thn = th[0] * nv[0] + th[1] * nv[1] + th[2] * nv[2];
       const tr = [0, 1, 2].map((d) => th[d] - thn * nv[d] + kN * (dd[d] - dn * nv[d]));
       const trN = Math.hypot(tr[0], tr[1], tr[2]);
-      const lim = mu * fn;
+      const mus = sMove[s] !== fMove[bf] ? mu : slide.get(key(nodePart[n], fPart[bf])) ?? mu;
+      const lim = mus * fn;
       let t = tr, kt = kN, that = null;
       if (trN > lim && trN > 0) { that = tr.map((v) => v / trN); t = that.map((v) => v * lim); kt = (kN * lim) / trN; out_.slip[s] = 1; }
       else out_.slip[s] = 0;
@@ -312,9 +318,21 @@ export function createNTS(mesh, opts) {
         for (let j = 0; j < 3; j++) {
           const Pij = (i === j ? 1 : 0) - nv[i] * nv[j];
           // 滑動時加入摩擦力對法向力的耦合項 −μ·kN·t̂⊗n（非對稱）
-          K[3 * i + j] = kN * nv[i] * nv[j] + kt * (Pij - (that ? that[i] * that[j] : 0)) + (that ? 1e-6 * kN * that[i] * that[j] - mu * kN * that[i] * nv[j] : 0);
+          K[3 * i + j] = kN * nv[i] * nv[j] + kt * (Pij - (that ? that[i] * that[j] : 0)) + (that ? 1e-6 * kN * that[i] * that[j] - mus * kN * that[i] * nv[j] : 0);
         }
       for (let a = 0; a <= nfn; a++) for (let b = 0; b <= nfn; b++) addK(Cn[a], Cn[b], K, C[a] * C[b]);
+    }
+    // 黏合：兩零件貼合面節點的相對位移以懲罰彈簧拘束（三個方向）
+    const I3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    for (const t of ties) {
+      Cn[0] = t.n; C[0] = 1;
+      for (let k = 0; k < nfn; k++) { Cn[k + 1] = t.m[k]; C[k + 1] = -t.w[k]; }
+      for (let d = 0; d < 3; d++) {
+        let r = 0;
+        for (let k = 0; k <= nfn; k++) r += C[k] * u[3 * Cn[k] + d];
+        for (let k = 0; k <= nfn; k++) fint[3 * Cn[k] + d] += t.k * C[k] * r;
+      }
+      if (addK) for (let a = 0; a <= nfn; a++) for (let b = 0; b <= nfn; b++) addK(Cn[a], Cn[b], I3, t.k * C[a] * C[b]);
     }
     return changes;
   }
@@ -370,5 +388,38 @@ export function createNTS(mesh, opts) {
     return out;
   }
 
-  return { pairs, surfaceNodes: S, beginStep, assemble, commit, freeze, lockFaces, summary, maxPenetration, augment, al: !!opts.al, nonsymmetric: mu > 0, get changes() { return changes; }, slaves: nS, faces: nF };
+  /** 依初始幾何找出黏合面：slavePart 的表面節點投影到 masterPart 的面上 */
+  function findTies(slavePart, masterPart, tol) {
+    const out = [], zero = new Float64Array(X.length), r = { xi: 0, eta: 0, g: 0, n: null, dist2: 0, inside: false };
+    const faces = [];
+    for (let f = 0; f < nF; f++) if (fPart[f] === masterPart) {
+      const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+      for (let k = 0; k < nfn; k++) { const q = 3 * FN[f * nfn + k]; for (let d = 0; d < 3; d++) { b[d] = Math.min(b[d], X[q + d] - tol); b[3 + d] = Math.max(b[3 + d], X[q + d] + tol); } }
+      faces.push([f, b]);
+    }
+    for (const n of S) {
+      if (nodePart[n] !== slavePart) continue;
+      const x = X[3 * n], y = X[3 * n + 1], z = X[3 * n + 2];
+      let best = -1, bd = tol * tol, xi = 0, eta = 0;
+      for (const [f, b] of faces) {
+        if (x < b[0] || y < b[1] || z < b[2] || x > b[3] || y > b[4] || z > b[5]) continue;
+        project(f, x, y, z, zero, r);
+        if (r.dist2 <= bd) { best = f; bd = r.dist2; xi = r.xi; eta = r.eta; }
+      }
+      if (best < 0) continue;
+      shape(kind, xi, eta, N, Nx, Ny);
+      out.push({ n, m: Array.from(FN.subarray(best * nfn, best * nfn + nfn)), w: Array.from(N), k: (penalty * Math.min(opts.E[slavePart], opts.E[masterPart]) * area[n]) / h });
+    }
+    return out;
+  }
+  const tied = links.filter((l) => l.type === 'bond').map((l) => {
+    const tol = Math.max(0.05 * h, 0.02);
+    const ab = findTies(l.a, l.b, tol), ba = findTies(l.b, l.a, tol);
+    const list = ab.length >= ba.length ? ab : ba;
+    ties.push(...list);
+    return { a: l.a, b: l.b, nodes: list.length };
+  });
+  const tiePairs = ties.flatMap((t) => t.m.map((m) => [t.n, m]));
+
+  return { tied, tiePairs, pairs, surfaceNodes: S, beginStep, assemble, commit, freeze, lockFaces, summary, maxPenetration, augment, al: !!opts.al, nonsymmetric: mu > 0 || [...slide.values()].some((v) => v > 0), get changes() { return changes; }, slaves: nS, faces: nF };
 }

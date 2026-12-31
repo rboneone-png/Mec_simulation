@@ -350,7 +350,11 @@ export function solveStatic(mesh, setup, progress = () => {}) {
     for (let a = 1; a < nen; a++) { const r = find(elems[e * nen + a]); if (r !== r0) parent[r] = r0; }
   }
   for (let q = 0; q < nSpr; q++) { const ra = find(springs.a[q]), rb = find(springs.b[q]); if (ra !== rb) parent[rb] = ra; }
+  // 黏合的零件視為相連；soft：僅靠摩擦接觸支撐的零件，加極弱彈簧避免奇異
+  for (const [a, b] of nts?.tiePairs || []) { const ra = find(a), rb = find(b); if (ra !== rb) parent[rb] = ra; }
+  const soft = setup.soft?.nodes?.length ? setup.soft : null;
   const anchored = new Set();
+  for (const n of soft?.nodes || []) anchored.add(find(n));
   for (let n = 0; n < nNode; n++) if (fixed[3 * n] || fixed[3 * n + 1] || fixed[3 * n + 2]) anchored.add(find(n));
   if (drive) for (const n of drive.push) anchored.add(find(n));
   if (!anchored.size) throw new Error('至少需要一個「固定約束」才能求解');
@@ -738,6 +742,10 @@ export function solveStatic(mesh, setup, progress = () => {}) {
     if (nts) {
       const addK = wantK ? (i, j, K9, c) => { if (!used[i] || !used[j]) return; const v = 9 * A.find(i, j); if (v < 0) return; for (let t = 0; t < 9; t++) A.val[v + t] += c * K9[t]; } : null;
       ntsChanges = nts.assemble(u, fint, addK, updateContact);
+    }
+    if (soft) for (const n of soft.nodes) {
+      const v = wantK ? 9 * A.find(n, n) : -1;
+      for (let d = 0; d < 3; d++) { fint[3 * n + d] += soft.k * u[3 * n + d]; if (v >= 0) A.val[v + 4 * d] += soft.k; }
     }
     return fint;
   };

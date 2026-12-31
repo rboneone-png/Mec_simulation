@@ -86,7 +86,7 @@ export const state = {
   page: 'fea',
   // 插入模擬設定
   scales: {}, // 自訂色階範圍
-  ins3: { mode: 'insert', partId: null, dir: [0, 0, -1], stroke: null, steps: 30, start: 'final', mu: 0.2, offset: 0, cycles: 1, ecc: 0, eccAxis: '+X', pen: '' },
+  ins3: { mode: 'insert', partId: null, dir: [0, 0, -1], stroke: null, steps: 30, start: 'final', mu: 0.2, offset: 0, cycles: 1, ecc: 0, eccAxis: '+X', pen: '', links: {} },
 };
 export const isInsert = () => state.page === 'ins3d';
 export const isThermal = () => state.page === 'thermal';
@@ -192,6 +192,7 @@ function addFile(name, bytes, parts) {
 export function clearAll() {
   fea.reset(new Error('已清除'));
   Object.assign(state, { files: [], parts: [], bcs: [], activeBcId: null, selectedPartId: null, results: null, contacts: {}, contactMu: {}, thContacts: {}, sensor: null, sensorPick: false, insertData: null, insEval: { key: null, hist: {}, range: {} }, allow: null, ageCmp: null, tPoints: [], tPick: false, hScale: 1, scales: {} });
+  state.ins3.links = {};
   cases.length = 0;
   refCheck.set([]);
   viewer.setParts([]);

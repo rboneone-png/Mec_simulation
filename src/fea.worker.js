@@ -169,7 +169,12 @@ function solveInsertion(data, progress) {
   for (let e = 0; e < mesh.elemPart.length; e++) if (mesh.elemPart[e] === mv) for (let k = 0; k < nen; k++) body[mesh.elems[e * nen + k]] = 1;
   const warnings = [];
   const work = { type: mesh.type, nodes: X, elems: mesh.elems, elemPart: mesh.elemPart, mapFace: mesh.mapFace };
-  const { fixed, warnings: hw } = insertionHolds(buildLoads, work, data.bcs, { mv, dir, body, h, pull, names: data.setup.materials.map((m) => m.name) });
+  const names = data.setup.materials.map((m) => m.name);
+  const links = (I.links || []).filter((l) => l.a !== mv && l.b !== mv && l.type !== 'none');
+  const nts = createNTS(mesh, { moving: mv, h, E: data.setup.materials.map((m) => m.E), mu: I.mu, offset: I.offset || 0, al: I.pen === 'al', tetMod: !!data.setup.tetMod, links });
+  for (const t of nts.tied) warnings.push(t.nodes ? `零件「${names[t.a]}」與「${names[t.b]}」的貼合面已黏合（${t.nodes} 個節點）` : `零件「${names[t.a]}」與「${names[t.b]}」沒有找到貼合面，未黏合（兩者需接觸，間隙小於元素尺寸的 5%）`);
+  const slides = links.filter((l) => l.type === 'contact').map((l) => [l.a, l.b]);
+  const { fixed, warnings: hw, soft } = insertionHolds(buildLoads, work, data.bcs, { mv, dir, body, h, pull, names, ties: nts.tiePairs, slides });
   warnings.push(...hw);
   const dot = (n) => X[3 * n] * dir[0] + X[3 * n + 1] * dir[1] + X[3 * n + 2] * dir[2];
   // 推動面：使用者指定的「推動面」，否則取移動件在插入方向最後端的節點
@@ -196,7 +201,6 @@ function solveInsertion(data, progress) {
     if (Math.hypot(...lat) < 0.5 * I.ecc) warnings.push('偏心方向幾乎與插入方向平行：請改選垂直於插入方向的軸');
     for (let i = 0; i < 3; i++) { d0[i] += lat[i]; d1[i] += lat[i]; }
   }
-  const nts = createNTS(mesh, { moving: mv, h, E: data.setup.materials.map((m) => m.E), mu: I.mu, offset: I.offset || 0, al: I.pen === 'al', tetMod: !!data.setup.tetMod });
   const F = new Float64Array(nNode * 3);
   // 多次插拔（僅插入模式）：每趟「插到底 → 退回起點」
   const cycles = pull ? 1 : Math.min(10, Math.max(1, Math.round(I.cycles || 1)));
@@ -204,6 +208,7 @@ function solveInsertion(data, progress) {
   let full = null; // 最後一次插到底的接觸狀態
   const onRecord = (k, u) => { if (multi && k === (2 * cycles - 1) * I.steps) full = { pairs: nts.pairs(), u: Float64Array.from(u) }; };
   const r = solveStatic(work, {
+    soft: { nodes: soft, k: 1e-5 * Math.min(...data.setup.materials.map((m) => m.E)) * h },
     ...data.setup, loadFactor: 1, steps: multi ? 2 * cycles * I.steps : I.steps, fixed, F, h,
     drive: { push: Int32Array.from(push), body, d0, d1, ...(multi ? { cycles, onRecord } : {}) }, nts,
   }, progress);
